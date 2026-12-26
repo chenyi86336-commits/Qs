@@ -19,10 +19,21 @@ jobs:
         with:
           targets: armv7-linux-androideabi
 
-      - name: Install prebuilt cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+      - name: Cache cargo-ndk binary
+        id: cache-cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: ${{ runner.os }}-cargo-ndk-v1
 
-      - name: Cache Rust dependencies
+      - name: Install cargo-ndk (if not cached)
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --locked
+          fi
+          cargo ndk --version
+
+      - name: Cache Rust project dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust-bridge
@@ -30,7 +41,18 @@ jobs:
       - name: Build 32-bit Rust JNI library (.so)
         working-directory: rust-bridge
         run: |
-          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$ANDROID_NDK_ROOT}}"
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+            NDK_DIR=$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+            echo "Android NDK not found preinstalled, installing NDK 27.2.12479018..."
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
+            NDK_DIR="$SDK_ROOT/ndk/27.2.12479018"
+          fi
+          export ANDROID_NDK_HOME="$NDK_DIR"
           echo "Using Android NDK: $ANDROID_NDK_HOME"
           cargo ndk \
             -t armeabi-v7a \
@@ -50,19 +72,43 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Wear OS Release APK
+      - name: Prepare fixed signing keystore
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "Using private keystore from GitHub Secrets."
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.jks"
+            echo "RELEASE_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
+          elif [ -f "app/signing/qishui-watch.jks" ]; then
+            echo "Using built-in fixed keystore: app/signing/qishui-watch.jks"
+          else
+            echo "ERROR: No signing keystore found! Please keep app/signing/qishui-watch.jks or set SIGNING_KEYSTORE_BASE64 secret."
+            exit 1
+          fi
+
+      - name: Build signed 32-bit Wear OS Release APK
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: gradle assembleRelease --stacktrace
 
-      - name: Verify APK contains ONLY 32-bit armeabi-v7a
+      - name: Verify APK ABI (pure 32-bit) and Fixed Signature
         run: |
-          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          APK_PATH=$(find app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: Release APK not found!"
+            exit 1
+          fi
           echo "Inspecting APK: $APK_PATH"
           ls -lh "$APK_PATH"
+
           LIB_ENTRIES=$(unzip -Z1 "$APK_PATH" | grep '^lib/' || true)
           echo "Native libraries in APK:"
           echo "$LIB_ENTRIES"
           if ! echo "$LIB_ENTRIES" | grep -q '^lib/armeabi-v7a/libqishui_bridge.so$'; then
-            echo "ERROR: libqishui_bridge.so is missing in lib/armeabi-v7a/!"
+            echo "ERROR: libqishui_bridge.so missing in lib/armeabi-v7a/!"
             exit 1
           fi
           if echo "$LIB_ENTRIES" | grep -v '^lib/armeabi-v7a/' | grep -q '^lib/'; then
@@ -71,13 +117,19 @@ jobs:
           fi
           echo "ABI check passed: pure 32-bit armeabi-v7a."
 
-      - name: Rename APK with standard artifact name
-        run: |
-          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          cp "$APK_PATH" app/build/outputs/apk/release/qishui-watch-phase1-armeabi-v7a.apk
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(find "$SDK_ROOT/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_PATH"
+          else
+            keytool -printcert -jarfile "$APK_PATH"
+          fi
 
-      - name: Upload 32-bit APK Artifact
+          mkdir -p dist
+          cp "$APK_PATH" dist/qishui-watch-phase1-armeabi-v7a.apk
+
+      - name: Upload 32-bit Signed APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: qishui-watch-phase1-armeabi-v7a
-          path: app/build/outputs/apk/release/qishui-watch-phase1-armeabi-v7a.apk
+          path: dist/qishui-watch-phase1-armeabi-v7a.apk
