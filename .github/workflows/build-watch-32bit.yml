@@ -27,7 +27,7 @@ jobs:
             echo "Detected project files directly at repository root."
           fi
 
-          # Case 2: Extracted inside a nested subfolder (e.g. qishui-watch-phase1-v2-root/)
+          # Case 2: Extracted inside a nested subfolder
           if [ -z "$PROJECT_DIR" ]; then
             FOUND_CARGO=$(find . -maxdepth 4 -not -path './.git/*' -path '*/rust-bridge/Cargo.toml' | sort -V | tail -n 1 || true)
             if [ -n "$FOUND_CARGO" ]; then
@@ -64,9 +64,7 @@ jobs:
 
           if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/rust-bridge/Cargo.toml" ] || [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
             echo "::error::Cannot find rust-bridge/Cargo.toml and settings.gradle.kts in repository!"
-            echo "Current repository tree (depth 3):"
             find . -maxdepth 3 -not -path './.git*'
-            echo "Please upload qishui-watch-phase1-v2-root.zip (or its extracted contents) to the repository root."
             exit 1
           fi
 
@@ -79,47 +77,80 @@ jobs:
         with:
           targets: armv7-linux-androideabi
 
-      - name: Cache cargo-ndk binary
-        id: cache-cargo-ndk
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/cargo-ndk
-          key: ${{ runner.os }}-cargo-ndk-v1
-
-      - name: Install cargo-ndk (if not cached)
-        run: |
-          if ! command -v cargo-ndk >/dev/null 2>&1; then
-            cargo install cargo-ndk --locked
-          fi
-          cargo ndk --version
-
       - name: Cache Rust project dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ env.PROJECT_DIR }}/rust-bridge
 
-      - name: Build 32-bit Rust JNI library (.so)
+      - name: Build 32-bit Rust JNI library (.so) via Android NDK Clang
         run: |
           cd "$PROJECT_DIR/rust-bridge"
-          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
-          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+
+          # Prefer NDK LTS (ANDROID_NDK_ROOT / ANDROID_NDK) to avoid experimental NDK quirks
+          NDK_DIR=""
+          for cand in "${ANDROID_NDK_ROOT:-}" "${ANDROID_NDK:-}" "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_LATEST_HOME:-}"; do
+            if [ -n "$cand" ] && [ -d "$cand/toolchains/llvm/prebuilt/linux-x86_64/bin" ]; then
+              NDK_DIR="$cand"
+              break
+            fi
+          done
+
+          if [ -z "$NDK_DIR" ]; then
             SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
             NDK_DIR=$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
           fi
-          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin" ]; then
             SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
             echo "Android NDK not found preinstalled, installing NDK 27.2.12479018..."
             (yes || true) | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
             NDK_DIR="$SDK_ROOT/ndk/27.2.12479018"
           fi
+
+          TOOLCHAIN_BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CLANG_32="$TOOLCHAIN_BIN/armv7a-linux-androideabi30-clang"
+          CLANGXX_32="$TOOLCHAIN_BIN/armv7a-linux-androideabi30-clang++"
+          AR_BIN="$TOOLCHAIN_BIN/llvm-ar"
+          RANLIB_BIN="$TOOLCHAIN_BIN/llvm-ranlib"
+
+          if [ ! -x "$CLANG_32" ]; then
+            echo "::error::Expected 32-bit Android clang not found at $CLANG_32"
+            ls -la "$TOOLCHAIN_BIN" | head -n 40
+            exit 1
+          fi
+
           export ANDROID_NDK_HOME="$NDK_DIR"
-          echo "Using Android NDK: $ANDROID_NDK_HOME"
-          cargo ndk \
-            -t armeabi-v7a \
-            -p 30 \
-            -o ../app/src/main/jniLibs \
-            build --release
-          ls -lh ../app/src/main/jniLibs/armeabi-v7a/
+          export ANDROID_NDK_ROOT="$NDK_DIR"
+          export CC_armv7_linux_androideabi="$CLANG_32"
+          export CXX_armv7_linux_androideabi="$CLANGXX_32"
+          export AR_armv7_linux_androideabi="$AR_BIN"
+          export RANLIB_armv7_linux_androideabi="$RANLIB_BIN"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$CLANG_32"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_AR="$AR_BIN"
+
+          echo "Using Android NDK: $NDK_DIR"
+          echo "Using 32-bit linker: $CLANG_32"
+          "$CLANG_32" --version
+
+          cargo build --target armv7-linux-androideabi --release
+
+          SO_SRC="target/armv7-linux-androideabi/release/libqishui_bridge.so"
+          SO_DST="../app/src/main/jniLibs/armeabi-v7a/libqishui_bridge.so"
+          if [ ! -f "$SO_SRC" ]; then
+            echo "::error::Compiled library not found at $SO_SRC"
+            exit 1
+          fi
+
+          mkdir -p "../app/src/main/jniLibs/armeabi-v7a"
+          cp "$SO_SRC" "$SO_DST"
+          ls -lh "$SO_DST"
+          if command -v file >/dev/null 2>&1; then
+            file "$SO_DST"
+          fi
+          if command -v readelf >/dev/null 2>&1; then
+            echo "ELF NEEDED libraries:"
+            readelf -d "$SO_DST" | grep NEEDED || true
+          fi
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4
@@ -144,7 +175,7 @@ jobs:
           elif [ -f "app/signing/qishui-watch.jks" ]; then
             echo "Using built-in fixed keystore: $PROJECT_DIR/app/signing/qishui-watch.jks"
           else
-            echo "::error::Fixed keystore app/signing/qishui-watch.jks not found! Make sure you uploaded qishui-watch-phase1-v2-root.zip (not v1)."
+            echo "::error::Fixed keystore app/signing/qishui-watch.jks not found! Make sure you uploaded qishui-watch-phase1-v2-root.zip."
             exit 1
           fi
 
@@ -155,6 +186,7 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           cd "$PROJECT_DIR"
+          gradle --version
           gradle assembleRelease --stacktrace
 
       - name: Verify APK ABI (pure 32-bit) and Fixed Signature
