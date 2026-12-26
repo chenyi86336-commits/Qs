@@ -14,6 +14,66 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Locate or auto-unpack project root
+        run: |
+          echo "=== Repository root files ==="
+          ls -la
+
+          PROJECT_DIR=""
+
+          # Case 1: Already extracted directly at repository root
+          if [ -f "rust-bridge/Cargo.toml" ] && [ -f "settings.gradle.kts" ]; then
+            PROJECT_DIR="."
+            echo "Detected project files directly at repository root."
+          fi
+
+          # Case 2: Extracted inside a nested subfolder (e.g. qishui-watch-phase1-v2-root/)
+          if [ -z "$PROJECT_DIR" ]; then
+            FOUND_CARGO=$(find . -maxdepth 4 -not -path './.git/*' -path '*/rust-bridge/Cargo.toml' | sort -V | tail -n 1 || true)
+            if [ -n "$FOUND_CARGO" ]; then
+              CANDIDATE_DIR="${FOUND_CARGO%/rust-bridge/Cargo.toml}"
+              if [ -f "$CANDIDATE_DIR/settings.gradle.kts" ]; then
+                PROJECT_DIR="$CANDIDATE_DIR"
+                echo "Detected project files in subfolder: $PROJECT_DIR"
+              fi
+            fi
+          fi
+
+          # Case 3: Uploaded as a .zip archive in repository root (common on mobile web)
+          if [ -z "$PROJECT_DIR" ]; then
+            ZIP_CANDIDATE=""
+            while IFS= read -r zf; do
+              [ -z "$zf" ] && continue
+              if unzip -Z1 "$zf" 2>/dev/null | grep -q 'rust-bridge/Cargo.toml$'; then
+                ZIP_CANDIDATE="$zf"
+              fi
+            done < <(find . -maxdepth 2 -not -path './.git/*' -name '*.zip' ! -name 'logs_*.zip' | sort -V)
+
+            if [ -n "$ZIP_CANDIDATE" ]; then
+              echo "Detected project archive: $ZIP_CANDIDATE — auto-unpacking..."
+              rm -rf _unpacked_project
+              mkdir -p _unpacked_project
+              unzip -q -o "$ZIP_CANDIDATE" -d _unpacked_project
+              FOUND_CARGO=$(find _unpacked_project -maxdepth 4 -path '*/rust-bridge/Cargo.toml' | sort -V | tail -n 1 || true)
+              if [ -n "$FOUND_CARGO" ]; then
+                PROJECT_DIR="${FOUND_CARGO%/rust-bridge/Cargo.toml}"
+                echo "Auto-unpacked project root: $PROJECT_DIR"
+              fi
+            fi
+          fi
+
+          if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/rust-bridge/Cargo.toml" ] || [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
+            echo "::error::Cannot find rust-bridge/Cargo.toml and settings.gradle.kts in repository!"
+            echo "Current repository tree (depth 3):"
+            find . -maxdepth 3 -not -path './.git*'
+            echo "Please upload qishui-watch-phase1-v2-root.zip (or its extracted contents) to the repository root."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Resolved PROJECT_DIR=$PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
       - name: Setup Rust toolchain (32-bit Android target)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -36,11 +96,11 @@ jobs:
       - name: Cache Rust project dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust-bridge
+          workspaces: ${{ env.PROJECT_DIR }}/rust-bridge
 
       - name: Build 32-bit Rust JNI library (.so)
-        working-directory: rust-bridge
         run: |
+          cd "$PROJECT_DIR/rust-bridge"
           NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
           if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
             SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -49,7 +109,7 @@ jobs:
           if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
             SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
             echo "Android NDK not found preinstalled, installing NDK 27.2.12479018..."
-            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
+            (yes || true) | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
             NDK_DIR="$SDK_ROOT/ndk/27.2.12479018"
           fi
           export ANDROID_NDK_HOME="$NDK_DIR"
@@ -76,14 +136,15 @@ jobs:
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
         run: |
+          cd "$PROJECT_DIR"
           if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
             echo "Using private keystore from GitHub Secrets."
             printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.jks"
             echo "RELEASE_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
           elif [ -f "app/signing/qishui-watch.jks" ]; then
-            echo "Using built-in fixed keystore: app/signing/qishui-watch.jks"
+            echo "Using built-in fixed keystore: $PROJECT_DIR/app/signing/qishui-watch.jks"
           else
-            echo "ERROR: No signing keystore found! Please keep app/signing/qishui-watch.jks or set SIGNING_KEYSTORE_BASE64 secret."
+            echo "::error::Fixed keystore app/signing/qishui-watch.jks not found! Make sure you uploaded qishui-watch-phase1-v2-root.zip (not v1)."
             exit 1
           fi
 
@@ -92,13 +153,16 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: gradle assembleRelease --stacktrace
+        run: |
+          cd "$PROJECT_DIR"
+          gradle assembleRelease --stacktrace
 
       - name: Verify APK ABI (pure 32-bit) and Fixed Signature
         run: |
+          cd "$PROJECT_DIR"
           APK_PATH=$(find app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
           if [ -z "$APK_PATH" ]; then
-            echo "ERROR: Release APK not found!"
+            echo "::error::Release APK not found!"
             exit 1
           fi
           echo "Inspecting APK: $APK_PATH"
@@ -108,11 +172,11 @@ jobs:
           echo "Native libraries in APK:"
           echo "$LIB_ENTRIES"
           if ! echo "$LIB_ENTRIES" | grep -q '^lib/armeabi-v7a/libqishui_bridge.so$'; then
-            echo "ERROR: libqishui_bridge.so missing in lib/armeabi-v7a/!"
+            echo "::error::libqishui_bridge.so missing in lib/armeabi-v7a/!"
             exit 1
           fi
           if echo "$LIB_ENTRIES" | grep -v '^lib/armeabi-v7a/' | grep -q '^lib/'; then
-            echo "ERROR: Non-32-bit ABI library detected in APK!"
+            echo "::error::Non-32-bit ABI library detected in APK!"
             exit 1
           fi
           echo "ABI check passed: pure 32-bit armeabi-v7a."
@@ -125,8 +189,8 @@ jobs:
             keytool -printcert -jarfile "$APK_PATH"
           fi
 
-          mkdir -p dist
-          cp "$APK_PATH" dist/qishui-watch-phase1-armeabi-v7a.apk
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$APK_PATH" "$GITHUB_WORKSPACE/dist/qishui-watch-phase1-armeabi-v7a.apk"
 
       - name: Upload 32-bit Signed APK Artifact
         uses: actions/upload-artifact@v4
