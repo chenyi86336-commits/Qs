@@ -1,0 +1,89 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "com.qishui.watch"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.qishui.watch"
+        minSdk = 30
+        targetSdk = 34
+        versionCode = 2
+        versionName = "0.1.1-md3"
+
+        // 强制仅打包 32 位 armeabi-v7a，杜绝 64 位库混入导致安装/运行失败
+        ndk {
+            abiFilters += listOf("armeabi-v7a")
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val envKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
+            val resolvedStoreFile = if (!envKeystorePath.isNullOrBlank() && file(envKeystorePath).exists()) {
+                file(envKeystorePath)
+            } else {
+                file("signing/qishui-watch.jks")
+            }
+            storeFile = resolvedStoreFile
+            storePassword = System.getenv("RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+                ?: "qishui_watch_2026"
+            keyAlias = System.getenv("RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+                ?: "qishui_watch"
+            keyPassword = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+                ?: "qishui_watch_2026"
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // 使用永久固定签名（与 v2 一致），直接覆盖升级免卸载
+            signingConfig = signingConfigs.getByName("release")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // Compose UI + Foundation + Wear OS Material 3 Expressive (MD3 1.6.0)
+    implementation("androidx.compose.ui:ui:1.7.5")
+    implementation("androidx.compose.foundation:foundation:1.7.5")
+    implementation("androidx.wear.compose:compose-foundation:1.6.0")
+    implementation("androidx.wear.compose:compose-material3:1.6.0")
+}
