@@ -22,6 +22,7 @@ object LxSourceManager {
     private const val PREF_NAME = "qishui_lx_prefs"
     private const val KEY_ROUTE_POLICY = "audio_route_policy"
     private const val INDEX_FILE = "index.json"
+    private const val COOLDOWN_DURATION_MS = 5 * 60_000L
 
     private val _state = MutableStateFlow(LxManagerState())
     val state: StateFlow<LxManagerState> = _state.asStateFlow()
@@ -29,6 +30,8 @@ object LxSourceManager {
     @Volatile
     private var appContext: Context? = null
     private val runtimeCache = ConcurrentHashMap<String, LxScriptRuntime>()
+    private val sourceCooldownUntilMs = ConcurrentHashMap<String, Long>()
+    private val sourceCooldownReason = ConcurrentHashMap<String, String>()
     private val logLock = Any()
     private val logRing = ArrayDeque<String>()
 
@@ -64,6 +67,58 @@ object LxSourceManager {
 
     private fun getSourcesDir(context: Context): File =
         File(context.filesDir, "lx_sources").apply { mkdirs() }
+
+    fun clearCooldowns() {
+        sourceCooldownUntilMs.clear()
+        sourceCooldownReason.clear()
+    }
+
+    fun isInCooldown(sourceId: String): Boolean {
+        val until = sourceCooldownUntilMs[sourceId] ?: return false
+        if (System.currentTimeMillis() >= until) {
+            sourceCooldownUntilMs.remove(sourceId)
+            sourceCooldownReason.remove(sourceId)
+            return false
+        }
+        return true
+    }
+
+    private fun tripCircuitBreaker(source: LxSourceRecord, reason: String) {
+        val until = System.currentTimeMillis() + COOLDOWN_DURATION_MS
+        sourceCooldownUntilMs[source.id] = until
+        sourceCooldownReason[source.id] = reason
+        appendLog("[熔断] ${source.name} 源站失联($reason)，冷却5分钟")
+        markSourceStatus(source.id, "error", "源站熔断冷却中: $reason")
+    }
+
+    /**
+     * 区分「源站级宕机/超时（立刻熔断切源，不再降音质傻等）」与「单曲/单音质无权限（可尝试降音质）」：
+     * - HTTP 500/502/503/504/520-526、超时、DNS/TCP 连接失败 -> 源站级失联，立刻熔断
+     * - HTTP 403/404、空链接、非音频提示 -> 单曲/高音质受限，可继续试下一档音质
+     */
+    private fun isHostLevelOutageError(err: String): Boolean {
+        val lower = err.lowercase()
+        return lower.contains("http 520") ||
+            lower.contains("http 521") ||
+            lower.contains("http 522") ||
+            lower.contains("http 523") ||
+            lower.contains("http 524") ||
+            lower.contains("http 525") ||
+            lower.contains("http 526") ||
+            lower.contains("http 502") ||
+            lower.contains("http 503") ||
+            lower.contains("http 504") ||
+            lower.contains("超时") ||
+            lower.contains("timeout") ||
+            lower.contains("timed out") ||
+            lower.contains("connection refused") ||
+            lower.contains("failed to connect") ||
+            lower.contains("unknownhost") ||
+            lower.contains("dns") ||
+            lower.contains("unreachable") ||
+            lower.contains("econnreset") ||
+            lower.contains("connection reset")
+    }
 
     fun setRoutePolicy(policy: LxRoutePolicy) {
         val ctx = appContext ?: return
@@ -133,6 +188,8 @@ object LxSourceManager {
 
         runtimeCache[id]?.destroy()
         runtimeCache[id] = testRuntime
+        sourceCooldownUntilMs.remove(id)
+        sourceCooldownReason.remove(id)
 
         val currentList = _state.value.sources.toMutableList()
         val nextPriority = (currentList.maxOfOrNull { it.priority } ?: -1) + 1
@@ -315,11 +372,13 @@ object LxSourceManager {
 
     fun setSourceEnabled(sourceId: String, enabled: Boolean) {
         val ctx = appContext ?: return
+        sourceCooldownUntilMs.remove(sourceId)
+        sourceCooldownReason.remove(sourceId)
         if (!enabled) {
             runtimeCache.remove(sourceId)?.destroy()
         }
         val updated = _state.value.sources.map { rec ->
-            if (rec.id == sourceId) rec.copy(enabled = enabled) else rec
+            if (rec.id == sourceId) rec.copy(enabled = enabled, lastError = if (enabled) "" else rec.lastError) else rec
         }
         saveIndexLocked(ctx, updated)
         _state.update { it.copy(sources = updated) }
@@ -327,9 +386,11 @@ object LxSourceManager {
 
     fun moveSourceToTop(sourceId: String) {
         val ctx = appContext ?: return
+        sourceCooldownUntilMs.remove(sourceId)
+        sourceCooldownReason.remove(sourceId)
         val cur = _state.value.sources
         val target = cur.firstOrNull { it.id == sourceId } ?: return
-        val reordered = reindexPriorities(listOf(target) + cur.filterNot { it.id == sourceId })
+        val reordered = reindexPriorities(listOf(target.copy(lastError = "")) + cur.filterNot { it.id == sourceId })
         saveIndexLocked(ctx, reordered)
         _state.update { it.copy(sources = reordered) }
         appendLog("已置顶音源: ${target.name}")
@@ -338,6 +399,8 @@ object LxSourceManager {
     fun deleteSource(sourceId: String) {
         val ctx = appContext ?: return
         runtimeCache.remove(sourceId)?.destroy()
+        sourceCooldownUntilMs.remove(sourceId)
+        sourceCooldownReason.remove(sourceId)
         val target = _state.value.sources.firstOrNull { it.id == sourceId }
         if (target != null) {
             File(getSourcesDir(ctx), target.fileName).delete()
@@ -353,16 +416,28 @@ object LxSourceManager {
         preferredQualityKey: String = "high",
     ): LxResolvedAudio {
         var found: LxResolvedAudio? = null
-        val lastErr = resolveMusicUrlValidated(meta, preferredQualityKey) { candidate ->
+        val lastErr = resolveMusicUrlValidated(
+            meta = meta,
+            preferredQualityKey = preferredQualityKey,
+            deadlineMs = System.currentTimeMillis() + 12_000L,
+        ) { candidate ->
             found = candidate
             null
         }
         return found ?: LxResolvedAudio(ok = false, error = lastErr)
     }
 
+    /**
+     * v8.2.1 极速熔断 + 全局预算控制调度器：
+     * 1. 冷却中的故障源直接跳过（0ms 消耗）；
+     * 2. 任一音源遇 HTTP 520-526 / 502-504 / 超时，立刻触发单源 5 分钟熔断并跳出当前音源音质循环；
+     * 3. 仅对单曲无权限（403/404/空链）降档尝试下一音质；
+     * 4. 严格受 deadlineMs 约束，超时立刻退出将控制权交还调用方回退汽水官方。
+     */
     fun resolveMusicUrlValidated(
         meta: LxTrackMeta,
         preferredQualityKey: String = "high",
+        deadlineMs: Long = System.currentTimeMillis() + 10_000L,
         validator: (LxResolvedAudio) -> String?,
     ): String {
         val enabled = _state.value.enabledSources()
@@ -372,10 +447,23 @@ object LxSourceManager {
 
         val qualityChain = buildQualityChain(preferredQualityKey)
         val errors = ArrayList<String>()
+        var skippedCooldownCount = 0
 
         for (source in enabled) {
+            if (System.currentTimeMillis() >= deadlineMs) {
+                errors.add("音源解析已达 10 秒上限，快速回退")
+                break
+            }
+
             val cap = source.capabilityFor(meta.platform) ?: continue
             if (!cap.supportsMusicUrl()) continue
+
+            if (isInCooldown(source.id)) {
+                skippedCooldownCount += 1
+                val reason = sourceCooldownReason[source.id].orEmpty()
+                errors.add("${source.name}: 冷却跳过($reason)")
+                continue
+            }
 
             val runtime = getOrCreateRuntime(source)
             if (runtime == null) {
@@ -392,11 +480,17 @@ object LxSourceManager {
 
             val musicInfoJson = meta.toLxMusicInfoJson(allowedQualities)
             for (q in allowedQualities) {
+                val remainingMs = deadlineMs - System.currentTimeMillis()
+                if (remainingMs < 800L) {
+                    errors.add("解析已达 10 秒上限")
+                    break
+                }
+                val perCallTimeout = remainingMs.coerceIn(1800L, 4500L)
                 val res = runtime.requestMusicUrl(
                     platform = meta.platform,
                     quality = q,
                     musicInfoJson = musicInfoJson,
-                    timeoutMs = 7000L,
+                    timeoutMs = perCallTimeout,
                 )
                 val url = res.getOrNull()
                 if (!url.isNullOrBlank()) {
@@ -414,20 +508,33 @@ object LxSourceManager {
                     )
                     val rejectReason = validator(candidate)
                     if (rejectReason == null) {
+                        sourceCooldownUntilMs.remove(source.id)
+                        sourceCooldownReason.remove(source.id)
                         markSourceStatus(source.id, "ready", "")
                         return ""
                     } else {
                         appendLog("[${source.name}/${meta.platform}/$q] 验流失败: $rejectReason")
                         errors.add("${source.name}($q): $rejectReason")
+                        if (isHostLevelOutageError(rejectReason)) {
+                            tripCircuitBreaker(source, rejectReason)
+                            break // 源站失联，立刻跳过该音源剩余全部音质！
+                        }
                     }
                 } else {
                     val errText = res.exceptionOrNull()?.message ?: "取链失败"
                     appendLog("[${source.name}/${meta.platform}/$q] $errText")
                     errors.add("${source.name}($q): $errText")
+                    if (isHostLevelOutageError(errText)) {
+                        tripCircuitBreaker(source, errText)
+                        break // 源站超时，立刻跳过该音源剩余全部音质！
+                    }
                 }
             }
         }
 
+        if (errors.isEmpty() && skippedCooldownCount > 0) {
+            return "音源源站失联冷却中，点播放可重试"
+        }
         return errors.lastOrNull() ?: "当前启用音源不支持平台 ${meta.platform.uppercase()}"
     }
 
@@ -457,7 +564,7 @@ object LxSourceManager {
             rawScript = raw,
             onLog = { appendLog(it) },
         )
-        val initRes = rt.initialize(timeoutMs = 6500L)
+        val initRes = rt.initialize(timeoutMs = 5500L)
         if (!initRes.ok) {
             rt.destroy()
             markSourceStatus(record.id, "error", initRes.error)

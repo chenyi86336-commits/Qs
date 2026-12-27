@@ -391,7 +391,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "v0.8.2-apple-expressive · 零 Offload 防静音\n架构: ${engineInfo?.arch ?: "arm"} (${engineInfo?.pointerBits ?: 32}-bit) · 签名: $signShort",
+                                text = "v0.8.2.1-fastfail · 522秒级熔断\n架构: ${engineInfo?.arch ?: "arm"} (${engineInfo?.pointerBits ?: 32}-bit) · 签名: $signShort",
                                 color = Color(0xFF9AA4B2),
                                 fontSize = 9.5.sp,
                                 lineHeight = 13.sp,

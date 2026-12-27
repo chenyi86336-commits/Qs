@@ -74,6 +74,8 @@ data class PlaybackState(
 }
 
 object PlaybackManager {
+    private const val LX_GLOBAL_BUDGET_MS = 10_000L
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
@@ -331,6 +333,7 @@ object PlaybackManager {
             onFeedback("请先导入并启用落雪 .js 音源")
             return
         }
+        LxSourceManager.clearCooldowns()
         val nextRank = if (cur.candidateCount > 1) {
             (cur.candidateRank + 1) % cur.candidateCount
         } else {
@@ -344,6 +347,7 @@ object PlaybackManager {
         val cur = _state.value
         val track = cur.currentTrack ?: return
         onFeedback("正在清坏缓存并重拉流...")
+        LxSourceManager.clearCooldowns()
         scope.launch {
             withContext(Dispatchers.IO) {
                 if (lastCachePrefix.isNotBlank()) {
@@ -467,6 +471,8 @@ object PlaybackManager {
     }
 
     fun retryCurrent() {
+        // 用户手动点击重试时清除冷却，立即重新探测音源
+        LxSourceManager.clearCooldowns()
         val cur = _state.value
         if (cur.currentTrack != null) {
             loadAndPlayCurrent(candidateRank = cur.candidateRank, forceLxCandidate = false)
@@ -686,30 +692,49 @@ object PlaybackManager {
             }
         }
 
+        // v8.2.1 全局 10 秒落雪解析硬上限，绝不再出现长达 2 分钟的“正在验流起播...”卡屏！
+        val lxDeadlineMs = System.currentTimeMillis() + LX_GLOBAL_BUDGET_MS
+
         if (track.isLxTrack()) {
             val meta = track.parseLxMeta()
             if (meta == null) {
                 return PreparedAudio(ok = false, trackId = track.id, error = "落雪曲目元数据无效") to 0
             }
-            val directRes = resolveViaLxMetaValidated(track.id, meta, durationMs = track.durationMs)
+            val directRes = resolveViaLxMetaValidated(
+                trackId = track.id,
+                meta = meta,
+                durationMs = track.durationMs,
+                deadlineMs = lxDeadlineMs,
+            )
             if (directRes.ok && directRes.playUri.isNotBlank()) {
                 return directRes to 1
             }
-            val otherPlatforms = LxSourceManager.activePlatformCodes().filterNot { it.equals(meta.platform, ignoreCase = true) }
-            if (otherPlatforms.isNotEmpty()) {
-                val fallbackMatch = LxTrackMatcher.matchTrack(
-                    sodaTrackId = "",
-                    name = track.name,
-                    artist = track.artist,
-                    durationMs = track.durationMs,
-                    allowedPlatforms = otherPlatforms,
-                    candidateRank = 0,
-                    forceRefresh = true,
-                )
-                for (altMeta in fallbackMatch.candidates) {
-                    val altAudio = resolveViaLxMetaValidated(track.id, altMeta, durationMs = altMeta.durationMs.takeIf { it > 0L } ?: track.durationMs)
-                    if (altAudio.ok && altAudio.playUri.isNotBlank()) {
-                        return altAudio to (fallbackMatch.candidates.size + 1)
+            // 仅在 10 秒预算还有足够余量（> 2.5s）且还有未冷却的可用源时，才尝试跨平台兜底
+            val remainingMs = lxDeadlineMs - System.currentTimeMillis()
+            val hasHealthySource = LxSourceManager.state.value.enabledSources().any { !LxSourceManager.isInCooldown(it.id) }
+            if (remainingMs > 2500L && hasHealthySource) {
+                val otherPlatforms = LxSourceManager.activePlatformCodes().filterNot { it.equals(meta.platform, ignoreCase = true) }
+                if (otherPlatforms.isNotEmpty()) {
+                    val fallbackMatch = LxTrackMatcher.matchTrack(
+                        sodaTrackId = "",
+                        name = track.name,
+                        artist = track.artist,
+                        durationMs = track.durationMs,
+                        allowedPlatforms = otherPlatforms,
+                        candidateRank = 0,
+                        forceRefresh = true,
+                    )
+                    for (altMeta in fallbackMatch.candidates) {
+                        if (System.currentTimeMillis() >= lxDeadlineMs) break
+                        val altAudio = resolveViaLxMetaValidated(
+                            trackId = track.id,
+                            meta = altMeta,
+                            durationMs = altMeta.durationMs.takeIf { it > 0L } ?: track.durationMs,
+                            deadlineMs = lxDeadlineMs,
+                        )
+                        if (altAudio.ok && altAudio.playUri.isNotBlank()) {
+                            return altAudio to (fallbackMatch.candidates.size + 1)
+                        }
                     }
                 }
             }
@@ -720,13 +745,19 @@ object PlaybackManager {
         val canUseLx = LxSourceManager.hasActiveSources() && policy != LxRoutePolicy.SODA_ONLY
 
         if (forceLxCandidate || (canUseLx && policy == LxRoutePolicy.LX_FIRST)) {
-            val (lxAudio, candCount) = tryResolveSodaViaLxMultiCandidate(track, candidateRank, pinChoice = forceLxCandidate)
+            val (lxAudio, candCount) = tryResolveSodaViaLxMultiCandidate(
+                track = track,
+                startRank = candidateRank,
+                pinChoice = forceLxCandidate,
+                deadlineMs = lxDeadlineMs,
+            )
             if (lxAudio.ok && lxAudio.playUri.isNotBlank()) {
                 return lxAudio to candCount
             }
             if (forceLxCandidate) {
                 return lxAudio to candCount
             }
+            // 落雪失败或达到 10 秒上限，立刻平滑回退汽水官方！
             val fallback = NativeBridge.prepareTrackAudio(track.id)
             lastCachePrefix = track.id
             return fallback to candCount
@@ -742,7 +773,12 @@ object PlaybackManager {
             return sodaAudio to LxTrackMatcher.getCachedCandidates(track.id).size
         }
 
-        val (lxAudio, candCount) = tryResolveSodaViaLxMultiCandidate(track, candidateRank, pinChoice = false)
+        val (lxAudio, candCount) = tryResolveSodaViaLxMultiCandidate(
+            track = track,
+            startRank = candidateRank,
+            pinChoice = false,
+            deadlineMs = lxDeadlineMs,
+        )
         if (lxAudio.ok && lxAudio.playUri.isNotBlank()) {
             return lxAudio to candCount
         }
@@ -757,7 +793,17 @@ object PlaybackManager {
         track: TrackItem,
         startRank: Int,
         pinChoice: Boolean,
+        deadlineMs: Long,
     ): Pair<PreparedAudio, Int> {
+        // 如果全部启用音源都已经进入 5 分钟熔断冷却，0ms 直接跳过搜索与等待！
+        val enabledSources = LxSourceManager.state.value.enabledSources()
+        if (enabledSources.isEmpty()) {
+            return PreparedAudio(ok = false, trackId = track.id, error = "未启用支持播歌的落雪音源") to 0
+        }
+        if (enabledSources.all { LxSourceManager.isInCooldown(it.id) }) {
+            return PreparedAudio(ok = false, trackId = track.id, error = "落雪音源均熔断冷却中（已秒切回退）") to 0
+        }
+
         val allowed = LxSourceManager.activePlatformCodes()
         if (allowed.isEmpty()) {
             return PreparedAudio(ok = false, trackId = track.id, error = "未启用支持播歌的落雪音源") to 0
@@ -785,10 +831,17 @@ object PlaybackManager {
 
         var lastAudio = PreparedAudio(ok = false, trackId = track.id, error = "所有落雪候选均无法播放")
         for (cand in order) {
+            if (System.currentTimeMillis() >= deadlineMs) {
+                break
+            }
+            if (LxSourceManager.state.value.enabledSources().all { LxSourceManager.isInCooldown(it.id) }) {
+                break
+            }
             val audio = resolveViaLxMetaValidated(
                 trackId = track.id,
                 meta = cand,
                 durationMs = cand.durationMs.takeIf { it > 0L } ?: track.durationMs,
+                deadlineMs = deadlineMs,
             )
             if (audio.ok && audio.playUri.isNotBlank()) {
                 if (pinChoice) {
@@ -805,9 +858,14 @@ object PlaybackManager {
         trackId: String,
         meta: LxTrackMeta,
         durationMs: Long,
+        deadlineMs: Long,
     ): PreparedAudio {
         var acceptedPrepared: PreparedAudio? = null
-        val errMsg = LxSourceManager.resolveMusicUrlValidated(meta, preferredQualityKey) { resolved ->
+        val errMsg = LxSourceManager.resolveMusicUrlValidated(
+            meta = meta,
+            preferredQualityKey = preferredQualityKey,
+            deadlineMs = deadlineMs,
+        ) { resolved ->
             val cacheKey = "lx_${meta.platform}_${meta.songmid}_${resolved.quality}"
             val proxied = NativeBridge.startProxyUrl(
                 cacheKey = cacheKey,

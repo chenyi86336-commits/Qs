@@ -392,6 +392,10 @@ fn call_direct_upstream(
     req.call()
 }
 
+/// v8.2.1 极速首包验流通用直链代理：
+/// - 建连超时收紧为 3.5s、首包读超时收紧为 4.5s，遇死源/Cloudflare 522 秒级快速失败；
+/// - 仅在 HTTP 403 时补 Referer 重试，5xx/超时绝不重复等待；
+/// - 首包魔数校验 + 透传 Content-Length 与正确 Content-Type。
 pub fn start_or_reuse_direct_proxy(
     cache_key: String,
     hint_ext: String,
@@ -415,9 +419,10 @@ pub fn start_or_reuse_direct_proxy(
 
     let server = get_or_start_server()?;
 
+    // v8.2.1 极速验流超时：建连 3.5s，首包读取 4.5s（彻底消除 Cloudflare 522 挂起十几秒的问题）
     let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(12))
+        .timeout_connect(Duration::from_millis(3500))
+        .timeout_read(Duration::from_millis(4500))
         .build();
 
     let has_referer_header = headers
@@ -433,7 +438,7 @@ pub fn start_or_reuse_direct_proxy(
                 Err(ureq::Error::Status(code, _)) => {
                     return Err(format!("音源链接拒访 (HTTP {code})"));
                 }
-                Err(e2) => return Err(format!("音源连接失败: {e2}")),
+                Err(e2) => return Err(format!("音源连接超时或失败: {e2}")),
             }
         }
         Err(ureq::Error::Status(code, _)) => {
@@ -466,7 +471,7 @@ pub fn start_or_reuse_direct_proxy(
             Ok(n) => head_buf.extend_from_slice(&chunk[..n]),
             Err(e) => {
                 if head_buf.is_empty() {
-                    return Err(format!("读取音频首包失败: {e}"));
+                    return Err(format!("读取音频首包超时: {e}"));
                 }
                 break;
             }

@@ -12,8 +12,8 @@ android {
         applicationId = "com.qishui.watch"
         minSdk = 30
         targetSdk = 34
-        versionCode = 12
-        versionName = "0.8.2-apple-expressive"
+        versionCode = 13
+        versionName = "0.8.2.1-fastfail"
 
         ndk {
             abiFilters += listOf("armeabi-v7a")
