@@ -1,8 +1,14 @@
 package com.qishui.watch.state
 
+import com.qishui.watch.bridge.DownloadOneResult
 import com.qishui.watch.bridge.DownloadedTrackItem
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.TrackItem
+import com.qishui.watch.lx.LxRoutePolicy
+import com.qishui.watch.lx.LxSearchClient
+import com.qishui.watch.lx.LxSourceManager
+import com.qishui.watch.lx.LxTrackMatcher
+import com.qishui.watch.player.PlaybackManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,14 +35,13 @@ data class DownloadManagerState(
 }
 
 /**
- * 独立离线下载队列管理器：
+ * 独立离线下载队列管理器（v8 双引擎合流）：
  * - 单线程串行静默下载，绝不抢占当前正在播歌的网络带宽；
- * - 与播放缓存完全隔离，清理缓存绝不会误删已下载曲目；
- * - 同步保存音频 + 本地封面 + 逐字歌词，断网也能完整播放。
+ * - 落雪搜到的歌、以及汽水 VIP 自动换源后的完整版均可落盘至 downloads/ 并附带封面与逐字/LRC 歌词；
+ * - 与播放缓存完全隔离，清理缓存绝不会误删已下载曲目。
  */
 object DownloadManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-
     private val _state = MutableStateFlow(DownloadManagerState())
     val state: StateFlow<DownloadManagerState> = _state.asStateFlow()
 
@@ -69,7 +74,6 @@ object DownloadManager {
     fun enqueueTrack(track: TrackItem, onFeedback: ((String) -> Unit)? = null) {
         val id = track.id.trim()
         if (id.isEmpty()) return
-
         val cur = _state.value
         if (id in cur.downloadedIds) {
             onFeedback?.invoke("已在离线库中")
@@ -79,7 +83,6 @@ object DownloadManager {
             onFeedback?.invoke("已在下载队列中")
             return
         }
-
         pendingQueue.addLast(track)
         _state.update {
             it.copy(
@@ -142,11 +145,7 @@ object DownloadManager {
                         statusNote = "下载中: ${next.name}",
                     )
                 }
-
-                val res = withContext(Dispatchers.IO) {
-                    NativeBridge.downloadTrack(next)
-                }
-
+                val res = withContext(Dispatchers.IO) { downloadOneSmart(next) }
                 if (res.ok) {
                     val refreshed = withContext(Dispatchers.IO) { NativeBridge.getDownloadedTracks() }
                     _state.update {
@@ -168,5 +167,66 @@ object DownloadManager {
                 }
             }
         }
+    }
+
+    private fun downloadOneSmart(track: TrackItem): DownloadOneResult {
+        val preferredQuality = PlaybackManager.preferredQualityKey
+
+        // 1. 落雪搜索曲目：通过 QuickJS 音源拿真实直链 + 平台歌词直接离线落盘
+        if (track.isLxTrack()) {
+            val meta = track.parseLxMeta()
+                ?: return DownloadOneResult(ok = false, error = "落雪曲目元数据缺失")
+            val resolved = LxSourceManager.resolveMusicUrl(meta, preferredQuality)
+            if (!resolved.ok || resolved.url.isBlank()) {
+                return DownloadOneResult(ok = false, error = resolved.error.ifBlank { "落雪音源取链失败" })
+            }
+            val rawLyrics = LxSearchClient.fetchPlatformLyrics(meta)
+            return NativeBridge.downloadDirectTrack(
+                track = track,
+                audioUrl = resolved.url,
+                headers = resolved.headers,
+                format = resolved.format,
+                quality = resolved.quality,
+                bitrate = resolved.bitrate,
+                isLossless = resolved.isLossless,
+                rawLyrics = rawLyrics,
+            )
+        }
+
+        // 2. 汽水曲目：根据策略在「落雪优先」或「VIP 自动换源」时先尝试落雪完整版，并附带汽水官方逐字歌词
+        val policy = LxSourceManager.state.value.routePolicy
+        val canUseLx = LxSourceManager.hasActiveSources() && policy != LxRoutePolicy.SODA_ONLY
+        val shouldTryLxFirst = canUseLx && (policy == LxRoutePolicy.LX_FIRST || track.isVip)
+
+        if (shouldTryLxFirst) {
+            val matched = LxTrackMatcher.matchTrack(
+                sodaTrackId = track.id,
+                name = track.name,
+                artist = track.artist,
+                durationMs = track.durationMs,
+                allowedPlatforms = LxSourceManager.activePlatformCodes(),
+                candidateRank = 0,
+            )
+            val cand = matched.selected
+            if (cand != null) {
+                val resolved = LxSourceManager.resolveMusicUrl(cand, preferredQuality)
+                if (resolved.ok && resolved.url.isNotBlank()) {
+                    val directRes = NativeBridge.downloadDirectTrack(
+                        track = track,
+                        audioUrl = resolved.url,
+                        headers = resolved.headers,
+                        format = resolved.format,
+                        quality = resolved.quality,
+                        bitrate = resolved.bitrate,
+                        isLossless = resolved.isLossless,
+                        sodaTrackId = track.id,
+                    )
+                    if (directRes.ok) return directRes
+                }
+            }
+        }
+
+        // 3. 常规汽水官方下载
+        return NativeBridge.downloadTrack(track)
     }
 }

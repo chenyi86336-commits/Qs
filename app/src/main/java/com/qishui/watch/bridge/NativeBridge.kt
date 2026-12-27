@@ -14,89 +14,50 @@ object NativeBridge {
         }
     }
 
-    @JvmStatic
-    private external fun nativeHandshake(dataDir: String): String
-
-    @JvmStatic
-    private external fun nativeInitEngine(dataDir: String): String
-
-    @JvmStatic
-    private external fun nativeCreateQr(): String
-
-    @JvmStatic
-    private external fun nativePollQr(token: String): String
-
-    @JvmStatic
-    private external fun nativeGetAccountInfo(): String
-
-    @JvmStatic
-    private external fun nativeLogout(): String
-
-    @JvmStatic
-    private external fun nativeGetMyPlaylists(cursor: String, count: Int): String
-
-    @JvmStatic
-    private external fun nativeGetRecommendPlaylists(): String
-
-    @JvmStatic
-    private external fun nativeGetDiscoverRadios(): String
-
-    @JvmStatic
-    private external fun nativeSearchTracks(keyword: String): String
-
-    @JvmStatic
-    private external fun nativeGetPlaylistTracks(
+    @JvmStatic private external fun nativeHandshake(dataDir: String): String
+    @JvmStatic private external fun nativeInitEngine(dataDir: String): String
+    @JvmStatic private external fun nativeCreateQr(): String
+    @JvmStatic private external fun nativePollQr(token: String): String
+    @JvmStatic private external fun nativeGetAccountInfo(): String
+    @JvmStatic private external fun nativeLogout(): String
+    @JvmStatic private external fun nativeGetMyPlaylists(cursor: String, count: Int): String
+    @JvmStatic private external fun nativeGetRecommendPlaylists(): String
+    @JvmStatic private external fun nativeGetDiscoverRadios(): String
+    @JvmStatic private external fun nativeSearchTracks(keyword: String): String
+    @JvmStatic private external fun nativeGetPlaylistTracks(
         playlistId: String,
         offset: Int,
         limit: Int,
         forceRefresh: Boolean,
     ): String
-
-    @JvmStatic
-    private external fun nativeGetLikedTrackIds(syncRemote: Boolean): String
-
-    @JvmStatic
-    private external fun nativeMergeLocalLikedIds(idsJson: String): String
-
-    @JvmStatic
-    private external fun nativeSetTrackLiked(trackId: String, liked: Boolean): String
-
-    @JvmStatic
-    private external fun nativeGetFeedModes(): String
-
-    @JvmStatic
-    private external fun nativeFetchRoamingTracks(
+    @JvmStatic private external fun nativeGetLikedTrackIds(syncRemote: Boolean): String
+    @JvmStatic private external fun nativeMergeLocalLikedIds(idsJson: String): String
+    @JvmStatic private external fun nativeSetTrackLiked(trackId: String, liked: Boolean): String
+    @JvmStatic private external fun nativeGetFeedModes(): String
+    @JvmStatic private external fun nativeFetchRoamingTracks(
         sceneModeId: Long,
         subQueueType: String,
         playedJson: String,
     ): String
+    @JvmStatic private external fun nativePrepareTrackAudio(trackId: String): String
+    @JvmStatic private external fun nativePrefetchTrack(trackId: String): String
+    @JvmStatic private external fun nativeGetLyrics(trackId: String): String
+    @JvmStatic private external fun nativeSetPreferences(quality: String, signerMode: String): String
+    @JvmStatic private external fun nativeGetCacheStats(): String
+    @JvmStatic private external fun nativeClearAudioCache(): String
+    @JvmStatic private external fun nativeGetDownloadedTracks(): String
+    @JvmStatic private external fun nativeDownloadTrack(trackJson: String): String
+    @JvmStatic private external fun nativeDeleteDownload(trackId: String): String
 
-    @JvmStatic
-    private external fun nativePrepareTrackAudio(trackId: String): String
-
-    @JvmStatic
-    private external fun nativePrefetchTrack(trackId: String): String
-
-    @JvmStatic
-    private external fun nativeGetLyrics(trackId: String): String
-
-    @JvmStatic
-    private external fun nativeSetPreferences(quality: String, signerMode: String): String
-
-    @JvmStatic
-    private external fun nativeGetCacheStats(): String
-
-    @JvmStatic
-    private external fun nativeClearAudioCache(): String
-
-    @JvmStatic
-    private external fun nativeGetDownloadedTracks(): String
-
-    @JvmStatic
-    private external fun nativeDownloadTrack(trackJson: String): String
-
-    @JvmStatic
-    private external fun nativeDeleteDownload(trackId: String): String
+    // v8 新增 3 个通用 JNI（共 28 个，与 rust-bridge/src/lib.rs 精确匹配）
+    @JvmStatic private external fun nativeStartProxyUrl(
+        cacheKey: String,
+        url: String,
+        headersJson: String,
+        ext: String,
+    ): String
+    @JvmStatic private external fun nativeDownloadDirectTrack(payloadJson: String): String
+    @JvmStatic private external fun nativeParseLyricsText(rawText: String): String
 
     fun handshake(dataDir: String): HandshakeInfo {
         loadError?.let { err ->
@@ -201,9 +162,7 @@ object NativeBridge {
 
     fun logout(): Boolean {
         if (loadError != null) return false
-        return runCatching {
-            JSONObject(nativeLogout()).optBoolean("ok", false)
-        }.getOrDefault(false)
+        return runCatching { JSONObject(nativeLogout()).optBoolean("ok", false) }.getOrDefault(false)
     }
 
     fun getMyPlaylists(cursor: String = "", count: Int = 30): PlaylistsPage {
@@ -346,6 +305,13 @@ object NativeBridge {
         loadError?.let { return PreparedAudio(ok = false, trackId = trackId, error = "SO 未加载: $it") }
         return runCatching {
             val json = JSONObject(nativePrepareTrackAudio(trackId))
+            val note = json.optString("note", "")
+            val fromCache = json.optBoolean("from_cache", false)
+            val label = when {
+                note.contains("本地离线") -> "本地离线"
+                fromCache -> "汽水缓存"
+                else -> "汽水官方"
+            }
             PreparedAudio(
                 ok = json.optBoolean("ok", false),
                 trackId = json.optString("track_id", trackId),
@@ -358,9 +324,10 @@ object NativeBridge {
                 isPreview = json.optBoolean("is_preview", false),
                 isLossless = json.optBoolean("is_lossless", false),
                 isDirect = json.optBoolean("is_direct", false),
-                note = json.optString("note", ""),
-                fromCache = json.optBoolean("from_cache", false),
+                note = note,
+                fromCache = fromCache,
                 error = json.optString("error", ""),
+                sourceLabel = label,
             )
         }.getOrElse { t ->
             PreparedAudio(ok = false, trackId = trackId, error = "音频准备异常: ${t.message}")
@@ -376,51 +343,34 @@ object NativeBridge {
 
     fun getLyrics(trackId: String): LyricsResult {
         loadError?.let { return LyricsResult(ok = false, trackId = trackId, error = "SO 未加载: $it") }
+        return parseLyricsJson(runCatching { nativeGetLyrics(trackId) }.getOrNull(), trackId, "歌词解析异常")
+    }
+
+    fun parseLyricsText(rawText: String, trackId: String = ""): LyricsResult {
+        loadError?.let { return LyricsResult(ok = false, trackId = trackId, error = "SO 未加载: $it") }
+        if (rawText.isBlank()) return LyricsResult(ok = true, trackId = trackId, lines = emptyList())
+        return parseLyricsJson(runCatching { nativeParseLyricsText(rawText) }.getOrNull(), trackId, "歌词解析异常")
+    }
+
+    fun startProxyUrl(
+        cacheKey: String,
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        ext: String = "mp3",
+    ): ProxyUrlResult {
+        loadError?.let { return ProxyUrlResult(ok = false, error = "SO 未加载: $it") }
         return runCatching {
-            val json = JSONObject(nativeGetLyrics(trackId))
-            val arr = json.optJSONArray("lines") ?: JSONArray()
-            val list = ArrayList<LyricLine>(arr.length())
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val text = obj.optString("text", "").trim()
-                if (text.isEmpty()) continue
-                val wordsArr = obj.optJSONArray("words")
-                val words = if (wordsArr != null && wordsArr.length() > 0) {
-                    ArrayList<LyricWord>(wordsArr.length()).apply {
-                        for (j in 0 until wordsArr.length()) {
-                            val wObj = wordsArr.optJSONObject(j) ?: continue
-                            val wText = wObj.optString("text", "")
-                            if (wText.isNotEmpty()) {
-                                add(
-                                    LyricWord(
-                                        startMs = wObj.optLong("start_ms", 0L),
-                                        durationMs = wObj.optLong("duration_ms", 120L).coerceAtLeast(40L),
-                                        text = wText,
-                                    )
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    emptyList()
-                }
-                list.add(
-                    LyricLine(
-                        timeMs = obj.optLong("time_ms", 0L),
-                        durationMs = obj.optLong("duration_ms", 3000L).coerceAtLeast(400L),
-                        text = text,
-                        words = words,
-                    )
-                )
-            }
-            LyricsResult(
+            val hObj = JSONObject()
+            for ((k, v) in headers) hObj.put(k, v)
+            val json = JSONObject(nativeStartProxyUrl(cacheKey, url, hObj.toString(), ext))
+            ProxyUrlResult(
                 ok = json.optBoolean("ok", false),
-                trackId = json.optString("track_id", trackId),
-                lines = list,
+                playUri = json.optString("play_uri", ""),
+                fromCache = json.optBoolean("from_cache", false),
                 error = json.optString("error", ""),
             )
         }.getOrElse { t ->
-            LyricsResult(ok = false, trackId = trackId, error = "歌词解析异常: ${t.message}")
+            ProxyUrlResult(ok = false, error = "本地代理启动异常: ${t.message}")
         }
     }
 
@@ -505,6 +455,49 @@ object NativeBridge {
         }
     }
 
+    fun downloadDirectTrack(
+        track: TrackItem,
+        audioUrl: String,
+        headers: Map<String, String> = emptyMap(),
+        format: String = "mp3",
+        quality: String = "320k",
+        bitrate: Long = 320_000L,
+        isLossless: Boolean = false,
+        rawLyrics: String = "",
+        sodaTrackId: String = "",
+    ): DownloadOneResult {
+        loadError?.let { return DownloadOneResult(ok = false, error = "SO 未加载: $it") }
+        return runCatching {
+            val hObj = JSONObject()
+            for ((k, v) in headers) hObj.put(k, v)
+            val payload = JSONObject().apply {
+                put("id", track.id)
+                put("name", track.name)
+                put("artist", track.artist)
+                put("album", track.album)
+                put("duration_ms", track.durationMs)
+                put("cover", track.cover)
+                put("is_vip", track.isVip)
+                put("audio_url", audioUrl)
+                put("headers", hObj)
+                put("format", format)
+                put("quality", quality)
+                put("bitrate", bitrate)
+                put("is_lossless", isLossless)
+                put("raw_lyrics", rawLyrics)
+                put("soda_track_id", sodaTrackId)
+            }
+            val json = JSONObject(nativeDownloadDirectTrack(payload.toString()))
+            DownloadOneResult(
+                ok = json.optBoolean("ok", false),
+                track = json.optJSONObject("track")?.let { parseDownloadedItem(it) },
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            DownloadOneResult(ok = false, error = "外部直链离线下载异常: ${t.message}")
+        }
+    }
+
     fun deleteDownload(trackId: String): SimpleActionResult {
         loadError?.let { return SimpleActionResult(ok = false, error = "SO 未加载: $it") }
         return runCatching {
@@ -515,6 +508,56 @@ object NativeBridge {
             )
         }.getOrElse { t ->
             SimpleActionResult(ok = false, error = "删除异常: ${t.message}")
+        }
+    }
+
+    private fun parseLyricsJson(raw: String?, trackId: String, fallbackErr: String): LyricsResult {
+        if (raw.isNullOrBlank()) return LyricsResult(ok = false, trackId = trackId, error = fallbackErr)
+        return runCatching {
+            val json = JSONObject(raw)
+            val arr = json.optJSONArray("lines") ?: JSONArray()
+            val list = ArrayList<LyricLine>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val text = obj.optString("text", "").trim()
+                if (text.isEmpty()) continue
+                val wordsArr = obj.optJSONArray("words")
+                val words = if (wordsArr != null && wordsArr.length() > 0) {
+                    ArrayList<LyricWord>(wordsArr.length()).apply {
+                        for (j in 0 until wordsArr.length()) {
+                            val wObj = wordsArr.optJSONObject(j) ?: continue
+                            val wText = wObj.optString("text", "")
+                            if (wText.isNotEmpty()) {
+                                add(
+                                    LyricWord(
+                                        startMs = wObj.optLong("start_ms", 0L),
+                                        durationMs = wObj.optLong("duration_ms", 120L).coerceAtLeast(40L),
+                                        text = wText,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                list.add(
+                    LyricLine(
+                        timeMs = obj.optLong("time_ms", 0L),
+                        durationMs = obj.optLong("duration_ms", 3000L).coerceAtLeast(400L),
+                        text = text,
+                        words = words,
+                    )
+                )
+            }
+            LyricsResult(
+                ok = json.optBoolean("ok", false),
+                trackId = json.optString("track_id", trackId),
+                lines = list,
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            LyricsResult(ok = false, trackId = trackId, error = "$fallbackErr: ${t.message}")
         }
     }
 

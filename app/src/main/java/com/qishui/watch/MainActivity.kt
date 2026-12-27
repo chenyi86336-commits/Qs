@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -29,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,11 +49,16 @@ import com.qishui.watch.bridge.AccountInfo
 import com.qishui.watch.bridge.EngineInitResult
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.PlaylistItem
+import com.qishui.watch.lx.LxSourceManager
+import com.qishui.watch.lx.LxTrackMatcher
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.ui.DownloadsScreen
 import com.qishui.watch.ui.HomePlaylistScreen
+import com.qishui.watch.ui.LocalFileBrowserScreen
+import com.qishui.watch.ui.LxImportQrScreen
+import com.qishui.watch.ui.LxSourceScreen
 import com.qishui.watch.ui.PlayerScreen
 import com.qishui.watch.ui.QrLoginScreen
 import com.qishui.watch.ui.QueueScreen
@@ -68,6 +76,7 @@ import com.qishui.watch.ui.theme.ThemeStore
 import com.qishui.watch.ui.util.CoverImageCache
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private sealed interface BaseRoute {
@@ -77,7 +86,9 @@ private sealed interface BaseRoute {
     data object Home : BaseRoute
     data class PlaylistDetail(val playlist: PlaylistItem) : BaseRoute
     data object Downloads : BaseRoute
-    data object Search : BaseRoute
+    data object LxSources : BaseRoute
+    data object LocalFileBrowser : BaseRoute
+    data object LxImportQr : BaseRoute
     data object ThemePicker : BaseRoute
     data object Settings : BaseRoute
 }
@@ -101,6 +112,8 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        LxSourceManager.init(this)
+        LxTrackMatcher.init(this)
         PlaybackManager.ensureConnected(this)
 
         val dataDir = filesDir.absolutePath
@@ -169,10 +182,15 @@ private fun QishuiWatchApp(
     onSelectPreset: (ThemePreset) -> Unit,
     onCoverColorExtracted: (Color, List<Color>) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var baseRoute by remember { mutableStateOf<BaseRoute>(BaseRoute.Boot) }
     var previousBaseRoute by remember { mutableStateOf<BaseRoute>(BaseRoute.Home) }
+    var lxSourcesReturnRoute by remember { mutableStateOf<BaseRoute>(BaseRoute.Home) }
     var overlayMode by remember { mutableStateOf(OverlayMode.NONE) }
     var sceneReturnOverlay by remember { mutableStateOf(OverlayMode.NONE) }
+
+    // 主屏左右双页：第 0 页（左页）= 落雪+汽水双引擎搜歌，第 1 页（默认主屏）= 汽水歌单与漫游
+    val homePagerState = rememberPagerState(initialPage = 1, pageCount = { 2 })
 
     var selectedRoamingScene by remember { mutableStateOf(LibraryStateStore.selectedRoamingScene) }
     var engineInfo by remember { mutableStateOf<EngineInitResult?>(null) }
@@ -193,17 +211,15 @@ private fun QishuiWatchApp(
         }
         qualityKey = initRes.quality
         signerModeKey = initRes.signerMode
+        PlaybackManager.preferredQualityKey = initRes.quality
         DownloadManager.refresh()
 
         if (initRes.loggedIn) {
             val acct = withContext(Dispatchers.IO) { NativeBridge.getAccountInfo() }
             if (acct.ok && acct.loggedIn) {
                 account = acct
-                baseRoute = BaseRoute.Home
-            } else {
-                // 断网离线但已登录过时，仍直接放行进入首页使用离线下载库
-                baseRoute = BaseRoute.Home
             }
+            baseRoute = BaseRoute.Home
         } else {
             baseRoute = BaseRoute.QrLogin
         }
@@ -218,21 +234,29 @@ private fun QishuiWatchApp(
         }
     }
 
+    BackHandler(enabled = overlayMode == OverlayMode.NONE && baseRoute == BaseRoute.Home && homePagerState.currentPage == 0) {
+        scope.launch { homePagerState.animateScrollToPage(1) }
+    }
+
     val canBaseNavigateBack = overlayMode == OverlayMode.NONE && (
         baseRoute is BaseRoute.PlaylistDetail ||
             baseRoute is BaseRoute.Downloads ||
-            baseRoute is BaseRoute.Search ||
+            baseRoute is BaseRoute.LxSources ||
+            baseRoute is BaseRoute.LocalFileBrowser ||
+            baseRoute is BaseRoute.LxImportQr ||
             baseRoute is BaseRoute.Settings ||
             baseRoute is BaseRoute.ThemePicker
         )
     BackHandler(enabled = canBaseNavigateBack) {
         baseRoute = when (baseRoute) {
             is BaseRoute.ThemePicker -> previousBaseRoute
+            is BaseRoute.LocalFileBrowser -> BaseRoute.LxSources
+            is BaseRoute.LxImportQr -> BaseRoute.LxSources
+            is BaseRoute.LxSources -> lxSourcesReturnRoute
             else -> BaseRoute.Home
         }
     }
 
-    // 使用自定义无黑底悬浮时钟，彻底消除播放页顶部突兀的实心黑框
     AppScaffold(
         timeText = {
             if (baseRoute !is BaseRoute.Boot && baseRoute !is BaseRoute.BootError) {
@@ -273,7 +297,7 @@ private fun QishuiWatchApp(
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
-                                    text = "正在启动极速内核...",
+                                    text = "正在启动双引擎内核...",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -320,46 +344,73 @@ private fun QishuiWatchApp(
                     }
 
                     BaseRoute.Home -> {
-                        HomePlaylistScreen(
-                            account = account,
-                            currentPreset = currentPreset,
-                            selectedRoamingScene = selectedRoamingScene,
-                            onSelectPlaylist = { pl ->
-                                baseRoute = BaseRoute.PlaylistDetail(pl)
-                            },
-                            onStartRoaming = { scene ->
-                                selectedRoamingScene = scene
-                                PlaybackManager.startRoaming(scene)
-                                overlayMode = OverlayMode.PLAYER
-                            },
-                            onOpenRoamingScenes = {
-                                sceneReturnOverlay = OverlayMode.NONE
-                                overlayMode = OverlayMode.ROAMING_SCENES
-                            },
-                            onOpenDownloads = {
-                                baseRoute = BaseRoute.Downloads
-                            },
-                            onOpenPlayer = {
-                                overlayMode = OverlayMode.PLAYER
-                            },
-                            onOpenSearch = {
-                                baseRoute = BaseRoute.Search
-                            },
-                            onOpenThemePicker = {
-                                previousBaseRoute = BaseRoute.Home
-                                baseRoute = BaseRoute.ThemePicker
-                            },
-                            onOpenSettings = {
-                                baseRoute = BaseRoute.Settings
-                            },
-                            onNeedRelogin = {
-                                baseRoute = BaseRoute.QrLogin
-                            },
-                            onCoverColorExtracted = onCoverColorExtracted,
-                            onAccountUpdated = { acct ->
-                                account = acct
-                            },
-                        )
+                        HorizontalPager(
+                            state = homePagerState,
+                            beyondViewportPageCount = 1,
+                            modifier = Modifier.fillMaxSize(),
+                        ) { page ->
+                            if (page == 0) {
+                                SearchScreen(
+                                    isEmbeddedLeftPage = true,
+                                    onPlayTrack = { trackList, index ->
+                                        PlaybackManager.playQueue(trackList, index)
+                                        overlayMode = OverlayMode.PLAYER
+                                    },
+                                    onOpenLxSources = {
+                                        lxSourcesReturnRoute = BaseRoute.Home
+                                        baseRoute = BaseRoute.LxSources
+                                    },
+                                    onBack = {
+                                        scope.launch { homePagerState.animateScrollToPage(1) }
+                                    },
+                                )
+                            } else {
+                                HomePlaylistScreen(
+                                    account = account,
+                                    currentPreset = currentPreset,
+                                    selectedRoamingScene = selectedRoamingScene,
+                                    onSelectPlaylist = { pl ->
+                                        baseRoute = BaseRoute.PlaylistDetail(pl)
+                                    },
+                                    onStartRoaming = { scene ->
+                                        selectedRoamingScene = scene
+                                        PlaybackManager.startRoaming(scene)
+                                        overlayMode = OverlayMode.PLAYER
+                                    },
+                                    onOpenRoamingScenes = {
+                                        sceneReturnOverlay = OverlayMode.NONE
+                                        overlayMode = OverlayMode.ROAMING_SCENES
+                                    },
+                                    onOpenDownloads = {
+                                        baseRoute = BaseRoute.Downloads
+                                    },
+                                    onOpenLxSources = {
+                                        lxSourcesReturnRoute = BaseRoute.Home
+                                        baseRoute = BaseRoute.LxSources
+                                    },
+                                    onOpenPlayer = {
+                                        overlayMode = OverlayMode.PLAYER
+                                    },
+                                    onOpenSearch = {
+                                        scope.launch { homePagerState.animateScrollToPage(0) }
+                                    },
+                                    onOpenThemePicker = {
+                                        previousBaseRoute = BaseRoute.Home
+                                        baseRoute = BaseRoute.ThemePicker
+                                    },
+                                    onOpenSettings = {
+                                        baseRoute = BaseRoute.Settings
+                                    },
+                                    onNeedRelogin = {
+                                        baseRoute = BaseRoute.QrLogin
+                                    },
+                                    onCoverColorExtracted = onCoverColorExtracted,
+                                    onAccountUpdated = { acct ->
+                                        account = acct
+                                    },
+                                )
+                            }
+                        }
                     }
 
                     is BaseRoute.PlaylistDetail -> {
@@ -388,13 +439,27 @@ private fun QishuiWatchApp(
                         )
                     }
 
-                    BaseRoute.Search -> {
-                        SearchScreen(
-                            onPlayTrack = { trackList, index ->
-                                PlaybackManager.playQueue(trackList, index)
-                                overlayMode = OverlayMode.PLAYER
+                    BaseRoute.LxSources -> {
+                        LxSourceScreen(
+                            onOpenLocalFileBrowser = {
+                                baseRoute = BaseRoute.LocalFileBrowser
                             },
-                            onBack = { baseRoute = BaseRoute.Home },
+                            onOpenQrImport = {
+                                baseRoute = BaseRoute.LxImportQr
+                            },
+                            onBack = { baseRoute = lxSourcesReturnRoute },
+                        )
+                    }
+
+                    BaseRoute.LocalFileBrowser -> {
+                        LocalFileBrowserScreen(
+                            onBack = { baseRoute = BaseRoute.LxSources },
+                        )
+                    }
+
+                    BaseRoute.LxImportQr -> {
+                        LxImportQrScreen(
+                            onBack = { baseRoute = BaseRoute.LxSources },
                         )
                     }
 
@@ -417,6 +482,7 @@ private fun QishuiWatchApp(
                             onPreferencesChanged = { newQ, newS ->
                                 qualityKey = newQ
                                 signerModeKey = newS
+                                PlaybackManager.preferredQualityKey = newQ
                             },
                             onOpenThemePicker = {
                                 previousBaseRoute = BaseRoute.Settings
@@ -424,6 +490,10 @@ private fun QishuiWatchApp(
                             },
                             onOpenDownloads = {
                                 baseRoute = BaseRoute.Downloads
+                            },
+                            onOpenLxSources = {
+                                lxSourcesReturnRoute = BaseRoute.Settings
+                                baseRoute = BaseRoute.LxSources
                             },
                             onAccountRefreshed = { acct ->
                                 account = acct
@@ -448,7 +518,10 @@ private fun QishuiWatchApp(
                     fluidPalette = fluidPalette,
                     qualityKey = qualityKey,
                     signerModeKey = signerModeKey,
-                    onQualityChanged = { newQ -> qualityKey = newQ },
+                    onQualityChanged = { newQ ->
+                        qualityKey = newQ
+                        PlaybackManager.preferredQualityKey = newQ
+                    },
                     onOpenQueue = { overlayMode = OverlayMode.QUEUE },
                     onOpenRoamingScenes = {
                         sceneReturnOverlay = OverlayMode.PLAYER

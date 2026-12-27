@@ -31,6 +31,8 @@ object LibraryStateStore {
 
     var likedPlaylistId: String = ""
 
+    // 双引擎左页搜索状态记忆（lx_all / soda / tx / wy / kw / kg / mg）
+    var searchEngineKey: String = "lx_all"
     var searchQuery: String = ""
     var searchResults: List<TrackItem> = emptyList()
 

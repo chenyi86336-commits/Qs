@@ -71,7 +71,6 @@ fun QishuiLoadingRing(
         ),
         label = "ring_angle",
     )
-
     Canvas(modifier = modifier.size(size)) {
         val strokePx = strokeWidth.toPx()
         drawCircle(
@@ -143,7 +142,6 @@ fun CoverThumbnail(
                 fontWeight = FontWeight.Bold,
             )
         }
-
         if (isPlayingOverlay) {
             Box(
                 modifier = Modifier
@@ -251,6 +249,8 @@ fun NowPlayingMiniCard(
                 )
                 if (isRoaming) {
                     AccentBadge(label = "漫游")
+                } else if (track.isLxTrack()) {
+                    AccentBadge(label = track.sourcePlatform.uppercase())
                 }
             }
             Spacer(modifier = Modifier.height(1.dp))
@@ -434,6 +434,80 @@ fun VectorTrashIcon(color: Color, size: Dp = 15.dp) {
 }
 
 @Composable
+fun VectorFolderIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.12f, h * 0.26f)
+            lineTo(w * 0.42f, h * 0.26f)
+            lineTo(w * 0.52f, h * 0.36f)
+            lineTo(w * 0.88f, h * 0.36f)
+            lineTo(w * 0.88f, h * 0.78f)
+            lineTo(w * 0.12f, h * 0.78f)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = w * 0.10f, join = StrokeJoin.Round, cap = StrokeCap.Round),
+        )
+    }
+}
+
+@Composable
+fun VectorFileJsIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.10f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.18f, h * 0.12f),
+            size = Size(w * 0.64f, h * 0.76f),
+            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+            style = Stroke(width = stroke),
+        )
+        drawLine(color, Offset(w * 0.34f, h * 0.42f), Offset(w * 0.66f, h * 0.42f), stroke * 0.9f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.34f, h * 0.62f), Offset(w * 0.58f, h * 0.62f), stroke * 0.9f, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorPluginIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.11f
+        drawLine(color, Offset(w * 0.36f, h * 0.16f), Offset(w * 0.36f, h * 0.38f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.64f, h * 0.16f), Offset(w * 0.64f, h * 0.38f), stroke, StrokeCap.Round)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.24f, h * 0.38f),
+            size = Size(w * 0.52f, h * 0.30f),
+            cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
+            style = Stroke(width = stroke),
+        )
+        drawLine(color, Offset(w * 0.50f, h * 0.68f), Offset(w * 0.50f, h * 0.86f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorQrIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.09f
+        drawRoundRect(color, Offset(w * 0.14f, h * 0.14f), Size(w * 0.28f, h * 0.28f), CornerRadius(2f, 2f), Stroke(stroke))
+        drawRoundRect(color, Offset(w * 0.58f, h * 0.14f), Size(w * 0.28f, h * 0.28f), CornerRadius(2f, 2f), Stroke(stroke))
+        drawRoundRect(color, Offset(w * 0.14f, h * 0.58f), Size(w * 0.28f, h * 0.28f), CornerRadius(2f, 2f), Stroke(stroke))
+        drawCircle(color, w * 0.06f, Offset(w * 0.64f, h * 0.64f))
+        drawCircle(color, w * 0.06f, Offset(w * 0.80f, h * 0.80f))
+        drawCircle(color, w * 0.05f, Offset(w * 0.80f, h * 0.62f))
+    }
+}
+
+@Composable
 fun VectorPlayIcon(color: Color, size: Dp = 20.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
@@ -551,7 +625,6 @@ fun VectorVolumeIcon(color: Color, loud: Boolean, size: Dp = 20.dp) {
             close()
         }
         drawPath(speaker, color = color, style = Fill)
-
         val stroke = w * 0.08f
         drawArc(
             color = color,

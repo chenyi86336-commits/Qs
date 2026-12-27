@@ -123,18 +123,15 @@ pub fn get_or_start_server() -> Result<&'static StreamServer, String> {
     if let Some(existing) = SERVER.get() {
         return Ok(existing);
     }
-
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("启动本地流式解密端口失败: {e}"))?;
     let port = listener
         .local_addr()
         .map_err(|e| format!("获取本地端口失败: {e}"))?
         .port();
-
     let sessions: Arc<Mutex<HashMap<String, Arc<StreamSession>>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let sessions_bg = Arc::clone(&sessions);
-
     thread::spawn(move || {
         for incoming in listener.incoming() {
             if let Ok(stream) = incoming {
@@ -145,7 +142,6 @@ pub fn get_or_start_server() -> Result<&'static StreamServer, String> {
             }
         }
     });
-
     let _ = SERVER.set(StreamServer { port, sessions });
     SERVER
         .get()
@@ -181,7 +177,6 @@ pub fn start_or_reuse_stream(
         .lock()
         .ok()
         .and_then(|map| map.get(&cache_key).cloned());
-
     let need_new = match existing {
         Some(ref sess) => sess
             .state
@@ -193,19 +188,14 @@ pub fn start_or_reuse_stream(
 
     if need_new {
         let session = Arc::new(StreamSession::new(
-            temp_path,
-            final_path,
-            meta_path,
-            mime,
+            temp_path, final_path, meta_path, mime,
         ));
-
         if let Ok(mut map) = server.sessions.lock() {
             if map.len() >= 8 {
                 map.retain(|_, v| v.state.lock().map(|s| !s.finished).unwrap_or(false));
             }
             map.insert(cache_key.clone(), Arc::clone(&session));
         }
-
         let ext_clone = ext.clone();
         let final_name_clone = final_name;
         thread::spawn(move || {
@@ -217,6 +207,179 @@ pub fn start_or_reuse_stream(
         "http://127.0.0.1:{}/stream/{}.{}",
         server.port, cache_key, ext
     ))
+}
+
+/// 通用直链透传代理（专为落雪自定义源设计）：
+/// 1. 穿透 Android 明文 HTTP 拦截（支持任意 http:// / https:// 音源直链）
+/// 2. 透明注入自定义 Referer / User-Agent 等防盗链请求头
+/// 3. 边播边写盘至 audio_cache/，同曲二次重播零延迟直读本地文件
+pub fn start_or_reuse_direct_proxy(
+    cache_key: String,
+    ext: String,
+    cache_dir: PathBuf,
+    url: String,
+    headers: Vec<(String, String)>,
+) -> Result<(String, bool), String> {
+    let _ = fs::create_dir_all(&cache_dir);
+    let final_name = format!("{cache_key}.{ext}");
+    let final_path = cache_dir.join(&final_name);
+    if final_path.is_file()
+        && fs::metadata(&final_path)
+            .map(|m| m.len() > 8192)
+            .unwrap_or(false)
+    {
+        return Ok((format!("file://{}", final_path.to_string_lossy()), true));
+    }
+
+    let server = get_or_start_server()?;
+    let temp_path = cache_dir.join(format!("{cache_key}.stream.part"));
+    let meta_path = cache_dir.join(format!("{cache_key}.meta.json"));
+    let mime = mime_for_ext(&ext).to_string();
+
+    let existing = server
+        .sessions
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&cache_key).cloned());
+    let need_new = match existing {
+        Some(ref sess) => sess
+            .state
+            .lock()
+            .map(|st| st.error.is_some())
+            .unwrap_or(true),
+        None => true,
+    };
+
+    if need_new {
+        let session = Arc::new(StreamSession::new(
+            temp_path, final_path, meta_path, mime,
+        ));
+        if let Ok(mut map) = server.sessions.lock() {
+            if map.len() >= 8 {
+                map.retain(|_, v| v.state.lock().map(|s| !s.finished).unwrap_or(false));
+            }
+            map.insert(cache_key.clone(), Arc::clone(&session));
+        }
+        let ext_clone = ext.clone();
+        let final_name_clone = final_name;
+        thread::spawn(move || {
+            run_direct_proxy_download(session, url, headers, ext_clone, final_name_clone);
+        });
+    }
+
+    Ok((
+        format!(
+            "http://127.0.0.1:{}/stream/{}.{}",
+            server.port, cache_key, ext
+        ),
+        false,
+    ))
+}
+
+fn run_direct_proxy_download(
+    session: Arc<StreamSession>,
+    url: String,
+    headers: Vec<(String, String)>,
+    ext: String,
+    final_name: String,
+) {
+    let _ = fs::remove_file(&session.temp_path);
+    let file = match OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&session.temp_path)
+    {
+        Ok(f) => f,
+        Err(e) => {
+            session.mark_error(format!("创建临时音频文件失败: {e}"));
+            return;
+        }
+    };
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(25))
+        .build();
+    let mut req = agent.get(&url);
+    let mut has_ua = false;
+    for (k, v) in &headers {
+        if !k.trim().is_empty() {
+            if k.eq_ignore_ascii_case("user-agent") {
+                has_ua = true;
+            }
+            req = req.set(k.trim(), v.trim());
+        }
+    }
+    if !has_ua {
+        req = req.set("User-Agent", "Mozilla/5.0 (Linux; Android 14; WearOS)");
+    }
+
+    let resp = match req.call() {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = fs::remove_file(&session.temp_path);
+            session.mark_error(format!("拉取外部音频流失败: {e}"));
+            return;
+        }
+    };
+
+    let mut reader = resp.into_reader();
+    let mut writer = ProgressFileWriter {
+        file,
+        session: Arc::clone(&session),
+        written: 0,
+        unflushed: 0,
+    };
+
+    let transfer_res = io::copy(&mut reader, &mut writer)
+        .map(|_| ())
+        .map_err(|e| format!("读取外部音频流失败: {e}"));
+    let _ = writer.flush();
+    let total_written = writer.written;
+    drop(writer);
+
+    if let Err(err) = transfer_res {
+        let _ = fs::remove_file(&session.temp_path);
+        session.mark_error(err);
+        return;
+    }
+    if total_written < 2048 {
+        let _ = fs::remove_file(&session.temp_path);
+        session.mark_error(String::from("外部音频数据为空或过短"));
+        return;
+    }
+
+    let _ = fs::remove_file(&session.final_path);
+    let moved = fs::rename(&session.temp_path, &session.final_path).or_else(|_| {
+        fs::copy(&session.temp_path, &session.final_path).map(|_| {
+            let _ = fs::remove_file(&session.temp_path);
+        })
+    });
+    if let Err(e) = moved {
+        let _ = fs::remove_file(&session.temp_path);
+        session.mark_error(format!("落盘缓存音频失败: {e}"));
+        return;
+    }
+
+    let final_size = fs::metadata(&session.final_path)
+        .map(|m| m.len())
+        .unwrap_or(total_written);
+    let meta = CachedTrackMeta {
+        file_name: final_name,
+        format: ext.clone(),
+        quality: String::from("lx"),
+        bitrate: 0,
+        duration_sec: 0.0,
+        size: final_size as i64,
+        is_preview: false,
+        is_lossless: ext == "flac" || ext == "wav",
+        note: String::from("自定义音源缓存"),
+    };
+    if let Ok(meta_json) = serde_json::to_string(&meta) {
+        let _ = fs::write(&session.meta_path, meta_json);
+    }
+    session.mark_finished(final_size);
 }
 
 fn run_progressive_download(
@@ -243,7 +406,6 @@ fn run_progressive_download(
         .timeout_connect(Duration::from_secs(6))
         .timeout_read(Duration::from_secs(20))
         .build();
-
     let resp = match agent
         .get(&info.url)
         .set("User-Agent", "Mozilla/5.0 (Linux; Android 14; WearOS)")
@@ -273,7 +435,6 @@ fn run_progressive_download(
         decrypt_stream_with_auth(&mut reader, &info.play_auth, &mut writer)
             .map_err(|e| format!("本地流式解密失败: {e}"))
     };
-
     let _ = writer.flush();
     let total_written = writer.written;
     drop(writer);
@@ -283,7 +444,6 @@ fn run_progressive_download(
         session.mark_error(err);
         return;
     }
-
     if total_written < 2048 {
         let _ = fs::remove_file(&session.temp_path);
         session.mark_error(String::from("音频数据过短或为空"));
@@ -296,7 +456,6 @@ fn run_progressive_download(
             let _ = fs::remove_file(&session.temp_path);
         })
     });
-
     if let Err(e) = moved {
         let _ = fs::remove_file(&session.temp_path);
         session.mark_error(format!("落盘解密音频失败: {e}"));
@@ -306,7 +465,6 @@ fn run_progressive_download(
     let final_size = fs::metadata(&session.final_path)
         .map(|m| m.len())
         .unwrap_or(total_written);
-
     let lossless = is_lossless(&info);
     let note_text = if !info.note.trim().is_empty() {
         info.note.clone()
@@ -327,11 +485,9 @@ fn run_progressive_download(
         is_lossless: lossless,
         note: note_text,
     };
-
     if let Ok(meta_json) = serde_json::to_string(&meta) {
         let _ = fs::write(&session.meta_path, meta_json);
     }
-
     session.mark_finished(final_size);
 }
 
@@ -352,7 +508,6 @@ fn handle_http_client(
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or_default();
     let path = parts.next().unwrap_or_default();
-
     if method != "GET" && method != "HEAD" {
         let _ = stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n");
         return;
@@ -371,7 +526,6 @@ fn handle_http_client(
         .lock()
         .ok()
         .and_then(|map| map.get(cache_key).cloned());
-
     let Some(session) = session else {
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
         return;
@@ -408,10 +562,8 @@ fn handle_http_client(
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
             return;
         };
-
         let (start, end, is_partial) = parse_byte_range(range_header.as_deref(), final_len);
         let content_len = end.saturating_sub(start).saturating_add(1);
-
         let header = if is_partial {
             format!(
                 "HTTP/1.1 206 Partial Content\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -423,7 +575,6 @@ fn handle_http_client(
                 session.mime_type, final_len
             )
         };
-
         if stream.write_all(header.as_bytes()).is_err() {
             return;
         }
@@ -433,7 +584,6 @@ fn handle_http_client(
         if file.seek(SeekFrom::Start(start)).is_err() {
             return;
         }
-
         let mut remaining = content_len;
         let mut buf = [0u8; 32_768];
         while remaining > 0 {
@@ -471,7 +621,6 @@ fn handle_http_client(
 
     let mut pos: u64 = 0;
     let mut buf = [0u8; 32_768];
-
     loop {
         let (avail, finished, has_err) = {
             let mut guard = match session.state.lock() {
@@ -490,7 +639,6 @@ fn handle_http_client(
         if has_err && pos >= avail {
             break;
         }
-
         if avail > pos {
             let to_read = (avail - pos).min(buf.len() as u64) as usize;
             if file.seek(SeekFrom::Start(pos)).is_err() {

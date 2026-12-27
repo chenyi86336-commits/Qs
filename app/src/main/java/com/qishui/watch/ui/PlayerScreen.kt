@@ -6,7 +6,6 @@ import android.media.AudioManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -76,6 +75,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import com.qishui.watch.bridge.NativeBridge
+import com.qishui.watch.lx.LxSourceManager
 import com.qishui.watch.player.PlayMode
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.player.PlaybackState
@@ -128,7 +128,6 @@ fun PlayerScreen(
     val state by PlaybackManager.state.collectAsState()
     val pagerState = rememberPagerState(initialPage = 1, pageCount = { 4 })
 
-    // 实体返回键在播放页任意一屏均一步直接退出回歌单（不再锁死在分页里）
     BackHandler(enabled = true) {
         onBack()
     }
@@ -148,10 +147,6 @@ fun PlayerScreen(
         if (fluidPalette.size >= 6) fluidPalette else DynamicColorExtractor.buildSixColorsFromSeed(primaryColor)
     }
 
-    // 三重零冲突退出：
-    // 1) 主控/音量/信息页任意位置下滑收起（歌词页顶部 44dp 区域下滑收起）；
-    // 2) 四屏任意位置最左表圈边缘（28dp）向右滑跟手退出；
-    // 3) 实体返回键一步直出。
     WatchSwipeDismissContainer(
         edgeOnly = true,
         allowPullDown = pagerState.currentPage != 2,
@@ -206,7 +201,6 @@ fun PlayerScreen(
                 }
             }
 
-            // 底部平滑伸缩 4 页指示胶囊
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -235,9 +229,6 @@ fun PlayerScreen(
     }
 }
 
-// ============================================================
-// 第 1 页（默认主屏）：高定精修主控页 + 全按键弹簧震动与语义微动效
-// ============================================================
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WearRippleMainControlPage(
@@ -258,9 +249,8 @@ private fun WearRippleMainControlPage(
 
     val likedIds by LikedTrackStore.likedIds.collectAsState()
     val track = state.currentTrack
-    val isLiked = track != null && track.id in likedIds
+    val isLiked = track != null && !track.isLxTrack() && track.id in likedIds
 
-    // 语义微动效状态
     val heartScale = remember { Animatable(1f) }
     val heartRipple = remember { Animatable(0f) }
     val prevNudgeX = remember { Animatable(0f) }
@@ -339,7 +329,6 @@ private fun WearRippleMainControlPage(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        // 顶部：切歌带方向滑动淡入的歌名跑马灯 + 轻点可切进度时间的歌手行
         AnimatedContent(
             targetState = track?.id.orEmpty() to (track?.name ?: if (state.isRoaming) "私人漫游" else "未选择曲目"),
             transitionSpec = {
@@ -400,7 +389,6 @@ private fun WearRippleMainControlPage(
             }
         }
 
-        // 中部：微磨砂玻璃切歌胶囊（带左右轻推回弹） + 10 瓣花瓣主控按钮
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center,
@@ -458,12 +446,10 @@ private fun WearRippleMainControlPage(
             }
         }
 
-        // 底部：3 颗精致微磨砂玻璃胶囊按钮（红心带光环扩散 / 循环180°旋转 / 队列更多）
         Row(
             horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 1. ♥ 红心收藏（心跳弹跳 + 扩散珊瑚光环）
             Box(contentAlignment = Alignment.Center) {
                 if (heartRipple.value > 0.01f && heartRipple.value < 0.99f) {
                     Canvas(modifier = Modifier.size(44.dp)) {
@@ -479,6 +465,10 @@ private fun WearRippleMainControlPage(
                 TactileGlassButton(
                     onClick = {
                         val currentTrack = track ?: return@TactileGlassButton
+                        if (currentTrack.isLxTrack()) {
+                            transientToast = "落雪外部曲目支持左滑下载离线"
+                            return@TactileGlassButton
+                        }
                         val willLike = !isLiked
                         LikedTrackStore.toggleLike(currentTrack) { msg ->
                             transientToast = msg
@@ -513,7 +503,6 @@ private fun WearRippleMainControlPage(
                 }
             }
 
-            // 2. 循环模式（180° 丝滑旋转）或 切换漫游场景
             TactileGlassButton(
                 onClick = {
                     if (state.isRoaming) {
@@ -540,7 +529,6 @@ private fun WearRippleMainControlPage(
                 }
             }
 
-            // 3. 播放队列与更多（...）
             TactileGlassButton(
                 onClick = onOpenQueue,
                 modifier = Modifier.size(width = 40.dp, height = 34.dp),
@@ -551,9 +539,6 @@ private fun WearRippleMainControlPage(
     }
 }
 
-// ============================================================
-// 第 0 页（向右滑）：WearRipple 音量与输出设备页（带按压弹簧反馈）
-// ============================================================
 @Composable
 private fun WearRippleVolumePage(
     isPageActive: Boolean,
@@ -574,7 +559,6 @@ private fun WearRippleVolumePage(
         val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val curV = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         volumeRatio = (curV.toFloat() / maxV.toFloat()).coerceIn(0f, 1f)
-
         val devices = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull().orEmpty()
         val bt = devices.firstOrNull { d ->
             d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
@@ -713,9 +697,6 @@ private fun WearRippleVolumePage(
     }
 }
 
-// ============================================================
-// 第 3 页（继续左滑）：歌曲信息 + 音质链路 + 一键离线下载
-// ============================================================
 @Composable
 private fun WearRippleSongInfoPage(
     state: PlaybackState,
@@ -725,6 +706,7 @@ private fun WearRippleSongInfoPage(
 ) {
     val scope = rememberCoroutineScope()
     val dlState by DownloadManager.state.collectAsState()
+    val lxState by LxSourceManager.state.collectAsState()
     val track = state.currentTrack
     val info = state.audioInfo
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -739,19 +721,15 @@ private fun WearRippleSongInfoPage(
 
     val isDownloaded = track != null && track.id in dlState.downloadedIds
     val isDownloading = track != null && (track.id == dlState.activeTrackId || track.id in dlState.queuedIds)
+    val canSwitchVersion = track != null && !track.isLxTrack() && lxState.enabledSources().isNotEmpty()
 
     val sampleRateHz = state.realSampleRateHz.takeIf { it > 0 } ?: 44_100
-    val sampleRateLabel = if (sampleRateHz % 1000 == 0) {
-        "${sampleRateHz / 1000}"
-    } else {
-        "%.1f".format(sampleRateHz / 1000.0)
-    }
-
+    val sampleRateLabel = if (sampleRateHz % 1000 == 0) "${sampleRateHz / 1000}" else "%.1f".format(sampleRateHz / 1000.0)
     val realKbps = if (state.realBitrateBps > 0) state.realBitrateBps / 1000 else 0
     val infoKbps = info?.bitrateKbps() ?: 0
     val displayKbps = realKbps.takeIf { it > 0 } ?: infoKbps.takeIf { it > 0 } ?: 320
-
     val qualityTier = info?.qualityTier(sampleRateHz) ?: "HQ"
+    val sourceLabel = info?.sourceLabel?.ifBlank { "汽水官方" } ?: "准备中"
     val decoderText = state.audioDecoderLabel.ifBlank {
         when (info?.format?.lowercase()) {
             "flac" -> "c2.android.flac.decoder"
@@ -769,17 +747,17 @@ private fun WearRippleSongInfoPage(
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = dlHint.ifBlank { if (isDownloaded) "歌曲信息 · 已离线" else "歌曲信息" },
-            color = if (dlHint.isNotBlank() || isDownloaded) primaryColor else Color(0xFFD6E2F0),
-            fontSize = 11.sp,
+            text = dlHint.ifBlank { "来源: $sourceLabel" },
+            color = if (dlHint.isNotBlank() || sourceLabel.startsWith("落雪") || isDownloaded) primaryColor else Color(0xFFD6E2F0),
+            fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
 
-        // 认证音质徽标 + 采样率/码率双胶囊
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -788,7 +766,7 @@ private fun WearRippleSongInfoPage(
                         if (info?.isPreview == true) MaterialTheme.colorScheme.errorContainer
                         else primaryColor.copy(alpha = 0.22f)
                     )
-                    .padding(horizontal = 11.dp, vertical = 3.5.dp),
+                    .padding(horizontal = 11.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -812,7 +790,7 @@ private fun WearRippleSongInfoPage(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(primaryColor.copy(alpha = 0.15f))
-                        .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
                     Text(
                         text = "$sampleRateLabel kHz",
@@ -826,7 +804,7 @@ private fun WearRippleSongInfoPage(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(primaryColor.copy(alpha = 0.15f))
-                        .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
                     Text(
                         text = "$displayKbps kbps",
@@ -839,7 +817,6 @@ private fun WearRippleSongInfoPage(
             }
         }
 
-        // 解码器 / 专辑 / 歌手精简信息
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -889,38 +866,61 @@ private fun WearRippleSongInfoPage(
             }
         }
 
-        // 底部微磨砂操作区：一键离线下载 + 音质 + EQ
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            TactileGlassButton(
-                onClick = {
-                    val cur = track ?: return@TactileGlassButton
-                    if (isDownloaded) {
-                        dlHint = "已保存离线（可在离线库管理）"
-                    } else if (!isDownloading) {
-                        DownloadManager.enqueueTrack(cur) { msg -> dlHint = msg }
-                    }
-                },
-                containerColor = if (isDownloaded) primaryColor.copy(alpha = 0.24f) else Color(0x5218202C),
-                borderColor = if (isDownloaded) primaryColor.copy(alpha = 0.65f) else Color(0x36FFFFFF),
-                modifier = Modifier.height(28.dp),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp),
+                TactileGlassButton(
+                    onClick = {
+                        val cur = track ?: return@TactileGlassButton
+                        if (isDownloaded) {
+                            dlHint = "已保存离线（可在离线库管理）"
+                        } else if (!isDownloading) {
+                            DownloadManager.enqueueTrack(cur) { msg -> dlHint = msg }
+                        }
+                    },
+                    containerColor = if (isDownloaded) primaryColor.copy(alpha = 0.24f) else Color(0x5218202C),
+                    borderColor = if (isDownloaded) primaryColor.copy(alpha = 0.65f) else Color(0x36FFFFFF),
+                    modifier = Modifier.height(27.dp),
                 ) {
-                    if (isDownloading) {
-                        QishuiLoadingRing(size = 12.dp, strokeWidth = 1.8.dp, color = primaryColor)
-                        Text(text = "离线下载中...", color = primaryColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                    } else if (isDownloaded) {
-                        VectorCheckIcon(color = primaryColor, size = 12.dp)
-                        Text(text = "已离线保存", color = primaryColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                    } else {
-                        VectorDownloadIcon(color = Color.White, size = 12.dp)
-                        Text(text = "下载离线听", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                    ) {
+                        if (isDownloading) {
+                            QishuiLoadingRing(size = 11.dp, strokeWidth = 1.8.dp, color = primaryColor)
+                            Text(text = "下载中", color = primaryColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        } else if (isDownloaded) {
+                            VectorCheckIcon(color = primaryColor, size = 11.dp)
+                            Text(text = "已离线", color = primaryColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        } else {
+                            VectorDownloadIcon(color = Color.White, size = 11.dp)
+                            Text(text = "下载", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                if (canSwitchVersion) {
+                    TactileGlassButton(
+                        onClick = {
+                            PlaybackManager.switchLxCandidate { msg -> dlHint = msg }
+                        },
+                        containerColor = Color(0x5218202C),
+                        borderColor = primaryColor.copy(alpha = 0.45f),
+                        modifier = Modifier.height(27.dp),
+                    ) {
+                        Text(
+                            text = "换版本",
+                            color = primaryColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                        )
                     }
                 }
             }
@@ -937,10 +937,11 @@ private fun WearRippleSongInfoPage(
                             withContext(Dispatchers.IO) {
                                 NativeBridge.setPreferences(next, signerModeKey)
                             }
+                            PlaybackManager.preferredQualityKey = next
                             onQualityChanged(next)
                         }
                     },
-                    modifier = Modifier.height(24.dp),
+                    modifier = Modifier.height(23.dp),
                 ) {
                     Text(
                         text = currentQualityLabel,
@@ -953,7 +954,7 @@ private fun WearRippleSongInfoPage(
 
                 TactileGlassButton(
                     onClick = { PlaybackManager.cycleEqPreset() },
-                    modifier = Modifier.height(24.dp),
+                    modifier = Modifier.height(23.dp),
                 ) {
                     Text(
                         text = "EQ: ${state.eqPreset.shortLabel}",

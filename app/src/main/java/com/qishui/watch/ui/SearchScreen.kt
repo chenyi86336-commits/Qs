@@ -2,6 +2,7 @@ package com.qishui.watch.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,11 +14,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,10 +55,14 @@ import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.TrackItem
+import com.qishui.watch.lx.LxPlatform
+import com.qishui.watch.lx.LxSearchClient
+import com.qishui.watch.lx.LxSourceManager
 import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.ui.components.AccentBadge
 import com.qishui.watch.ui.components.CoverThumbnail
 import com.qishui.watch.ui.components.QishuiLoadingRing
+import com.qishui.watch.ui.components.TactileGlassButton
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.formatTrackDuration
 import com.qishui.watch.ui.util.rememberCoverBitmap
@@ -63,46 +70,81 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private data class SearchEngineTab(val key: String, val label: String)
+
+private val SEARCH_ENGINE_TABS = listOf(
+    SearchEngineTab("lx_all", "落雪聚合"),
+    SearchEngineTab("soda", "汽水"),
+    SearchEngineTab("tx", "QQ"),
+    SearchEngineTab("wy", "网易"),
+    SearchEngineTab("kw", "酷我"),
+    SearchEngineTab("kg", "酷狗"),
+    SearchEngineTab("mg", "咪咕"),
+)
+
 @Composable
 fun SearchScreen(
+    isEmbeddedLeftPage: Boolean = false,
     onPlayTrack: (List<TrackItem>, Int) -> Unit,
+    onOpenLxSources: () -> Unit,
     onBack: () -> Unit,
 ) {
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
     val scope = rememberCoroutineScope()
+    val lxState by LxSourceManager.state.collectAsState()
 
+    var engineKey by remember { mutableStateOf(LibraryStateStore.searchEngineKey) }
     var query by remember { mutableStateOf(LibraryStateStore.searchQuery) }
     var results by remember { mutableStateOf(LibraryStateStore.searchResults) }
     var searching by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
 
-    fun doSearch(keyword: String = query) {
+    val hasLxSources = lxState.enabledSources().isNotEmpty()
+    val activePlatforms = lxState.activePlatformCodes()
+
+    fun doSearch(keyword: String = query, targetEngine: String = engineKey) {
         val kw = keyword.trim()
         if (kw.isEmpty()) return
         query = kw
+        engineKey = targetEngine
         LibraryStateStore.searchQuery = kw
+        LibraryStateStore.searchEngineKey = targetEngine
+
         scope.launch {
             searching = true
             errorMsg = ""
-            val page = withContext(Dispatchers.IO) { NativeBridge.searchTracks(kw) }
-            searching = false
-            if (page.ok) {
-                results = page.tracks
-                LibraryStateStore.searchResults = page.tracks
-                if (page.tracks.isEmpty()) {
-                    errorMsg = "未找到「$kw」相关曲目"
+            if (targetEngine == "soda") {
+                val page = withContext(Dispatchers.IO) { NativeBridge.searchTracks(kw) }
+                searching = false
+                if (page.ok) {
+                    results = page.tracks
+                    LibraryStateStore.searchResults = page.tracks
+                    if (page.tracks.isEmpty()) errorMsg = "汽水未找到「$kw」"
+                } else {
+                    errorMsg = page.error.ifBlank { "汽水搜索失败，请重试" }
                 }
             } else {
-                errorMsg = page.error.ifBlank { "搜索失败，请重试" }
+                val metas = withContext(Dispatchers.IO) {
+                    if (targetEngine == "lx_all") {
+                        val platforms = if (activePlatforms.isNotEmpty()) activePlatforms else LxPlatform.DEFAULT_PRIORITY
+                        LxSearchClient.searchAggregated(kw, platforms = platforms, perPlatformLimit = 7)
+                    } else {
+                        LxSearchClient.searchPlatform(targetEngine, kw, limit = 20)
+                    }
+                }
+                val mapped = metas.map { TrackItem.fromLxMeta(it) }
+                searching = false
+                results = mapped
+                LibraryStateStore.searchResults = mapped
+                if (mapped.isEmpty()) {
+                    errorMsg = "未搜索到「$kw」相关曲目，可切换其他平台再试"
+                }
             }
         }
     }
 
-    WatchSwipeDismissContainer(
-        edgeOnly = false,
-        onDismiss = onBack,
-    ) {
+    val contentBody: @Composable () -> Unit = {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -125,7 +167,10 @@ fun SearchScreen(
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
                     ) {
-                        Text(text = "返回", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (isEmbeddedLeftPage) "回到歌单 →" else "返回",
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 },
             ) { contentPadding ->
@@ -142,11 +187,85 @@ fun SearchScreen(
                                 .transformedHeight(this, transformationSpec),
                             transformation = SurfaceTransformation(transformationSpec),
                         ) {
-                            Text(
-                                text = "搜索汽水音乐",
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold,
-                            )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = if (engineKey == "soda") "搜索 · 汽水音乐" else "搜索 · 落雪多源",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = if (isEmbeddedLeftPage) "向左滑回主页歌单" else "支持汽水与落雪 5 平台",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    // 顶部搜索来源横向切换条（落雪聚合 / 汽水 / QQ / 网易 / 酷我 / 酷狗 / 咪咕）
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            for (tab in SEARCH_ENGINE_TABS) {
+                                val selected = engineKey == tab.key
+                                TactileGlassButton(
+                                    onClick = {
+                                        engineKey = tab.key
+                                        LibraryStateStore.searchEngineKey = tab.key
+                                        if (query.isNotBlank()) {
+                                            doSearch(query, tab.key)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    containerColor = if (selected) MaterialTheme.colorScheme.primary else Color(0xFF171A21),
+                                    borderColor = if (selected) Color.Transparent else Color(0x28FFFFFF),
+                                    modifier = Modifier.height(26.dp),
+                                ) {
+                                    Text(
+                                        text = tab.label,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else Color(0xFFD6E2F0),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 落雪搜索下若未导入 .js 音源，提供一键直达导入提示条
+                    if (engineKey != "soda" && !hasLxSources) {
+                        item {
+                            Card(
+                                onClick = onOpenLxSources,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                                transformation = SurfaceTransformation(transformationSpec),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = Color(0xFF1A1F2B),
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                            ) {
+                                Text(
+                                    text = "点此导入落雪 .js 音源后即可播放",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "支持内置文件管理器批量导入本地 .js",
+                                    fontSize = 9.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
 
@@ -196,7 +315,7 @@ fun SearchScreen(
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             ),
                         ) {
-                            Text(if (searching) "搜索中..." else "搜索")
+                            Text(if (searching) "搜索中..." else "立即搜索")
                         }
                     }
 
@@ -233,7 +352,7 @@ fun SearchScreen(
                     } else {
                         itemsIndexed(
                             items = results,
-                            key = { idx, t -> "s_${t.id}_$idx" },
+                            key = { idx, t -> "s_${t.sourcePlatform}_${t.id}_$idx" },
                         ) { index, track ->
                             val coverBmp = rememberCoverBitmap(track.cover, maxSizePx = 72)
                             Card(
@@ -253,7 +372,7 @@ fun SearchScreen(
                                 ) {
                                     CoverThumbnail(
                                         bitmap = coverBmp,
-                                        fallbackText = "${index + 1}",
+                                        fallbackText = if (track.isLxTrack()) LxPlatform.labelOf(track.sourcePlatform).take(1) else "${index + 1}",
                                         size = 34.dp,
                                         cornerRadius = 9.dp,
                                     )
@@ -270,7 +389,9 @@ fun SearchScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
-                                            if (track.isVip) {
+                                            if (track.isLxTrack()) {
+                                                AccentBadge(label = LxPlatform.labelOf(track.sourcePlatform))
+                                            } else if (track.isVip) {
                                                 AccentBadge(label = "VIP")
                                             }
                                         }
@@ -291,6 +412,17 @@ fun SearchScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (isEmbeddedLeftPage) {
+        contentBody()
+    } else {
+        WatchSwipeDismissContainer(
+            edgeOnly = false,
+            onDismiss = onBack,
+        ) {
+            contentBody()
         }
     }
 }

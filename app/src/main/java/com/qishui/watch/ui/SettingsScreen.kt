@@ -38,6 +38,7 @@ import com.qishui.watch.bridge.AccountInfo
 import com.qishui.watch.bridge.CacheStats
 import com.qishui.watch.bridge.EngineInitResult
 import com.qishui.watch.bridge.NativeBridge
+import com.qishui.watch.lx.LxSourceManager
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
@@ -76,6 +77,7 @@ fun SettingsScreen(
     onPreferencesChanged: (String, String) -> Unit,
     onOpenThemePicker: () -> Unit,
     onOpenDownloads: () -> Unit,
+    onOpenLxSources: () -> Unit,
     onAccountRefreshed: (AccountInfo) -> Unit,
     onLoggedOut: () -> Unit,
     onBack: () -> Unit,
@@ -85,6 +87,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val playbackState by PlaybackManager.state.collectAsState()
     val dlState by DownloadManager.state.collectAsState()
+    val lxState by LxSourceManager.state.collectAsState()
 
     var confirmLogout by remember { mutableStateOf(false) }
     var cacheStats by remember { mutableStateOf<CacheStats?>(null) }
@@ -98,6 +101,7 @@ fun SettingsScreen(
 
     val currentQualityLabel = QUALITY_OPTIONS.firstOrNull { it.key == qualityKey }?.label ?: "极高 HQ"
     val currentSignerLabel = SIGNER_OPTIONS.firstOrNull { it.key == signerModeKey }?.label ?: "双节点 2.5s 熔断"
+    val enabledLxCount = lxState.enabledSources().size
 
     WatchSwipeDismissContainer(
         edgeOnly = false,
@@ -143,7 +147,7 @@ fun SettingsScreen(
                             transformation = SurfaceTransformation(transformationSpec),
                         ) {
                             Text(
-                                text = "音质与账号设置",
+                                text = "音质、音源与账号",
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -154,9 +158,7 @@ fun SettingsScreen(
                         val acctText = buildList {
                             add("昵称: ${account?.nickname?.ifBlank { "已登录" } ?: "未知"}")
                             add("会员: ${if (account?.isVip == true) "VIP (${account.vipStage.ifBlank { "有效" }})" else "普通账号"}")
-                            if (vipRefreshMsg.isNotBlank()) {
-                                add(vipRefreshMsg)
-                            }
+                            if (vipRefreshMsg.isNotBlank()) add(vipRefreshMsg)
                         }.joinToString(separator = "\n")
 
                         TitleCard(
@@ -175,7 +177,7 @@ fun SettingsScreen(
                                     }
                                 }
                             },
-                            title = { Text(if (refreshingVip) "正在刷新权益..." else "汽水账号（点此刷新权益）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            title = { Text(if (refreshingVip) "正在刷新权益..." else "汽水账号（点此刷新）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec),
@@ -187,6 +189,39 @@ fun SettingsScreen(
                             ),
                         ) {
                             Text(text = acctText, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
+                    item {
+                        Button(
+                            onClick = onOpenLxSources,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                        ) {
+                            Text(
+                                text = if (enabledLxCount > 0) "落雪音源: $enabledLxCount 个已启用" else "导入落雪 .js 自定义音源",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    item {
+                        Button(
+                            onClick = { LxSourceManager.cycleRoutePolicy() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec),
+                            colors = ButtonDefaults.filledTonalButtonColors(),
+                        ) {
+                            Text("音源策略: ${lxState.routePolicy.shortLabel}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
@@ -212,6 +247,7 @@ fun SettingsScreen(
                                     withContext(Dispatchers.IO) {
                                         NativeBridge.setPreferences(next, signerModeKey)
                                     }
+                                    PlaybackManager.preferredQualityKey = next
                                     onPreferencesChanged(next, signerModeKey)
                                 }
                             },
@@ -274,9 +310,7 @@ fun SettingsScreen(
                     }
 
                     item {
-                        val statsLabel = cacheStats?.let {
-                            "${it.formattedSize()} (${it.fileCount} 文件)"
-                        } ?: "计算中..."
+                        val statsLabel = cacheStats?.let { "${it.formattedSize()} (${it.fileCount} 文件)" } ?: "计算中..."
                         Button(
                             onClick = {
                                 if (!clearingCache) {
@@ -304,7 +338,7 @@ fun SettingsScreen(
 
                     item {
                         val kernelText = listOf(
-                            "内核: libresoda v${engineInfo?.engineVersion ?: "0.7.0"} (离线+直连)",
+                            "内核: libresoda v${engineInfo?.engineVersion ?: "0.8.0"} + QuickJS 32-bit",
                             "架构: ${engineInfo?.arch ?: "arm"} (${engineInfo?.pointerBits ?: 32}-bit)",
                             "签名: $signShort",
                         ).joinToString(separator = "\n")

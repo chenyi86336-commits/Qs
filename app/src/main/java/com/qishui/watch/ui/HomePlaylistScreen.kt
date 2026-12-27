@@ -56,6 +56,7 @@ import com.qishui.watch.bridge.AccountInfo
 import com.qishui.watch.bridge.FeedScene
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.PlaylistItem
+import com.qishui.watch.lx.LxSourceManager
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
@@ -67,6 +68,7 @@ import com.qishui.watch.ui.components.NowPlayingMiniCard
 import com.qishui.watch.ui.components.QishuiLoadingRing
 import com.qishui.watch.ui.components.TactileGlassButton
 import com.qishui.watch.ui.components.VectorDownloadIcon
+import com.qishui.watch.ui.components.VectorPluginIcon
 import com.qishui.watch.ui.components.VectorSearchIcon
 import com.qishui.watch.ui.components.VectorTuneIcon
 import com.qishui.watch.ui.theme.DynamicColorExtractor
@@ -85,6 +87,7 @@ fun HomePlaylistScreen(
     onStartRoaming: (FeedScene) -> Unit,
     onOpenRoamingScenes: () -> Unit,
     onOpenDownloads: () -> Unit,
+    onOpenLxSources: () -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenThemePicker: () -> Unit,
@@ -101,8 +104,8 @@ fun HomePlaylistScreen(
     val scope = rememberCoroutineScope()
     val playbackState by PlaybackManager.state.collectAsState()
     val dlState by DownloadManager.state.collectAsState()
+    val lxState by LxSourceManager.state.collectAsState()
 
-    // 0 = 我的歌单, 1 = 发现电台
     var activeTab by remember { mutableIntStateOf(0) }
 
     var playlists by remember { mutableStateOf(LibraryStateStore.myPlaylists) }
@@ -169,7 +172,6 @@ fun HomePlaylistScreen(
             val radiosPage = withContext(Dispatchers.IO) { NativeBridge.getDiscoverRadios() }
             val recPage = withContext(Dispatchers.IO) { NativeBridge.getRecommendPlaylists() }
             loadingDiscover = false
-
             if (radiosPage.ok) {
                 discoverRadios = radiosPage.playlists
                 LibraryStateStore.discoverRadios = radiosPage.playlists
@@ -238,6 +240,8 @@ fun HomePlaylistScreen(
         }
     }
 
+    val enabledLxCount = lxState.enabledSources().size
+
     ScreenScaffold(
         scrollState = listState,
         contentPadding = PaddingValues(
@@ -285,29 +289,26 @@ fun HomePlaylistScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         val nick = account?.nickname?.takeIf { it.isNotBlank() }
-                        if (nick != null) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Text(
-                                    text = nick,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (account.isVip) {
-                                    AccentBadge(label = "VIP")
-                                }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = nick?.let { "←右滑搜落雪 · $it" } ?: "← 右滑搜落雪音乐",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (account?.isVip == true) {
+                                AccentBadge(label = "VIP")
                             }
                         }
                     }
                 }
             }
 
-            // 正在播放精致玻璃迷你条
             playbackState.currentTrack?.let { playingTrack ->
                 item {
                     NowPlayingMiniCard(
@@ -321,9 +322,8 @@ fun HomePlaylistScreen(
                 }
             }
 
-            // 旗舰大热区「私人漫游」卡片：主体点击即刻开听，右侧独立 36dp 圆形换场景钮（告别难按小字）
             item {
-                RoamingHeroCardV7(
+                RoamingHeroCardV8(
                     scene = selectedRoamingScene,
                     isRoamingActive = playbackState.isRoaming && playbackState.isPlaying,
                     isLoading = playbackState.roamingFetching && playbackState.currentTrack == null,
@@ -332,64 +332,78 @@ fun HomePlaylistScreen(
                 )
             }
 
-            // 双格大热区快捷瓷砖：离线已下载（带数量角标）+ 搜索音乐
+            // 三格精致快捷瓷砖：离线 / 音源 / 搜歌
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     TactileGlassButton(
                         onClick = onOpenDownloads,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         containerColor = Color(0xFF171A21),
                         pressedColor = Color(0xFF232834),
                         borderColor = Color(0x1EFFFFFF),
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp),
+                            .height(46.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            VectorDownloadIcon(color = MaterialTheme.colorScheme.primary, size = 15.dp)
-                            Column {
-                                Text(
-                                    text = "离线",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    text = if (dlState.activeTrackId != null) "下载中" else "${dlState.tracks.size} 首",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 9.sp,
-                                    maxLines = 1,
-                                )
-                            }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            VectorDownloadIcon(color = MaterialTheme.colorScheme.primary, size = 14.dp)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (dlState.activeTrackId != null) "下载中" else "离线 ${dlState.tracks.size}",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    TactileGlassButton(
+                        onClick = onOpenLxSources,
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = Color(0xFF171A21),
+                        pressedColor = Color(0xFF232834),
+                        borderColor = if (enabledLxCount > 0) MaterialTheme.colorScheme.primary.copy(alpha = 0.40f) else Color(0x1EFFFFFF),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            VectorPluginIcon(
+                                color = if (enabledLxCount > 0) MaterialTheme.colorScheme.primary else Color(0xFFD6E2F0),
+                                size = 14.dp,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (enabledLxCount > 0) "音源 $enabledLxCount" else "导音源",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
                         }
                     }
 
                     TactileGlassButton(
                         onClick = onOpenSearch,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         containerColor = Color(0xFF171A21),
                         pressedColor = Color(0xFF232834),
                         borderColor = Color(0x1EFFFFFF),
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp),
+                            .height(46.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            VectorSearchIcon(color = Color(0xFFD6E2F0), size = 15.dp)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            VectorSearchIcon(color = Color(0xFFD6E2F0), size = 14.dp)
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = "搜歌",
                                 color = Color.White,
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
@@ -398,7 +412,6 @@ fun HomePlaylistScreen(
                 }
             }
 
-            // 精致双段式切换条：我的歌单 | 发现电台
             item {
                 Row(
                     modifier = Modifier
@@ -408,13 +421,13 @@ fun HomePlaylistScreen(
                         .border(0.7.dp, Color(0x18FFFFFF), RoundedCornerShape(50))
                         .padding(3.dp),
                 ) {
-                    SegmentTabButton(
+                    SegmentTabButtonV8(
                         label = "我的歌单",
                         selected = activeTab == 0,
                         onClick = { activeTab = 0 },
                         modifier = Modifier.weight(1f),
                     )
-                    SegmentTabButton(
+                    SegmentTabButtonV8(
                         label = "发现电台",
                         selected = activeTab == 1,
                         onClick = { activeTab = 1 },
@@ -501,7 +514,7 @@ fun HomePlaylistScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "点上方私人漫游或下方刷新重试。",
+                                text = "右滑搜落雪音乐，或点上方私人漫游。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -546,9 +559,7 @@ fun HomePlaylistScreen(
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     val sub = buildString {
-                                        if (playlist.trackCount > 0) {
-                                            append("${playlist.trackCount} 首")
-                                        }
+                                        if (playlist.trackCount > 0) append("${playlist.trackCount} 首")
                                         if (playlist.creator.isNotBlank()) {
                                             if (isNotEmpty()) append(" · ")
                                             append(playlist.creator)
@@ -789,7 +800,7 @@ fun HomePlaylistScreen(
                     transformation = SurfaceTransformation(transformationSpec),
                     colors = ButtonDefaults.filledTonalButtonColors(),
                 ) {
-                    Text("音质、音效与账号设置")
+                    Text("音质、音源与账号设置")
                 }
             }
         }
@@ -797,7 +808,7 @@ fun HomePlaylistScreen(
 }
 
 @Composable
-private fun RoamingHeroCardV7(
+private fun RoamingHeroCardV8(
     scene: FeedScene,
     isRoamingActive: Boolean,
     isLoading: Boolean,
@@ -805,7 +816,6 @@ private fun RoamingHeroCardV7(
     onPickScene: () -> Unit,
 ) {
     val primary = MaterialTheme.colorScheme.primary
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -833,9 +843,7 @@ private fun RoamingHeroCardV7(
                 MiniEqualizerBars(isPlaying = isRoamingActive, color = primary, width = 14.dp, height = 12.dp)
             }
         }
-
         Spacer(modifier = Modifier.width(9.dp))
-
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "私人漫游",
@@ -853,10 +861,7 @@ private fun RoamingHeroCardV7(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-
         Spacer(modifier = Modifier.width(6.dp))
-
-        // 独立 36dp 圆形换场景按钮（清晰大热区，不再误触）
         TactileGlassButton(
             onClick = onPickScene,
             shape = CircleShape,
@@ -871,7 +876,7 @@ private fun RoamingHeroCardV7(
 }
 
 @Composable
-private fun SegmentTabButton(
+private fun SegmentTabButtonV8(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,

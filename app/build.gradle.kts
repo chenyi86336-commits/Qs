@@ -12,8 +12,8 @@ android {
         applicationId = "com.qishui.watch"
         minSdk = 30
         targetSdk = 34
-        versionCode = 9
-        versionName = "0.7.0-refined"
+        versionCode = 10
+        versionName = "0.8.0-lx"
 
         // 强制仅打包 32 位 armeabi-v7a，杜绝 64 位库混入导致安装/运行失败
         ndk {
@@ -30,12 +30,9 @@ android {
                 file("signing/qishui-watch.jks")
             }
             storeFile = resolvedStoreFile
-            storePassword = System.getenv("RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
-                ?: "qishui_watch_2026"
-            keyAlias = System.getenv("RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
-                ?: "qishui_watch"
-            keyPassword = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
-                ?: "qishui_watch_2026"
+            storePassword = System.getenv("RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "qishui_watch_2026"
+            keyAlias = System.getenv("RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "qishui_watch"
+            keyPassword = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "qishui_watch_2026"
             enableV1Signing = true
             enableV2Signing = true
             enableV3Signing = true
@@ -93,6 +90,9 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
+
+    // QuickJS Android Wrapper（兼容落雪音乐 v2.x 自定义 .js 音源，自带 32 位 armeabi-v7a）
+    implementation("wang.harlon.quickjs:wrapper-android:3.2.3")
 
     // 纯 Java 原生二维码生成库（无 WebView，无额外 .so）
     implementation("com.google.zxing:core:3.5.3")

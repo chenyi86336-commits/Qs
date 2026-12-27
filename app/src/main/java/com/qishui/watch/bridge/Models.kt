@@ -1,5 +1,7 @@
 package com.qishui.watch.bridge
 
+import com.qishui.watch.lx.LxTrackMeta
+
 data class HandshakeInfo(
     val ok: Boolean,
     val arch: String,
@@ -90,7 +92,28 @@ data class TrackItem(
     val cover: String,
     val isVip: Boolean,
     val isInvalid: Boolean,
-)
+    val sourcePlatform: String = "soda",
+    val lxMetaJson: String = "",
+) {
+    fun isLxTrack(): Boolean = sourcePlatform != "soda" && lxMetaJson.isNotBlank()
+
+    fun parseLxMeta(): LxTrackMeta? = LxTrackMeta.fromJsonString(lxMetaJson)
+
+    companion object {
+        fun fromLxMeta(meta: LxTrackMeta): TrackItem = TrackItem(
+            id = meta.uniqueTrackId(),
+            name = meta.name.ifBlank { "未知曲目" },
+            artist = meta.singer.ifBlank { "未知歌手" },
+            album = meta.albumName,
+            durationMs = meta.durationMs,
+            cover = meta.coverUrl,
+            isVip = false,
+            isInvalid = false,
+            sourcePlatform = meta.platform,
+            lxMetaJson = meta.toJson().toString(),
+        )
+    }
+}
 
 data class TracksPage(
     val ok: Boolean,
@@ -155,6 +178,7 @@ data class PreparedAudio(
     val note: String = "",
     val fromCache: Boolean = false,
     val error: String = "",
+    val sourceLabel: String = "汽水官方",
 ) {
     fun bitrateKbps(): Int {
         if (bitrate <= 0L) return 0
@@ -165,15 +189,22 @@ data class PreparedAudio(
         val kbps = bitrateKbps()
         return when {
             isPreview -> "试听"
-            isLossless && (sampleRateHz >= 88_200 || kbps > 1411) -> "HR"
+            isLossless && (sampleRateHz >= 88_200 || kbps > 1411 || quality.contains("24bit", ignoreCase = true)) -> "HR"
             isLossless -> "Lossless"
-            kbps >= 256 || quality.contains("high", ignoreCase = true) || quality.contains("hq", ignoreCase = true) -> "HQ"
-            kbps in 128..255 -> "SQ"
+            kbps >= 256 || quality.contains("320", ignoreCase = true) || quality.contains("high", ignoreCase = true) || quality.contains("hq", ignoreCase = true) -> "HQ"
+            kbps in 128..255 || quality.contains("128", ignoreCase = true) -> "SQ"
             kbps > 0 -> "LQ"
             else -> "HQ"
         }
     }
 }
+
+data class ProxyUrlResult(
+    val ok: Boolean,
+    val playUri: String = "",
+    val fromCache: Boolean = false,
+    val error: String = "",
+)
 
 data class LyricWord(
     val startMs: Long,
@@ -223,6 +254,7 @@ data class DownloadedTrackItem(
         cover = effectiveCover(),
         isVip = isVip,
         isInvalid = false,
+        sourcePlatform = if (id.startsWith("lx_")) "lx" else "soda",
     )
 
     fun formattedSize(): String {

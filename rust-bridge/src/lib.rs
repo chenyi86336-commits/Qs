@@ -5,7 +5,7 @@ mod signer;
 mod state;
 mod stream_proxy;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 
 use jni::objects::{JClass, JString};
@@ -21,14 +21,16 @@ use libresoda::soda::user_playlist::fetch_pc_me;
 use serde::Serialize;
 
 use crate::downloads::{
-    delete_download, download_track, find_downloaded_track, list_downloads,
-    load_downloaded_lyrics, DownloadTrackInput, DownloadedTrackMeta,
+    delete_download, download_direct_track, download_track, find_downloaded_track, list_downloads,
+    load_downloaded_lyrics, DirectDownloadInput, DownloadTrackInput, DownloadedTrackMeta,
 };
 use crate::lyrics::{parse_raw_or_lrc_lyrics, LyricLineDto};
 use crate::roaming::{
     fetch_discover_radios, fetch_feed_scenes, fetch_roaming_songs, FeedSceneDto, PlayedInput,
 };
-use crate::stream_proxy::{start_or_reuse_stream, CachedTrackMeta};
+use crate::stream_proxy::{
+    start_or_reuse_direct_proxy, start_or_reuse_stream, CachedTrackMeta,
+};
 
 #[derive(Serialize)]
 struct HandshakeResult {
@@ -162,6 +164,14 @@ struct PrepareAudioPayload {
     is_lossless: bool,
     is_direct: bool,
     note: String,
+    from_cache: bool,
+    error: String,
+}
+
+#[derive(Serialize)]
+struct ProxyUrlPayload {
+    ok: bool,
+    play_uri: String,
     from_cache: bool,
     error: String,
 }
@@ -387,7 +397,6 @@ fn prepare_audio_internal(tid: &str, allow_direct_play: bool) -> PrepareAudioPay
         id: tid.to_string(),
         ..Default::default()
     };
-
     let info = match engine.soda.get_download_info(&song) {
         Ok(i) => i,
         Err(err) => {
@@ -421,10 +430,7 @@ fn prepare_audio_internal(tid: &str, allow_direct_play: bool) -> PrepareAudioPay
     };
 
     // 2. 明文音频流直接交由 ExoPlayer 原生 HTTPS 边下边播
-    if allow_direct_play
-        && info.play_auth.trim().is_empty()
-        && info.url.trim().starts_with("http")
-    {
+    if allow_direct_play && info.play_auth.trim().is_empty() && info.url.trim().starts_with("http") {
         return PrepareAudioPayload {
             ok: true,
             track_id: tid.to_string(),
@@ -498,7 +504,7 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeHandshake
         pointer_bits: usize::BITS as usize,
         engine_version: env!("CARGO_PKG_VERSION"),
         data_dir: dir_str,
-        message: "32-bit libresoda v7 离线极速引擎就绪",
+        message: "32-bit libresoda v8 + 落雪双引擎就绪",
     };
     to_jstring(&mut env, payload)
 }
@@ -589,7 +595,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativePollQr<'l
                 let status = status_str(res.status);
                 let mut logged_in = false;
                 let mut save_err = String::new();
-
                 if res.status == QRLoginStatus::Success {
                     let effective_cookie = if !res.cookie.trim().is_empty() {
                         res.cookie.clone()
@@ -604,12 +609,10 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativePollQr<'l
                         logged_in = true;
                     }
                 }
-
                 let verify_url = engine
                     .soda
                     .second_verify_url(&token_str)
                     .unwrap_or_default();
-
                 QrPollPayload {
                     ok: true,
                     status,
@@ -754,7 +757,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetMyPlay
 ) -> jstring {
     let cursor_str = read_jstring(&mut env, &cursor);
     let safe_count = (count as i64).clamp(1, 50);
-
     let payload = match state::get_engine() {
         Ok(engine) => match engine.soda.get_my_playlists(&cursor_str, safe_count) {
             Ok(page) => {
@@ -822,12 +824,13 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetMyPlay
             error: err,
         },
     };
-
     to_jstring(&mut env, payload)
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetRecommendPlaylists<'local>(
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetRecommendPlaylists<
+    'local,
+>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jstring {
@@ -914,7 +917,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeSearchTra
             },
         );
     }
-
     let payload = match state::get_engine() {
         Ok(engine) => match engine.soda.search(trimmed) {
             Ok(songs) => {
@@ -965,7 +967,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetPlayli
     let start = offset.max(0) as usize;
     let page_size = limit.clamp(1, 50) as usize;
     let refresh = force_refresh == JNI_TRUE;
-
     let payload = match state::get_engine() {
         Ok(engine) => {
             let cached_songs = if !refresh {
@@ -977,7 +978,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetPlayli
             } else {
                 None
             };
-
             let songs_res: Result<Vec<Song>, String> = match cached_songs {
                 Some(songs) => Ok(songs),
                 None => {
@@ -985,7 +985,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetPlayli
                         .map(|(_, songs)| songs)
                         .or_else(|_| engine.soda.get_playlist_songs(&pid))
                         .map_err(|e| format!("拉取歌单曲目失败: {e}"));
-
                     if let Ok(ref list) = fetched {
                         if let Ok(mut map) = engine.playlist_cache.lock() {
                             if map.len() >= 6 && !map.contains_key(&pid) {
@@ -997,7 +996,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetPlayli
                     fetched
                 }
             };
-
             match songs_res {
                 Ok(all_songs) => {
                     let total = all_songs.len();
@@ -1038,7 +1036,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetPlayli
             error: err,
         },
     };
-
     to_jstring(&mut env, payload)
 }
 
@@ -1055,7 +1052,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLikedT
                 .into_iter()
                 .filter(|s| !s.trim().is_empty())
                 .collect();
-
             if do_remote {
                 if let Ok(items) = collected_items(&engine.soda, "", 50, &["track"]) {
                     let mut changed = false;
@@ -1071,7 +1067,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLikedT
                     }
                 }
             }
-
             TrackIdsPayload {
                 ok: true,
                 ids: id_set.into_iter().collect(),
@@ -1084,12 +1079,13 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLikedT
             error: err,
         },
     };
-
     to_jstring(&mut env, payload)
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeMergeLocalLikedIds<'local>(
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeMergeLocalLikedIds<
+    'local,
+>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     ids_json: JString<'local>,
@@ -1143,7 +1139,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeSetTrackL
             },
         );
     }
-
     let payload = match state::get_engine() {
         Ok(engine) => {
             let clean_id = tid.trim().to_string();
@@ -1212,7 +1207,9 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetFeedMo
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeFetchRoamingTracks<'local>(
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeFetchRoamingTracks<
+    'local,
+>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     scene_mode_id: jlong,
@@ -1226,31 +1223,32 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeFetchRoam
     } else {
         serde_json::from_str(&played_raw).unwrap_or_default()
     };
-
     let payload = match state::get_engine() {
-        Ok(engine) => match fetch_roaming_songs(&engine.soda, scene_mode_id, &sub_type, &played_inputs) {
-            Ok(songs) => {
-                let total = songs.len();
-                TracksPayload {
-                    ok: true,
-                    playlist_id: format!("roaming:{scene_mode_id}:{sub_type}"),
-                    total,
-                    offset: 0,
-                    has_more: true,
-                    tracks: songs.iter().map(map_track).collect(),
-                    error: String::new(),
+        Ok(engine) => {
+            match fetch_roaming_songs(&engine.soda, scene_mode_id, &sub_type, &played_inputs) {
+                Ok(songs) => {
+                    let total = songs.len();
+                    TracksPayload {
+                        ok: true,
+                        playlist_id: format!("roaming:{scene_mode_id}:{sub_type}"),
+                        total,
+                        offset: 0,
+                        has_more: true,
+                        tracks: songs.iter().map(map_track).collect(),
+                        error: String::new(),
+                    }
                 }
+                Err(err) => TracksPayload {
+                    ok: false,
+                    playlist_id: String::from("roaming"),
+                    total: 0,
+                    offset: 0,
+                    has_more: false,
+                    tracks: Vec::new(),
+                    error: err,
+                },
             }
-            Err(err) => TracksPayload {
-                ok: false,
-                playlist_id: String::from("roaming"),
-                total: 0,
-                offset: 0,
-                has_more: false,
-                tracks: Vec::new(),
-                error: err,
-            },
-        },
+        }
         Err(err) => TracksPayload {
             ok: false,
             playlist_id: String::from("roaming"),
@@ -1261,7 +1259,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeFetchRoam
             error: err,
         },
     };
-
     to_jstring(&mut env, payload)
 }
 
@@ -1311,7 +1308,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLyrics
             },
         );
     }
-
     let payload = match state::get_engine() {
         Ok(engine) => {
             if let Ok(cache) = engine.lyrics_cache.lock() {
@@ -1387,7 +1383,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLyrics
             error: err,
         },
     };
-
     to_jstring(&mut env, payload)
 }
 
@@ -1400,7 +1395,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeSetPrefer
 ) -> jstring {
     let q = read_jstring(&mut env, &quality);
     let sm = read_jstring(&mut env, &signer_mode);
-
     let payload = match state::get_engine() {
         Ok(engine) => {
             let updated = state::EnginePrefs {
@@ -1425,7 +1419,10 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeSetPrefer
                     ok: true,
                     error: String::new(),
                 },
-                Err(e) => SimpleResult { ok: false, error: e },
+                Err(e) => SimpleResult {
+                    ok: false,
+                    error: e,
+                },
             }
         }
         Err(err) => SimpleResult {
@@ -1433,7 +1430,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeSetPrefer
             error: err,
         },
     };
-
     to_jstring(&mut env, payload)
 }
 
@@ -1489,7 +1485,9 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeClearAudi
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetDownloadedTracks<'local>(
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetDownloadedTracks<
+    'local,
+>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jstring {
@@ -1533,7 +1531,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeDownloadT
             );
         }
     };
-
     let payload = match state::get_engine() {
         Ok(engine) => match download_track(engine, input) {
             Ok(meta) => DownloadOnePayload {
@@ -1580,4 +1577,140 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeDeleteDow
         },
     };
     to_jstring(&mut env, payload)
+}
+
+// ============================================================
+// v8 新增 3 个通用 JNI：落雪直链代理 / 直链离线下载 / 通用歌词解析
+// ============================================================
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeStartProxyUrl<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    cache_key: JString<'local>,
+    url: JString<'local>,
+    headers_json: JString<'local>,
+    ext: JString<'local>,
+) -> jstring {
+    let raw_key = read_jstring(&mut env, &cache_key);
+    let url_str = read_jstring(&mut env, &url);
+    let headers_raw = read_jstring(&mut env, &headers_json);
+    let ext_raw = read_jstring(&mut env, &ext);
+
+    let safe_key = sanitize_token(&raw_key);
+    if safe_key.is_empty() || !url_str.trim().starts_with("http") {
+        return to_jstring(
+            &mut env,
+            ProxyUrlPayload {
+                ok: false,
+                play_uri: String::new(),
+                from_cache: false,
+                error: String::from("代理参数或音频地址无效"),
+            },
+        );
+    }
+
+    let safe_ext = sanitize_ext(&ext_raw);
+    let headers_map: HashMap<String, String> = if headers_raw.trim().is_empty() {
+        HashMap::new()
+    } else {
+        serde_json::from_str(&headers_raw).unwrap_or_default()
+    };
+    let headers_vec: Vec<(String, String)> = headers_map.into_iter().collect();
+
+    let payload = match state::get_engine() {
+        Ok(engine) => {
+            state::trim_audio_cache_if_needed(&engine.audio_cache_dir, &safe_key);
+            match start_or_reuse_direct_proxy(
+                safe_key,
+                safe_ext,
+                engine.audio_cache_dir.clone(),
+                url_str.trim().to_string(),
+                headers_vec,
+            ) {
+                Ok((play_uri, from_cache)) => ProxyUrlPayload {
+                    ok: true,
+                    play_uri,
+                    from_cache,
+                    error: String::new(),
+                },
+                Err(err) => ProxyUrlPayload {
+                    ok: false,
+                    play_uri: String::new(),
+                    from_cache: false,
+                    error: err,
+                },
+            }
+        }
+        Err(err) => ProxyUrlPayload {
+            ok: false,
+            play_uri: String::new(),
+            from_cache: false,
+            error: err,
+        },
+    };
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeDownloadDirectTrack<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    payload_json: JString<'local>,
+) -> jstring {
+    let raw = read_jstring(&mut env, &payload_json);
+    let input: DirectDownloadInput = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            return to_jstring(
+                &mut env,
+                DownloadOnePayload {
+                    ok: false,
+                    track: None,
+                    error: format!("解析外部下载任务失败: {e}"),
+                },
+            );
+        }
+    };
+    let payload = match state::get_engine() {
+        Ok(engine) => match download_direct_track(engine, input) {
+            Ok(meta) => DownloadOnePayload {
+                ok: true,
+                track: Some(meta),
+                error: String::new(),
+            },
+            Err(err) => DownloadOnePayload {
+                ok: false,
+                track: None,
+                error: err,
+            },
+        },
+        Err(err) => DownloadOnePayload {
+            ok: false,
+            track: None,
+            error: err,
+        },
+    };
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeParseLyricsText<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    raw_text: JString<'local>,
+) -> jstring {
+    let text = read_jstring(&mut env, &raw_text);
+    let lines = parse_raw_or_lrc_lyrics(&text);
+    to_jstring(
+        &mut env,
+        LyricsPayload {
+            ok: true,
+            track_id: String::new(),
+            lines,
+            error: String::new(),
+        },
+    )
 }
