@@ -21,7 +21,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +45,7 @@ import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.ui.components.AccentBadge
 import com.qishui.watch.ui.components.CoverThumbnail
 import com.qishui.watch.ui.components.QishuiLoadingRing
+import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.util.rememberCoverBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -98,173 +98,165 @@ fun RoamingSceneScreen(
         }
     }
 
-    // 强制纯黑不透明底色 + 阻断底层点击，彻底修复透底叠字
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .pointerInput(Unit) {},
+    WatchSwipeDismissContainer(
+        edgeOnly = false,
+        onDismiss = onBack,
     ) {
-        ScreenScaffold(
-            scrollState = listState,
-            contentPadding = PaddingValues(
-                top = 40.dp,
-                start = 10.dp,
-                end = 10.dp,
-                bottom = 18.dp,
-            ),
-            edgeButton = {
-                EdgeButton(
-                    onClick = onBack,
-                    buttonSize = EdgeButtonSize.Small,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                ) {
-                    Text(
-                        text = "返回",
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            },
-        ) { contentPadding ->
-            TransformingLazyColumn(
-                state = listState,
-                contentPadding = contentPadding,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                item {
-                    ListHeader(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            ScreenScaffold(
+                scrollState = listState,
+                contentPadding = PaddingValues(
+                    top = 38.dp,
+                    start = 10.dp,
+                    end = 10.dp,
+                    bottom = 18.dp,
+                ),
+                edgeButton = {
+                    EdgeButton(
+                        onClick = onBack,
+                        buttonSize = EdgeButtonSize.Small,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
                     ) {
-                        Text(
-                            text = "私人漫游场景",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Text(text = "返回", fontWeight = FontWeight.SemiBold)
                     }
-                }
-
-                if (loading) {
+                },
+            ) { contentPadding ->
+                TransformingLazyColumn(
+                    state = listState,
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                     item {
-                        Box(
+                        ListHeader(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(64.dp),
-                            contentAlignment = Alignment.Center,
+                                .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec),
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                QishuiLoadingRing(size = 24.dp)
-                                Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "私人漫游场景",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+
+                    if (loading) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(64.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    QishuiLoadingRing(size = 24.dp)
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "同步汽水官方场景...",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    } else if (errorMsg.isNotBlank() && scenes.isEmpty()) {
+                        item {
+                            Card(
+                                onClick = { loadScenes(true) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                                transformation = SurfaceTransformation(transformationSpec),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                ),
+                            ) {
                                 Text(
-                                    text = "同步汽水官方场景...",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = "场景加载失败（点此重试）",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = errorMsg,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
                     }
-                } else if (errorMsg.isNotBlank() && scenes.isEmpty()) {
-                    item {
+
+                    items(
+                        items = allScenes,
+                        key = { "scene_${it.sceneModeId}_${it.subQueueType}_${it.text}" },
+                    ) { scene ->
+                        val isCurrent = scene.sceneModeId == selectedScene.sceneModeId &&
+                            scene.subQueueType == selectedScene.subQueueType
+                        val coverBmp = rememberCoverBitmap(scene.coverUrl, maxSizePx = 72)
+
                         Card(
-                            onClick = { loadScenes(true) },
+                            onClick = { onSelectScene(scene) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec),
                             transformation = SurfaceTransformation(transformationSpec),
                             colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                containerColor = if (isCurrent) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                             ),
                         ) {
-                            Text(
-                                text = "场景加载失败（点此重试）",
-                                style = MaterialTheme.typography.titleSmall,
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = errorMsg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-
-                items(
-                    items = allScenes,
-                    key = { "scene_${it.sceneModeId}_${it.subQueueType}_${it.text}" },
-                ) { scene ->
-                    val isCurrent = scene.sceneModeId == selectedScene.sceneModeId &&
-                        scene.subQueueType == selectedScene.subQueueType
-                    val coverBmp = rememberCoverBitmap(scene.coverUrl, maxSizePx = 72)
-
-                    Card(
-                        onClick = { onSelectScene(scene) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isCurrent) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainer
-                            },
-                            contentColor = if (isCurrent) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                        ),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            CoverThumbnail(
-                                bitmap = coverBmp,
-                                fallbackText = "≈",
-                                size = 32.dp,
-                                cornerRadius = 8.dp,
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Text(
-                                        text = scene.text,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (isCurrent) {
-                                        AccentBadge(label = "当前")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                CoverThumbnail(
+                                    bitmap = coverBmp,
+                                    fallbackText = "≈",
+                                    size = 32.dp,
+                                    cornerRadius = 8.dp,
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Text(
+                                            text = scene.text,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (isCurrent) {
+                                            AccentBadge(label = "当前")
+                                        }
                                     }
-                                }
-                                if (scene.blockTitle.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(1.dp))
-                                    Text(
-                                        text = scene.blockTitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (isCurrent) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    if (scene.blockTitle.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(1.dp))
+                                        Text(
+                                            text = scene.blockTitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }

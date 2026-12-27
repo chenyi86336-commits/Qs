@@ -13,12 +13,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * v6 轻量红心同步器：
- * 1. 启动瞬间读本地 liked_ids.json（零网络阻塞），再异步发 1 次轻量请求拉取最近 50 条增量；
- * 2. 彻底砍掉 503 首全量扫描；用户浏览「我喜欢的音乐」时零额外网络成本自动增量补全本地表；
- * 3. 点击红心 0 延迟乐观亮灯 + 异步写云端，失败自动回滚。
- */
 object LikedTrackStore {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -33,15 +27,12 @@ object LikedTrackStore {
         warmedUp = true
 
         scope.launch {
-            // 第一步：零延迟加载本地持久化红心缓存
             val local = withContext(Dispatchers.IO) {
                 NativeBridge.getLikedTrackIds(syncRemote = false)
             }
             if (local.ok && local.ids.isNotEmpty()) {
                 _likedIds.update { it + local.ids }
             }
-
-            // 第二步：单次轻量拉取最近 50 条收藏记录合并，不再全量扫描 503 首
             val remote = withContext(Dispatchers.IO) {
                 NativeBridge.getLikedTrackIds(syncRemote = true)
             }

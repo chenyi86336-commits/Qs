@@ -56,6 +56,7 @@ import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.ui.components.AccentBadge
 import com.qishui.watch.ui.components.CoverThumbnail
 import com.qishui.watch.ui.components.QishuiLoadingRing
+import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.formatTrackDuration
 import com.qishui.watch.ui.util.rememberCoverBitmap
 import kotlinx.coroutines.Dispatchers
@@ -98,182 +99,193 @@ fun SearchScreen(
         }
     }
 
-    ScreenScaffold(
-        scrollState = listState,
-        contentPadding = PaddingValues(
-            top = 40.dp,
-            start = 10.dp,
-            end = 10.dp,
-            bottom = 18.dp,
-        ),
-        edgeButton = {
-            EdgeButton(
-                onClick = onBack,
-                buttonSize = EdgeButtonSize.Small,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-            ) {
-                Text(text = "返回", fontWeight = FontWeight.SemiBold)
-            }
-        },
-    ) { contentPadding ->
-        TransformingLazyColumn(
-            state = listState,
-            contentPadding = contentPadding,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxSize(),
+    WatchSwipeDismissContainer(
+        edgeOnly = false,
+        onDismiss = onBack,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
         ) {
-            item {
-                ListHeader(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .transformedHeight(this, transformationSpec),
-                    transformation = SurfaceTransformation(transformationSpec),
-                ) {
-                    Text(
-                        text = "搜索汽水音乐",
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = "点此输入歌名或歌手...",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { doSearch() }),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-
-            item {
-                Button(
-                    onClick = { doSearch() },
-                    enabled = !searching && query.isNotBlank(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .transformedHeight(this, transformationSpec),
-                    transformation = SurfaceTransformation(transformationSpec),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
-                ) {
-                    Text(if (searching) "搜索中..." else "搜索")
-                }
-            }
-
-            if (searching) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        QishuiLoadingRing(size = 24.dp)
-                    }
-                }
-            } else if (errorMsg.isNotBlank()) {
-                item {
-                    Card(
-                        onClick = { doSearch() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ScreenScaffold(
+                scrollState = listState,
+                contentPadding = PaddingValues(
+                    top = 38.dp,
+                    start = 10.dp,
+                    end = 10.dp,
+                    bottom = 18.dp,
+                ),
+                edgeButton = {
+                    EdgeButton(
+                        onClick = onBack,
+                        buttonSize = EdgeButtonSize.Small,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
                     ) {
-                        Text(
-                            text = errorMsg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Text(text = "返回", fontWeight = FontWeight.SemiBold)
                     }
-                }
-            } else {
-                itemsIndexed(
-                    items = results,
-                    key = { idx, t -> "s_${t.id}_$idx" },
-                ) { index, track ->
-                    val coverBmp = rememberCoverBitmap(track.cover, maxSizePx = 72)
-                    Card(
-                        onClick = { onPlayTrack(results, index) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        ),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
+                },
+            ) { contentPadding ->
+                TransformingLazyColumn(
+                    state = listState,
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    item {
+                        ListHeader(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec),
                         ) {
-                            CoverThumbnail(
-                                bitmap = coverBmp,
-                                fallbackText = "${index + 1}",
-                                size = 34.dp,
-                                cornerRadius = 8.dp,
+                            Text(
+                                text = "搜索汽水音乐",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(
-                                        text = track.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (track.isVip) {
-                                        AccentBadge(label = "VIP")
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(1.dp))
-                                val dur = formatTrackDuration(track.durationMs)
-                                val sub = if (dur.isNotBlank()) "${track.artist} · $dur" else track.artist
+                        }
+                    }
+
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            if (query.isEmpty()) {
                                 Text(
-                                    text = sub,
+                                    text = "点此输入歌名或歌手...",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                            BasicTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { doSearch() }),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+
+                    item {
+                        Button(
+                            onClick = { doSearch() },
+                            enabled = !searching && query.isNotBlank(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                        ) {
+                            Text(if (searching) "搜索中..." else "搜索")
+                        }
+                    }
+
+                    if (searching) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                QishuiLoadingRing(size = 24.dp)
+                            }
+                        }
+                    } else if (errorMsg.isNotBlank()) {
+                        item {
+                            Card(
+                                onClick = { doSearch() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                                transformation = SurfaceTransformation(transformationSpec),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                ),
+                            ) {
+                                Text(
+                                    text = errorMsg,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = results,
+                            key = { idx, t -> "s_${t.id}_$idx" },
+                        ) { index, track ->
+                            val coverBmp = rememberCoverBitmap(track.cover, maxSizePx = 72)
+                            Card(
+                                onClick = { onPlayTrack(results, index) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                                transformation = SurfaceTransformation(transformationSpec),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    CoverThumbnail(
+                                        bitmap = coverBmp,
+                                        fallbackText = "${index + 1}",
+                                        size = 34.dp,
+                                        cornerRadius = 9.dp,
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = track.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (track.isVip) {
+                                                AccentBadge(label = "VIP")
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(1.dp))
+                                        val dur = formatTrackDuration(track.durationMs)
+                                        val sub = if (dur.isNotBlank()) "${track.artist} · $dur" else track.artist
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

@@ -1,3 +1,4 @@
+mod downloads;
 mod lyrics;
 mod roaming;
 mod signer;
@@ -19,6 +20,10 @@ use libresoda::soda::track::fetch_web_track_v2;
 use libresoda::soda::user_playlist::fetch_pc_me;
 use serde::Serialize;
 
+use crate::downloads::{
+    delete_download, download_track, find_downloaded_track, list_downloads,
+    load_downloaded_lyrics, DownloadTrackInput, DownloadedTrackMeta,
+};
 use crate::lyrics::{parse_raw_or_lrc_lyrics, LyricLineDto};
 use crate::roaming::{
     fetch_discover_radios, fetch_feed_scenes, fetch_roaming_songs, FeedSceneDto, PlayedInput,
@@ -170,6 +175,21 @@ struct LyricsPayload {
 }
 
 #[derive(Serialize)]
+struct DownloadsListPayload {
+    ok: bool,
+    tracks: Vec<DownloadedTrackMeta>,
+    total_bytes: u64,
+    error: String,
+}
+
+#[derive(Serialize)]
+struct DownloadOnePayload {
+    ok: bool,
+    track: Option<DownloadedTrackMeta>,
+    error: String,
+}
+
+#[derive(Serialize)]
 struct CacheStatsPayload {
     ok: bool,
     file_count: usize,
@@ -304,6 +324,26 @@ fn prepare_audio_internal(tid: &str, allow_direct_play: bool) -> PrepareAudioPay
         }
     };
 
+    // 0. 独立离线下载库最高优先级（断网也能 0 延迟秒播）
+    if let Some((dl_meta, dl_path)) = find_downloaded_track(engine, tid) {
+        return PrepareAudioPayload {
+            ok: true,
+            track_id: tid.to_string(),
+            play_uri: format!("file://{}", dl_path.to_string_lossy()),
+            format: dl_meta.format,
+            quality: dl_meta.quality,
+            bitrate: dl_meta.bitrate,
+            duration_sec: (dl_meta.duration_ms as f64) / 1000.0,
+            size: dl_meta.size,
+            is_preview: dl_meta.is_preview,
+            is_lossless: dl_meta.is_lossless,
+            is_direct: false,
+            note: String::from("本地离线音频"),
+            from_cache: true,
+            error: String::new(),
+        };
+    }
+
     let prefs = engine.prefs.lock().map(|g| g.clone()).unwrap_or_default();
     let cache_key = format!("{}_{}", safe_id, sanitize_token(&prefs.quality));
     let meta_path = engine
@@ -380,7 +420,7 @@ fn prepare_audio_internal(tid: &str, allow_direct_play: bool) -> PrepareAudioPay
         String::new()
     };
 
-    // 2. v6 提速改造：明文音频流（play_auth 为空）直接交由 ExoPlayer 原生 HTTPS 边下边播，免本地代理写盘中转
+    // 2. 明文音频流直接交由 ExoPlayer 原生 HTTPS 边下边播
     if allow_direct_play
         && info.play_auth.trim().is_empty()
         && info.url.trim().starts_with("http")
@@ -458,7 +498,7 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeHandshake
         pointer_bits: usize::BITS as usize,
         engine_version: env!("CARGO_PKG_VERSION"),
         data_dir: dir_str,
-        message: "32-bit libresoda v6 极速引擎就绪",
+        message: "32-bit libresoda v7 离线极速引擎就绪",
     };
     to_jstring(&mut env, payload)
 }
@@ -1002,8 +1042,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetPlayli
     to_jstring(&mut env, payload)
 }
 
-/// v6 极速改造：砍掉启动期 503 首全量扫描！
-/// 仅读取本地持久化 liked_ids.json + 单次轻量拉取最近 50 条收藏记录合并落盘。
 #[no_mangle]
 pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLikedTrackIds<'local>(
     mut env: JNIEnv<'local>,
@@ -1050,7 +1088,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLikedT
     to_jstring(&mut env, payload)
 }
 
-/// 增量持久化已知红心曲目 ID（在用户自然浏览「我喜欢的音乐」时零额外网络成本补齐本地表）
 #[no_mangle]
 pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeMergeLocalLikedIds<'local>(
     mut env: JNIEnv<'local>,
@@ -1291,6 +1328,19 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLyrics
                 }
             }
 
+            // 离线下载库优先返回本地已存逐字歌词
+            if let Some(offline_lines) = load_downloaded_lyrics(engine, &tid) {
+                return to_jstring(
+                    &mut env,
+                    LyricsPayload {
+                        ok: true,
+                        track_id: tid,
+                        lines: offline_lines,
+                        error: String::new(),
+                    },
+                );
+            }
+
             let raw_lyric_res: Result<String, String> = match fetch_web_track_v2(&engine.soda, &tid)
             {
                 Ok(resp) if !resp.lyric.content.trim().is_empty() => Ok(resp.lyric.content),
@@ -1432,6 +1482,100 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeClearAudi
             ok: false,
             file_count: 0,
             total_bytes: 0,
+            error: err,
+        },
+    };
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetDownloadedTracks<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    let payload = match state::get_engine() {
+        Ok(engine) => {
+            let (tracks, total_bytes) = list_downloads(engine);
+            DownloadsListPayload {
+                ok: true,
+                tracks,
+                total_bytes,
+                error: String::new(),
+            }
+        }
+        Err(err) => DownloadsListPayload {
+            ok: false,
+            tracks: Vec::new(),
+            total_bytes: 0,
+            error: err,
+        },
+    };
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeDownloadTrack<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    track_json: JString<'local>,
+) -> jstring {
+    let raw = read_jstring(&mut env, &track_json);
+    let input: DownloadTrackInput = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            return to_jstring(
+                &mut env,
+                DownloadOnePayload {
+                    ok: false,
+                    track: None,
+                    error: format!("解析下载曲目信息失败: {e}"),
+                },
+            );
+        }
+    };
+
+    let payload = match state::get_engine() {
+        Ok(engine) => match download_track(engine, input) {
+            Ok(meta) => DownloadOnePayload {
+                ok: true,
+                track: Some(meta),
+                error: String::new(),
+            },
+            Err(err) => DownloadOnePayload {
+                ok: false,
+                track: None,
+                error: err,
+            },
+        },
+        Err(err) => DownloadOnePayload {
+            ok: false,
+            track: None,
+            error: err,
+        },
+    };
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeDeleteDownload<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    track_id: JString<'local>,
+) -> jstring {
+    let tid = read_jstring(&mut env, &track_id);
+    let payload = match state::get_engine() {
+        Ok(engine) => match delete_download(engine, &tid) {
+            Ok(()) => SimpleResult {
+                ok: true,
+                error: String::new(),
+            },
+            Err(err) => SimpleResult {
+                ok: false,
+                error: err,
+            },
+        },
+        Err(err) => SimpleResult {
+            ok: false,
             error: err,
         },
     };

@@ -47,7 +47,9 @@ import com.qishui.watch.bridge.EngineInitResult
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.PlaylistItem
 import com.qishui.watch.player.PlaybackManager
+import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
+import com.qishui.watch.ui.DownloadsScreen
 import com.qishui.watch.ui.HomePlaylistScreen
 import com.qishui.watch.ui.PlayerScreen
 import com.qishui.watch.ui.QrLoginScreen
@@ -58,6 +60,7 @@ import com.qishui.watch.ui.SettingsScreen
 import com.qishui.watch.ui.ThemePickerScreen
 import com.qishui.watch.ui.TrackListScreen
 import com.qishui.watch.ui.components.QishuiLoadingRing
+import com.qishui.watch.ui.components.WatchFloatingClock
 import com.qishui.watch.ui.theme.DynamicColorExtractor
 import com.qishui.watch.ui.theme.QishuiWatchTheme
 import com.qishui.watch.ui.theme.ThemePreset
@@ -73,6 +76,7 @@ private sealed interface BaseRoute {
     data object QrLogin : BaseRoute
     data object Home : BaseRoute
     data class PlaylistDetail(val playlist: PlaylistItem) : BaseRoute
+    data object Downloads : BaseRoute
     data object Search : BaseRoute
     data object ThemePicker : BaseRoute
     data object Settings : BaseRoute
@@ -189,6 +193,7 @@ private fun QishuiWatchApp(
         }
         qualityKey = initRes.quality
         signerModeKey = initRes.signerMode
+        DownloadManager.refresh()
 
         if (initRes.loggedIn) {
             val acct = withContext(Dispatchers.IO) { NativeBridge.getAccountInfo() }
@@ -196,7 +201,8 @@ private fun QishuiWatchApp(
                 account = acct
                 baseRoute = BaseRoute.Home
             } else {
-                baseRoute = BaseRoute.QrLogin
+                // 断网离线但已登录过时，仍直接放行进入首页使用离线下载库
+                baseRoute = BaseRoute.Home
             }
         } else {
             baseRoute = BaseRoute.QrLogin
@@ -214,6 +220,7 @@ private fun QishuiWatchApp(
 
     val canBaseNavigateBack = overlayMode == OverlayMode.NONE && (
         baseRoute is BaseRoute.PlaylistDetail ||
+            baseRoute is BaseRoute.Downloads ||
             baseRoute is BaseRoute.Search ||
             baseRoute is BaseRoute.Settings ||
             baseRoute is BaseRoute.ThemePicker
@@ -225,7 +232,17 @@ private fun QishuiWatchApp(
         }
     }
 
-    AppScaffold {
+    // 使用自定义无黑底悬浮时钟，彻底消除播放页顶部突兀的实心黑框
+    AppScaffold(
+        timeText = {
+            if (baseRoute !is BaseRoute.Boot && baseRoute !is BaseRoute.BootError) {
+                WatchFloatingClock(
+                    isPlayerOverlay = overlayMode == OverlayMode.PLAYER,
+                    showPullHandle = overlayMode == OverlayMode.PLAYER,
+                )
+            }
+        },
+    ) {
         Box(modifier = Modifier.fillMaxSize()) {
             AnimatedContent(
                 targetState = baseRoute,
@@ -319,6 +336,9 @@ private fun QishuiWatchApp(
                                 sceneReturnOverlay = OverlayMode.NONE
                                 overlayMode = OverlayMode.ROAMING_SCENES
                             },
+                            onOpenDownloads = {
+                                baseRoute = BaseRoute.Downloads
+                            },
                             onOpenPlayer = {
                                 overlayMode = OverlayMode.PLAYER
                             },
@@ -358,6 +378,16 @@ private fun QishuiWatchApp(
                         )
                     }
 
+                    BaseRoute.Downloads -> {
+                        DownloadsScreen(
+                            onPlayTrack = { trackList, index ->
+                                PlaybackManager.playQueue(trackList, index)
+                                overlayMode = OverlayMode.PLAYER
+                            },
+                            onBack = { baseRoute = BaseRoute.Home },
+                        )
+                    }
+
                     BaseRoute.Search -> {
                         SearchScreen(
                             onPlayTrack = { trackList, index ->
@@ -391,6 +421,12 @@ private fun QishuiWatchApp(
                             onOpenThemePicker = {
                                 previousBaseRoute = BaseRoute.Settings
                                 baseRoute = BaseRoute.ThemePicker
+                            },
+                            onOpenDownloads = {
+                                baseRoute = BaseRoute.Downloads
+                            },
+                            onAccountRefreshed = { acct ->
+                                account = acct
                             },
                             onLoggedOut = {
                                 account = null

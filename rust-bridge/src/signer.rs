@@ -111,30 +111,18 @@ impl DualPublicSigner {
 impl SignatureProvider for DualPublicSigner {
     fn sign(&self, request: &SignRequest) -> libresoda::Result<SignResponse> {
         let now = Instant::now();
-        let (order, skip_second_if_cooling) = self
+        let order = self
             .health
             .lock()
-            .map(|h| {
-                let ord = h.choose_order(now);
-                let second_ok = if ord[1] {
-                    h.is_primary_healthy(now)
-                } else {
-                    h.is_backup_healthy(now)
-                };
-                (ord, !second_ok)
-            })
-            .unwrap_or(([true, false], false));
+            .map(|h| h.choose_order(now))
+            .unwrap_or([true, false]);
 
         match self.try_node(order[0], request) {
             Ok(resp) if !resp.is_empty() => Ok(resp),
-            first_res => {
-                // 即使第二个节点在冷却期，当首选节点失败时仍做一次兜底探测
-                let _ = skip_second_if_cooling;
-                match self.try_node(order[1], request) {
-                    Ok(resp) if !resp.is_empty() => Ok(resp),
-                    _ => first_res,
-                }
-            }
+            first_res => match self.try_node(order[1], request) {
+                Ok(resp) if !resp.is_empty() => Ok(resp),
+                _ => first_res,
+            },
         }
     }
 

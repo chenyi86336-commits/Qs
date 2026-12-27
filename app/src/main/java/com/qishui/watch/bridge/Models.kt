@@ -111,7 +111,7 @@ data class TrackIdsResult(
 data class FeedScene(
     val blockTitle: String = "默认推荐",
     val entryType: String = "",
-    val text: String = "私人漫游",
+    val text: String = "默认漫游",
     val sceneModeId: Long = 0L,
     val subQueueType: String = "",
     val coverUrl: String = "",
@@ -161,9 +161,6 @@ data class PreparedAudio(
         return if (bitrate > 10_000L) (bitrate / 1000L).toInt() else bitrate.toInt()
     }
 
-    /**
-     * 对齐 WearRipple 音质等级判定：HR / Lossless / HQ (>=256k) / SQ (128..255k) / LQ (<128k)
-     */
     fun qualityTier(sampleRateHz: Int = 0): String {
         val kbps = bitrateKbps()
         return when {
@@ -195,6 +192,55 @@ data class LyricsResult(
     val ok: Boolean,
     val trackId: String = "",
     val lines: List<LyricLine> = emptyList(),
+    val error: String = "",
+)
+
+data class DownloadedTrackItem(
+    val id: String,
+    val name: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val coverUrl: String,
+    val coverPath: String,
+    val format: String,
+    val quality: String,
+    val bitrate: Long,
+    val size: Long,
+    val isLossless: Boolean,
+    val isPreview: Boolean,
+    val isVip: Boolean,
+    val downloadedAt: Long,
+) {
+    fun effectiveCover(): String = coverPath.ifBlank { coverUrl }
+
+    fun toTrackItem(): TrackItem = TrackItem(
+        id = id,
+        name = name,
+        artist = artist,
+        album = album,
+        durationMs = durationMs,
+        cover = effectiveCover(),
+        isVip = isVip,
+        isInvalid = false,
+    )
+
+    fun formattedSize(): String {
+        val mb = size / (1024.0 * 1024.0)
+        return if (mb >= 1.0) "%.1f MB".format(mb) else "${(size / 1024L).coerceAtLeast(1)} KB"
+    }
+}
+
+data class DownloadsListResult(
+    val ok: Boolean,
+    val tracks: List<DownloadedTrackItem> = emptyList(),
+    val totalBytes: Long = 0L,
+    val error: String = "",
+)
+
+data class DownloadOneResult(
+    val ok: Boolean,
+    val track: DownloadedTrackItem? = null,
     val error: String = "",
 )
 

@@ -57,6 +57,7 @@ import com.qishui.watch.bridge.FeedScene
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.PlaylistItem
 import com.qishui.watch.player.PlaybackManager
+import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.state.LikedTrackStore
 import com.qishui.watch.ui.components.AccentBadge
@@ -64,7 +65,10 @@ import com.qishui.watch.ui.components.CoverThumbnail
 import com.qishui.watch.ui.components.MiniEqualizerBars
 import com.qishui.watch.ui.components.NowPlayingMiniCard
 import com.qishui.watch.ui.components.QishuiLoadingRing
-import com.qishui.watch.ui.components.VectorPlayIcon
+import com.qishui.watch.ui.components.TactileGlassButton
+import com.qishui.watch.ui.components.VectorDownloadIcon
+import com.qishui.watch.ui.components.VectorSearchIcon
+import com.qishui.watch.ui.components.VectorTuneIcon
 import com.qishui.watch.ui.theme.DynamicColorExtractor
 import com.qishui.watch.ui.theme.ThemePreset
 import com.qishui.watch.ui.util.rememberCoverBitmap
@@ -80,6 +84,7 @@ fun HomePlaylistScreen(
     onSelectPlaylist: (PlaylistItem) -> Unit,
     onStartRoaming: (FeedScene) -> Unit,
     onOpenRoamingScenes: () -> Unit,
+    onOpenDownloads: () -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenThemePicker: () -> Unit,
@@ -95,7 +100,9 @@ fun HomePlaylistScreen(
     val transformationSpec = rememberTransformationSpec()
     val scope = rememberCoroutineScope()
     val playbackState by PlaybackManager.state.collectAsState()
+    val dlState by DownloadManager.state.collectAsState()
 
+    // 0 = 我的歌单, 1 = 发现电台
     var activeTab by remember { mutableIntStateOf(0) }
 
     var playlists by remember { mutableStateOf(LibraryStateStore.myPlaylists) }
@@ -202,6 +209,7 @@ fun HomePlaylistScreen(
     }
 
     LaunchedEffect(Unit) {
+        DownloadManager.ensureLoaded()
         if (!LibraryStateStore.myPlaylistsLoaded) {
             loadMyPlaylists(force = false)
         } else {
@@ -233,7 +241,7 @@ fun HomePlaylistScreen(
     ScreenScaffold(
         scrollState = listState,
         contentPadding = PaddingValues(
-            top = 40.dp,
+            top = 36.dp,
             start = 10.dp,
             end = 10.dp,
             bottom = 18.dp,
@@ -259,7 +267,7 @@ fun HomePlaylistScreen(
         TransformingLazyColumn(
             state = listState,
             contentPadding = contentPadding,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             item {
@@ -272,7 +280,8 @@ fun HomePlaylistScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = "汽水音乐",
-                            color = MaterialTheme.colorScheme.primary,
+                            color = Color.White,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         val nick = account?.nickname?.takeIf { it.isNotBlank() }
@@ -298,17 +307,7 @@ fun HomePlaylistScreen(
                 }
             }
 
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                ) {
-                    HomeTabPill(label = "我的", selected = activeTab == 0, onClick = { activeTab = 0 })
-                    HomeTabPill(label = "发现", selected = activeTab == 1, onClick = { activeTab = 1 })
-                    HomeTabPill(label = "搜歌", selected = false, onClick = onOpenSearch)
-                }
-            }
-
+            // 正在播放精致玻璃迷你条
             playbackState.currentTrack?.let { playingTrack ->
                 item {
                     NowPlayingMiniCard(
@@ -322,14 +321,106 @@ fun HomePlaylistScreen(
                 }
             }
 
+            // 旗舰大热区「私人漫游」卡片：主体点击即刻开听，右侧独立 36dp 圆形换场景钮（告别难按小字）
             item {
-                RoamingHeroCard(
+                RoamingHeroCardV7(
                     scene = selectedRoamingScene,
                     isRoamingActive = playbackState.isRoaming && playbackState.isPlaying,
                     isLoading = playbackState.roamingFetching && playbackState.currentTrack == null,
                     onPlayRoaming = { onStartRoaming(selectedRoamingScene) },
                     onPickScene = onOpenRoamingScenes,
                 )
+            }
+
+            // 双格大热区快捷瓷砖：离线已下载（带数量角标）+ 搜索音乐
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    TactileGlassButton(
+                        onClick = onOpenDownloads,
+                        shape = RoundedCornerShape(18.dp),
+                        containerColor = Color(0xFF171A21),
+                        pressedColor = Color(0xFF232834),
+                        borderColor = Color(0x1EFFFFFF),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            VectorDownloadIcon(color = MaterialTheme.colorScheme.primary, size = 15.dp)
+                            Column {
+                                Text(
+                                    text = "离线",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = if (dlState.activeTrackId != null) "下载中" else "${dlState.tracks.size} 首",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 9.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    TactileGlassButton(
+                        onClick = onOpenSearch,
+                        shape = RoundedCornerShape(18.dp),
+                        containerColor = Color(0xFF171A21),
+                        pressedColor = Color(0xFF232834),
+                        borderColor = Color(0x1EFFFFFF),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            VectorSearchIcon(color = Color(0xFFD6E2F0), size = 15.dp)
+                            Text(
+                                text = "搜歌",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 精致双段式切换条：我的歌单 | 发现电台
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFF14171D))
+                        .border(0.7.dp, Color(0x18FFFFFF), RoundedCornerShape(50))
+                        .padding(3.dp),
+                ) {
+                    SegmentTabButton(
+                        label = "我的歌单",
+                        selected = activeTab == 0,
+                        onClick = { activeTab = 0 },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SegmentTabButton(
+                        label = "发现电台",
+                        selected = activeTab == 1,
+                        onClick = { activeTab = 1 },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
 
             if (activeTab == 0) {
@@ -440,7 +531,8 @@ fun HomePlaylistScreen(
                                 CoverThumbnail(
                                     bitmap = coverBmp,
                                     fallbackText = "♪",
-                                    size = 38.dp,
+                                    size = 40.dp,
+                                    cornerRadius = 11.dp,
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -568,7 +660,7 @@ fun HomePlaylistScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    CoverThumbnail(bitmap = coverBmp, fallbackText = "≈", size = 36.dp)
+                                    CoverThumbnail(bitmap = coverBmp, fallbackText = "≈", size = 38.dp, cornerRadius = 10.dp)
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -621,7 +713,7 @@ fun HomePlaylistScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    CoverThumbnail(bitmap = coverBmp, fallbackText = "♪", size = 36.dp)
+                                    CoverThumbnail(bitmap = coverBmp, fallbackText = "♪", size = 38.dp, cornerRadius = 10.dp)
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -705,7 +797,7 @@ fun HomePlaylistScreen(
 }
 
 @Composable
-private fun RoamingHeroCard(
+private fun RoamingHeroCardV7(
     scene: FeedScene,
     isRoamingActive: Boolean,
     isLoading: Boolean,
@@ -713,31 +805,36 @@ private fun RoamingHeroCard(
     onPickScene: () -> Unit,
 ) {
     val primary = MaterialTheme.colorScheme.primary
-    val onPrimary = MaterialTheme.colorScheme.onPrimary
-    val pContainer = MaterialTheme.colorScheme.primaryContainer
-    val sContainer = MaterialTheme.colorScheme.secondaryContainer
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
-            .background(Brush.horizontalGradient(colors = listOf(pContainer, sContainer)))
-            .border(0.9.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(Color(0xFF191E29), primary.copy(alpha = 0.22f)),
+                )
+            )
+            .border(0.9.dp, primary.copy(alpha = 0.40f), RoundedCornerShape(22.dp))
             .clickable(onClick = onPlayRoaming)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .size(30.dp)
+                .size(34.dp)
                 .clip(CircleShape)
-                .background(Color(0x33000000)),
+                .background(primary.copy(alpha = 0.18f)),
             contentAlignment = Alignment.Center,
         ) {
-            MiniEqualizerBars(isPlaying = isRoamingActive, color = primary, width = 14.dp, height = 12.dp)
+            if (isLoading) {
+                QishuiLoadingRing(size = 16.dp, strokeWidth = 2.dp, color = primary)
+            } else {
+                MiniEqualizerBars(isPlaying = isRoamingActive, color = primary, width = 14.dp, height = 12.dp)
+            }
         }
 
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(9.dp))
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -747,80 +844,50 @@ private fun RoamingHeroCard(
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Text(
-                    text = scene.text,
-                    color = Color.White.copy(alpha = 0.78f),
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0x55000000))
-                        .clickable(onClick = onPickScene)
-                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                ) {
-                    Text(
-                        text = "换场景",
-                        color = primary,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-            }
+            Spacer(modifier = Modifier.height(1.dp))
+            Text(
+                text = scene.text,
+                color = Color(0xFFB4C0CE),
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
         Spacer(modifier = Modifier.width(6.dp))
 
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .background(primary)
-                .clickable(onClick = onPlayRoaming),
-            contentAlignment = Alignment.Center,
+        // 独立 36dp 圆形换场景按钮（清晰大热区，不再误触）
+        TactileGlassButton(
+            onClick = onPickScene,
+            shape = CircleShape,
+            containerColor = Color(0x550D1118),
+            pressedColor = Color(0x80232C3C),
+            borderColor = Color(0x36FFFFFF),
+            modifier = Modifier.size(36.dp),
         ) {
-            if (isLoading) {
-                QishuiLoadingRing(
-                    size = 14.dp,
-                    strokeWidth = 2.dp,
-                    color = onPrimary,
-                    trackColor = onPrimary.copy(alpha = 0.25f),
-                )
-            } else {
-                VectorPlayIcon(color = onPrimary, size = 14.dp)
-            }
+            VectorTuneIcon(color = Color.White, size = 16.dp)
         }
     }
 }
 
 @Composable
-private fun HomeTabPill(
+private fun SegmentTabButton(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
-            )
+            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 5.dp),
+            .padding(vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else Color(0xFFB2BCCB),
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,

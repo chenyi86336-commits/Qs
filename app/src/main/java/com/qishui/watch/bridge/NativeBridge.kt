@@ -89,6 +89,15 @@ object NativeBridge {
     @JvmStatic
     private external fun nativeClearAudioCache(): String
 
+    @JvmStatic
+    private external fun nativeGetDownloadedTracks(): String
+
+    @JvmStatic
+    private external fun nativeDownloadTrack(trackJson: String): String
+
+    @JvmStatic
+    private external fun nativeDeleteDownload(trackId: String): String
+
     fun handshake(dataDir: String): HandshakeInfo {
         loadError?.let { err ->
             return HandshakeInfo(false, "unknown", 0, "-", false, "SO 加载失败: $err")
@@ -450,6 +459,85 @@ object NativeBridge {
         }.getOrElse { t ->
             CacheStats(ok = false, error = "缓存清理异常: ${t.message}")
         }
+    }
+
+    fun getDownloadedTracks(): DownloadsListResult {
+        loadError?.let { return DownloadsListResult(ok = false, error = "SO 未加载: $it") }
+        return runCatching {
+            val json = JSONObject(nativeGetDownloadedTracks())
+            val arr = json.optJSONArray("tracks") ?: JSONArray()
+            val list = ArrayList<DownloadedTrackItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                parseDownloadedItem(obj)?.let { list.add(it) }
+            }
+            DownloadsListResult(
+                ok = json.optBoolean("ok", false),
+                tracks = list,
+                totalBytes = json.optLong("total_bytes", 0L),
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            DownloadsListResult(ok = false, error = "读取离线列表异常: ${t.message}")
+        }
+    }
+
+    fun downloadTrack(track: TrackItem): DownloadOneResult {
+        loadError?.let { return DownloadOneResult(ok = false, error = "SO 未加载: $it") }
+        return runCatching {
+            val payload = JSONObject().apply {
+                put("id", track.id)
+                put("name", track.name)
+                put("artist", track.artist)
+                put("album", track.album)
+                put("duration_ms", track.durationMs)
+                put("cover", track.cover)
+                put("is_vip", track.isVip)
+            }
+            val json = JSONObject(nativeDownloadTrack(payload.toString()))
+            DownloadOneResult(
+                ok = json.optBoolean("ok", false),
+                track = json.optJSONObject("track")?.let { parseDownloadedItem(it) },
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            DownloadOneResult(ok = false, error = "下载异常: ${t.message}")
+        }
+    }
+
+    fun deleteDownload(trackId: String): SimpleActionResult {
+        loadError?.let { return SimpleActionResult(ok = false, error = "SO 未加载: $it") }
+        return runCatching {
+            val json = JSONObject(nativeDeleteDownload(trackId))
+            SimpleActionResult(
+                ok = json.optBoolean("ok", false),
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            SimpleActionResult(ok = false, error = "删除异常: ${t.message}")
+        }
+    }
+
+    private fun parseDownloadedItem(obj: JSONObject): DownloadedTrackItem? {
+        val id = obj.optString("id", "").trim()
+        if (id.isEmpty()) return null
+        return DownloadedTrackItem(
+            id = id,
+            name = obj.optString("name", "未知曲目"),
+            artist = obj.optString("artist", "未知歌手"),
+            album = obj.optString("album", ""),
+            durationMs = obj.optLong("duration_ms", 0L),
+            coverUrl = obj.optString("cover_url", ""),
+            coverPath = obj.optString("cover_path", ""),
+            format = obj.optString("format", "m4a"),
+            quality = obj.optString("quality", ""),
+            bitrate = obj.optLong("bitrate", 0L),
+            size = obj.optLong("size", 0L),
+            isLossless = obj.optBoolean("is_lossless", false),
+            isPreview = obj.optBoolean("is_preview", false),
+            isVip = obj.optBoolean("is_vip", false),
+            downloadedAt = obj.optLong("downloaded_at", 0L),
+        )
     }
 
     private fun parsePlaylistsJson(raw: String?, fallbackErr: String): PlaylistsPage {

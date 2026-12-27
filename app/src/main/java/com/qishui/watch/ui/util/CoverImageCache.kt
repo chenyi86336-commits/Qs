@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +19,6 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 object CoverImageCache {
-    // 严格限制 2MB 缩略图缓存 + 全 App 最多同时 2 张封面并发拉取，彻底杜绝抢占音频与歌词带宽
     private val cache = object : LruCache<String, Bitmap>(2 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
@@ -35,6 +35,32 @@ object CoverImageCache {
         if (normalized.isBlank()) return null
 
         cache.get(normalized)?.let { return it }
+
+        // 本地离线封面直接零网络解码
+        if (normalized.startsWith("file://")) {
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = File(normalized.removePrefix("file://"))
+                    if (!file.isFile) return@runCatching null
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                    var sample = 1
+                    while (bounds.outWidth / (sample * 2) >= maxSizePx &&
+                        bounds.outHeight / (sample * 2) >= maxSizePx
+                    ) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
+                    if (bmp != null) cache.put(normalized, bmp)
+                    bmp
+                }.getOrNull()
+            }
+        }
 
         return downloadGate.withPermit {
             cache.get(normalized)?.let { return@withPermit it }

@@ -4,17 +4,25 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,7 +63,6 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -66,16 +74,20 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.material3.MaterialTheme
-import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.player.PlayMode
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.player.PlaybackState
+import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LikedTrackStore
 import com.qishui.watch.ui.components.FluidCoverBackground
+import com.qishui.watch.ui.components.QishuiLoadingRing
+import com.qishui.watch.ui.components.TactileGlassButton
+import com.qishui.watch.ui.components.VectorCheckIcon
 import com.qishui.watch.ui.components.VectorDecoderIcon
 import com.qishui.watch.ui.components.VectorDiscIcon
+import com.qishui.watch.ui.components.VectorDownloadIcon
 import com.qishui.watch.ui.components.VectorHeartIcon
 import com.qishui.watch.ui.components.VectorLoopIcon
 import com.qishui.watch.ui.components.VectorMoreDotsIcon
@@ -86,7 +98,9 @@ import com.qishui.watch.ui.components.VectorRadioIcon
 import com.qishui.watch.ui.components.VectorVerifiedBadgeIcon
 import com.qishui.watch.ui.components.VectorVolumeIcon
 import com.qishui.watch.ui.components.VectorWatchDeviceIcon
+import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearRipplePetalPlayButton
+import com.qishui.watch.ui.components.formatMillis
 import com.qishui.watch.ui.theme.DynamicColorExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -113,13 +127,10 @@ fun PlayerScreen(
 ) {
     val state by PlaybackManager.state.collectAsState()
     val pagerState = rememberPagerState(initialPage = 1, pageCount = { 4 })
-    val scope = rememberCoroutineScope()
 
-    // 非主控页按实体返回键先优雅滑回主控页（第 1 页），主控页按返回键退回底层歌单（保留原滚动位置）
-    BackHandler(enabled = pagerState.currentPage != 1) {
-        scope.launch {
-            pagerState.animateScrollToPage(1)
-        }
+    // 实体返回键在播放页任意一屏均一步直接退出回歌单（不再锁死在分页里）
+    BackHandler(enabled = true) {
+        onBack()
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -137,78 +148,87 @@ fun PlayerScreen(
         if (fluidPalette.size >= 6) fluidPalette else DynamicColorExtractor.buildSixColorsFromSeed(primaryColor)
     }
 
-    // 强制不透明纯黑底层 + 拦截触摸，彻底杜绝任何透底叠字
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .pointerInput(Unit) {},
+    // 三重零冲突退出：
+    // 1) 主控/音量/信息页任意位置下滑收起（歌词页顶部 44dp 区域下滑收起）；
+    // 2) 四屏任意位置最左表圈边缘（28dp）向右滑跟手退出；
+    // 3) 实体返回键一步直出。
+    WatchSwipeDismissContainer(
+        edgeOnly = true,
+        allowPullDown = pagerState.currentPage != 2,
+        topPullDownZoneDp = 44.dp,
+        onDismiss = onBack,
     ) {
-        // 全局 4 页共用 WearRipple 6 色液态域名扭曲 AGSL 流体背景（切歌带水墨波浪冲刷）
-        FluidCoverBackground(
-            palette = effectivePalette,
-            transitionKey = state.currentTrack?.id.orEmpty(),
-            transitionDirection = state.lastSkipDirection,
-            isPlaying = state.isPlaying,
-            brightness = if (pagerState.currentPage == 0) 0.25f else 0.80f,
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            FluidCoverBackground(
+                palette = effectivePalette,
+                transitionKey = state.currentTrack?.id.orEmpty(),
+                transitionDirection = state.lastSkipDirection,
+                isPlaying = state.isPlaying,
+                brightness = if (pagerState.currentPage == 0) 0.24f else 0.80f,
+            )
 
-        ScreenScaffold {
-            Box(modifier = Modifier.fillMaxSize()) {
-                HorizontalPager(
-                    state = pagerState,
-                    beyondViewportPageCount = 1,
-                    modifier = Modifier.fillMaxSize(),
-                ) { page ->
-                    when (page) {
-                        0 -> WearRippleVolumePage(
-                            isPageActive = pagerState.currentPage == 0,
-                        )
-                        1 -> WearRippleMainControlPage(
-                            state = state,
-                            isPageActive = pagerState.currentPage == 1,
-                            onOpenQueue = {
-                                if (state.queue.isNotEmpty()) onOpenQueue() else onBack()
-                            },
-                            onOpenRoamingScenes = onOpenRoamingScenes,
-                        )
-                        2 -> WearRippleLyricsPage(
-                            lyrics = state.lyrics,
-                            lyricsLoading = state.lyricsLoading,
-                            isPlaying = state.isPlaying,
-                            isPageActive = pagerState.currentPage == 2,
-                            positionMs = state.positionMs,
-                            onTogglePlayPause = { PlaybackManager.togglePlayPause() },
-                            onSeekTo = { ms -> PlaybackManager.seekTo(ms) },
-                        )
-                        else -> WearRippleSongInfoPage(
-                            state = state,
-                            qualityKey = qualityKey,
-                            signerModeKey = signerModeKey,
-                            onQualityChanged = onQualityChanged,
-                        )
-                    }
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                when (page) {
+                    0 -> WearRippleVolumePage(
+                        isPageActive = pagerState.currentPage == 0,
+                    )
+                    1 -> WearRippleMainControlPage(
+                        state = state,
+                        isPageActive = pagerState.currentPage == 1,
+                        onOpenQueue = {
+                            if (state.queue.isNotEmpty()) onOpenQueue() else onBack()
+                        },
+                        onOpenRoamingScenes = onOpenRoamingScenes,
+                    )
+                    2 -> WearRippleLyricsPage(
+                        lyrics = state.lyrics,
+                        lyricsLoading = state.lyricsLoading,
+                        isPlaying = state.isPlaying,
+                        isPageActive = pagerState.currentPage == 2,
+                        positionMs = state.positionMs,
+                        onTogglePlayPause = { PlaybackManager.togglePlayPause() },
+                        onSeekTo = { ms -> PlaybackManager.seekTo(ms) },
+                    )
+                    else -> WearRippleSongInfoPage(
+                        state = state,
+                        qualityKey = qualityKey,
+                        signerModeKey = signerModeKey,
+                        onQualityChanged = onQualityChanged,
+                    )
                 }
+            }
 
-                // 顶部极简 4 页指示微点（不占空间、一眼辨识可左右滑动）
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    for (idx in 0 until 4) {
-                        val active = pagerState.currentPage == idx
-                        Box(
-                            modifier = Modifier
-                                .size(width = if (active) 10.dp else 4.dp, height = 4.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (active) Color.White.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.28f)
-                                ),
-                        )
-                    }
+            // 底部平滑伸缩 4 页指示胶囊
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (idx in 0 until 4) {
+                    val active = pagerState.currentPage == idx
+                    val dotWidth by animateDpAsState(
+                        targetValue = if (active) 12.dp else 4.dp,
+                        animationSpec = spring(dampingRatio = 0.75f, stiffness = 450f),
+                        label = "pager_dot_w_$idx",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(width = dotWidth, height = 3.5.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (active) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.28f)
+                            ),
+                    )
                 }
             }
         }
@@ -216,7 +236,7 @@ fun PlayerScreen(
 }
 
 // ============================================================
-// 第 1 页（默认主屏）：WearRipple 极简花瓣波浪主控页
+// 第 1 页（默认主屏）：高定精修主控页 + 全按键弹簧震动与语义微动效
 // ============================================================
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -234,11 +254,23 @@ private fun WearRippleMainControlPage(
     val focusRequester = remember { FocusRequester() }
     var rotaryAccum by remember { mutableFloatStateOf(0f) }
     var transientToast by remember { mutableStateOf("") }
+    var showTimeSubtitle by remember { mutableStateOf(false) }
 
     val likedIds by LikedTrackStore.likedIds.collectAsState()
     val track = state.currentTrack
     val isLiked = track != null && track.id in likedIds
+
+    // 语义微动效状态
     val heartScale = remember { Animatable(1f) }
+    val heartRipple = remember { Animatable(0f) }
+    val prevNudgeX = remember { Animatable(0f) }
+    val nextNudgeX = remember { Animatable(0f) }
+    var loopSpinStep by remember { mutableIntStateOf(0) }
+    val loopRotation by animateFloatAsState(
+        targetValue = loopSpinStep * 180f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+        label = "loop_spin",
+    )
 
     LaunchedEffect(isPageActive) {
         if (isPageActive) {
@@ -248,8 +280,15 @@ private fun WearRippleMainControlPage(
 
     LaunchedEffect(transientToast) {
         if (transientToast.isNotBlank()) {
-            delay(1500L)
+            delay(1600L)
             transientToast = ""
+        }
+    }
+
+    LaunchedEffect(showTimeSubtitle) {
+        if (showTimeSubtitle) {
+            delay(3200L)
+            showTimeSubtitle = false
         }
     }
 
@@ -261,8 +300,7 @@ private fun WearRippleMainControlPage(
 
     val primaryColor = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
-    val pillBg = Color(0x42D4E2F2)
-    val iconTint = Color(0xFFE6EFF8)
+    val iconTint = Color(0xFFF0F5FA)
 
     val subtitleLine = when {
         transientToast.isNotBlank() -> transientToast
@@ -270,6 +308,7 @@ private fun WearRippleMainControlPage(
         state.roamingFetching && track == null -> "正在挑选漫游曲目..."
         state.isPreparing -> "正在极速起播..."
         state.isBuffering -> "正在缓冲..."
+        showTimeSubtitle -> "${formatMillis(state.positionMs)} / ${if (state.durationMs > 0L) formatMillis(state.durationMs) else "--:--"}"
         else -> track?.artist?.ifBlank { "未知歌手" } ?: state.roamingScene.text
     }
 
@@ -296,72 +335,90 @@ private fun WearRippleMainControlPage(
             }
             .focusRequester(focusRequester)
             .focusable()
-            .padding(top = 24.dp, bottom = 14.dp, start = 6.dp, end = 6.dp),
+            .padding(top = 27.dp, bottom = 18.dp, start = 6.dp, end = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        // 顶部：居中歌名跑马灯（带左右渐隐边缘）+ 歌手 / 状态轻提示
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
+        // 顶部：切歌带方向滑动淡入的歌名跑马灯 + 轻点可切进度时间的歌手行
+        AnimatedContent(
+            targetState = track?.id.orEmpty() to (track?.name ?: if (state.isRoaming) "私人漫游" else "未选择曲目"),
+            transitionSpec = {
+                val dir = if (state.lastSkipDirection < -0.5f) -1 else 1
+                (slideInHorizontally(tween(240)) { w -> dir * (w / 4) } + fadeIn(tween(200))) togetherWith
+                    (slideOutHorizontally(tween(180)) { w -> -dir * (w / 4) } + fadeOut(tween(150)))
+            },
+            label = "track_title_slide",
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp),
-        ) {
-            Text(
-                text = track?.name ?: if (state.isRoaming) "私人漫游" else "未选择曲目",
-                color = Color.White,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                    .drawWithContent {
-                        drawContent()
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0.00f to Color.Transparent,
-                                0.08f to Color.Black,
-                                0.92f to Color.Black,
-                                1.00f to Color.Transparent,
-                            ),
-                            blendMode = BlendMode.DstIn,
-                        )
-                    }
-                    .basicMarquee(iterations = Int.MAX_VALUE),
-            )
-            Spacer(modifier = Modifier.height(1.dp))
-            Text(
-                text = subtitleLine,
-                color = when {
-                    state.errorMsg.isNotBlank() -> MaterialTheme.colorScheme.error
-                    transientToast.isNotBlank() -> primaryColor
-                    else -> Color(0xB8E0EAF4)
-                },
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
+        ) { (_, displayTitle) ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = displayTitle,
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0.00f to Color.Transparent,
+                                    0.08f to Color.Black,
+                                    0.92f to Color.Black,
+                                    1.00f to Color.Transparent,
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                        .basicMarquee(iterations = Int.MAX_VALUE),
+                )
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = subtitleLine,
+                    color = when {
+                        state.errorMsg.isNotBlank() -> MaterialTheme.colorScheme.error
+                        transientToast.isNotBlank() || showTimeSubtitle -> primaryColor
+                        else -> Color(0xC2DCE6F2)
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        showTimeSubtitle = !showTimeSubtitle
+                    },
+                )
+            }
         }
 
-        // 中部：左切歌大胶囊 — 10 瓣花瓣主按钮 + 贴身波浪进度环 — 右切歌大胶囊
+        // 中部：微磨砂玻璃切歌胶囊（带左右轻推回弹） + 10 瓣花瓣主控按钮
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 50.dp, height = 42.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(pillBg)
-                    .clickable { PlaybackManager.skipPrevious() },
-                contentAlignment = Alignment.Center,
+            TactileGlassButton(
+                onClick = {
+                    PlaybackManager.skipPrevious()
+                    scope.launch {
+                        prevNudgeX.snapTo(-6f)
+                        prevNudgeX.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 500f))
+                    }
+                },
+                modifier = Modifier.size(width = 48.dp, height = 40.dp),
             ) {
-                VectorPrevOutlineIcon(color = iconTint, size = 18.dp)
+                Box(modifier = Modifier.graphicsLayer { translationX = prevNudgeX.value }) {
+                    VectorPrevOutlineIcon(color = iconTint, size = 17.dp)
+                }
             }
 
             Spacer(modifier = Modifier.width(6.dp))
@@ -372,7 +429,7 @@ private fun WearRippleMainControlPage(
                 progress = progress,
                 buttonColor = primaryColor,
                 iconColor = onPrimary,
-                ringColor = primaryColor,
+                ringColor = Color.White,
                 onClick = {
                     if (state.errorMsg.isNotBlank()) {
                         PlaybackManager.retryCurrent()
@@ -380,115 +437,122 @@ private fun WearRippleMainControlPage(
                         PlaybackManager.togglePlayPause()
                     }
                 },
-                size = 94.dp,
+                size = 92.dp,
             )
 
             Spacer(modifier = Modifier.width(6.dp))
 
-            Box(
-                modifier = Modifier
-                    .size(width = 50.dp, height = 42.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(pillBg)
-                    .clickable { PlaybackManager.skipNext(autoAdvance = false) },
-                contentAlignment = Alignment.Center,
+            TactileGlassButton(
+                onClick = {
+                    PlaybackManager.skipNext(autoAdvance = false)
+                    scope.launch {
+                        nextNudgeX.snapTo(6f)
+                        nextNudgeX.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 500f))
+                    }
+                },
+                modifier = Modifier.size(width = 48.dp, height = 40.dp),
             ) {
-                VectorNextOutlineIcon(color = iconTint, size = 18.dp)
+                Box(modifier = Modifier.graphicsLayer { translationX = nextNudgeX.value }) {
+                    VectorNextOutlineIcon(color = iconTint, size = 17.dp)
+                }
             }
         }
 
-        // 底部：3 颗圆润大按钮（红心同步 / 循环或漫游场景 / 队列更多）
+        // 底部：3 颗精致微磨砂玻璃胶囊按钮（红心带光环扩散 / 循环180°旋转 / 队列更多）
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 1. ♥ 红心收藏（珊瑚红弹簧心跳 + 云端同步）
-            Box(
-                modifier = Modifier
-                    .size(width = 42.dp, height = 36.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(pillBg)
-                    .graphicsLayer {
-                        scaleX = heartScale.value
-                        scaleY = heartScale.value
+            // 1. ♥ 红心收藏（心跳弹跳 + 扩散珊瑚光环）
+            Box(contentAlignment = Alignment.Center) {
+                if (heartRipple.value > 0.01f && heartRipple.value < 0.99f) {
+                    Canvas(modifier = Modifier.size(44.dp)) {
+                        val r = size.minDimension * (0.28f + 0.30f * heartRipple.value)
+                        val alpha = (1f - heartRipple.value) * 0.65f
+                        drawCircle(
+                            color = Color(0xFFFF5B79).copy(alpha = alpha),
+                            radius = r,
+                            style = Stroke(width = 2.dp.toPx()),
+                        )
                     }
-                    .clickable {
-                        val currentTrack = track ?: return@clickable
+                }
+                TactileGlassButton(
+                    onClick = {
+                        val currentTrack = track ?: return@TactileGlassButton
+                        val willLike = !isLiked
                         LikedTrackStore.toggleLike(currentTrack) { msg ->
                             transientToast = msg
                         }
                         scope.launch {
-                            heartScale.snapTo(0.82f)
-                            heartScale.animateTo(
-                                targetValue = 1.24f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessHigh,
-                                ),
-                            )
-                            heartScale.animateTo(
-                                targetValue = 1.0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium,
-                                ),
-                            )
+                            heartScale.snapTo(0.78f)
+                            heartScale.animateTo(1.26f, spring(dampingRatio = 0.50f, stiffness = 650f))
+                            heartScale.animateTo(1.0f, spring(dampingRatio = 0.65f, stiffness = 450f))
+                        }
+                        if (willLike) {
+                            scope.launch {
+                                heartRipple.snapTo(0.05f)
+                                heartRipple.animateTo(1f, tween(420))
+                                heartRipple.snapTo(0f)
+                            }
                         }
                     },
-                contentAlignment = Alignment.Center,
-            ) {
-                VectorHeartIcon(
-                    color = if (isLiked) Color(0xFFFF5B79) else iconTint,
-                    filled = isLiked,
-                    size = 18.dp,
-                )
-            }
-
-            // 2. 循环模式（普通队列）或 切换场景（漫游电台）
-            Box(
-                modifier = Modifier
-                    .size(width = 42.dp, height = 36.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(pillBg)
-                    .clickable {
-                        if (state.isRoaming) {
-                            onOpenRoamingScenes()
-                        } else {
-                            PlaybackManager.cyclePlayMode()
-                            transientToast = PlaybackManager.state.value.playMode.label
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (state.isRoaming) {
-                    VectorRadioIcon(color = primaryColor, size = 18.dp)
-                } else {
-                    VectorLoopIcon(
-                        color = if (state.playMode == PlayMode.LIST_LOOP) iconTint else primaryColor,
-                        isSingle = state.playMode == PlayMode.SINGLE_LOOP,
-                        isShuffle = state.playMode == PlayMode.SHUFFLE,
-                        size = 18.dp,
-                    )
+                    modifier = Modifier.size(width = 40.dp, height = 34.dp),
+                ) {
+                    Box(
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = heartScale.value
+                            scaleY = heartScale.value
+                        },
+                    ) {
+                        VectorHeartIcon(
+                            color = if (isLiked) Color(0xFFFF5B79) else iconTint,
+                            filled = isLiked,
+                            size = 16.dp,
+                        )
+                    }
                 }
             }
 
-            // 3. 队列与更多（...）
-            Box(
-                modifier = Modifier
-                    .size(width = 42.dp, height = 36.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(pillBg)
-                    .clickable(onClick = onOpenQueue),
-                contentAlignment = Alignment.Center,
+            // 2. 循环模式（180° 丝滑旋转）或 切换漫游场景
+            TactileGlassButton(
+                onClick = {
+                    if (state.isRoaming) {
+                        onOpenRoamingScenes()
+                    } else {
+                        loopSpinStep += 1
+                        PlaybackManager.cyclePlayMode()
+                        transientToast = PlaybackManager.state.value.playMode.label
+                    }
+                },
+                modifier = Modifier.size(width = 40.dp, height = 34.dp),
             ) {
-                VectorMoreDotsIcon(color = iconTint, size = 18.dp)
+                if (state.isRoaming) {
+                    VectorRadioIcon(color = primaryColor, size = 16.dp)
+                } else {
+                    Box(modifier = Modifier.graphicsLayer { rotationZ = loopRotation }) {
+                        VectorLoopIcon(
+                            color = if (state.playMode == PlayMode.LIST_LOOP) iconTint else primaryColor,
+                            isSingle = state.playMode == PlayMode.SINGLE_LOOP,
+                            isShuffle = state.playMode == PlayMode.SHUFFLE,
+                            size = 16.dp,
+                        )
+                    }
+                }
+            }
+
+            // 3. 播放队列与更多（...）
+            TactileGlassButton(
+                onClick = onOpenQueue,
+                modifier = Modifier.size(width = 40.dp, height = 34.dp),
+            ) {
+                VectorMoreDotsIcon(color = iconTint, size = 16.dp)
             }
         }
     }
 }
 
 // ============================================================
-// 第 0 页（向右滑）：WearRipple 音量与输出设备页（121615_ripple.png）
+// 第 0 页（向右滑）：WearRipple 音量与输出设备页（带按压弹簧反馈）
 // ============================================================
 @Composable
 private fun WearRippleVolumePage(
@@ -548,7 +612,6 @@ private fun WearRippleVolumePage(
 
     val primaryColor = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
-    val btnBg = Color(0xFF1F242C)
 
     Box(
         modifier = Modifier
@@ -568,14 +631,12 @@ private fun WearRippleVolumePage(
             .focusRequester(focusRequester)
             .focusable(),
     ) {
-        // 左侧圆弧音量轨道（对标 121615_ripple.png）
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokePx = 4.5.dp.toPx()
             val inset = 9.dp.toPx()
             val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
-            // 左侧 145° ~ 215°（跨度 70°），从下往上增长
             drawArc(
-                color = Color(0x30FFFFFF),
+                color = Color(0x28FFFFFF),
                 startAngle = 145f,
                 sweepAngle = 70f,
                 useCenter = false,
@@ -600,63 +661,60 @@ private fun WearRippleVolumePage(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(vertical = 22.dp, horizontal = 24.dp),
+                .padding(top = 28.dp, bottom = 22.dp, start = 24.dp, end = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // 顶部大圆角「音量 +」钮
-            Box(
-                modifier = Modifier
-                    .size(width = 58.dp, height = 42.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(btnBg)
-                    .clickable { adjustVolume(AudioManager.ADJUST_RAISE) },
-                contentAlignment = Alignment.Center,
+            TactileGlassButton(
+                onClick = { adjustVolume(AudioManager.ADJUST_RAISE) },
+                containerColor = Color(0xFF1D222C),
+                pressedColor = Color(0xFF2B3342),
+                modifier = Modifier.size(width = 58.dp, height = 40.dp),
             ) {
-                VectorVolumeIcon(color = Color(0xFFD6E2F0), loud = true, size = 20.dp)
+                VectorVolumeIcon(color = Color(0xFFE2ECF7), loud = true, size = 20.dp)
             }
 
-            // 中间宽输出设备胶囊（手表扬声器 / 蓝牙耳机名）
-            Row(
+            TactileGlassButton(
+                onClick = { refreshAudioStatus() },
+                containerColor = primaryColor.copy(alpha = 0.92f),
+                pressedColor = primaryColor.copy(alpha = 0.78f),
+                borderColor = Color.White.copy(alpha = 0.25f),
                 modifier = Modifier
                     .fillMaxWidth(0.86f)
-                    .height(46.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(primaryColor.copy(alpha = 0.88f))
-                    .clickable { refreshAudioStatus() }
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
+                    .height(44.dp),
             ) {
-                VectorWatchDeviceIcon(color = onPrimary, isBluetooth = isBluetooth, size = 22.dp)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = deviceLabel,
-                    color = onPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                ) {
+                    VectorWatchDeviceIcon(color = onPrimary, isBluetooth = isBluetooth, size = 20.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = deviceLabel,
+                        color = onPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
-            // 底部大圆角「音量 -」钮
-            Box(
-                modifier = Modifier
-                    .size(width = 58.dp, height = 42.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(btnBg)
-                    .clickable { adjustVolume(AudioManager.ADJUST_LOWER) },
-                contentAlignment = Alignment.Center,
+            TactileGlassButton(
+                onClick = { adjustVolume(AudioManager.ADJUST_LOWER) },
+                containerColor = Color(0xFF1D222C),
+                pressedColor = Color(0xFF2B3342),
+                modifier = Modifier.size(width = 58.dp, height = 40.dp),
             ) {
-                VectorVolumeIcon(color = Color(0xFFAAB6C4), loud = false, size = 20.dp)
+                VectorVolumeIcon(color = Color(0xFFB4C0CE), loud = false, size = 20.dp)
             }
         }
     }
 }
 
 // ============================================================
-// 第 3 页（继续左滑）：WearRipple 歌曲信息与音质链路页（121602_ripple.png）
+// 第 3 页（继续左滑）：歌曲信息 + 音质链路 + 一键离线下载
 // ============================================================
 @Composable
 private fun WearRippleSongInfoPage(
@@ -666,9 +724,21 @@ private fun WearRippleSongInfoPage(
     onQualityChanged: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val dlState by DownloadManager.state.collectAsState()
     val track = state.currentTrack
     val info = state.audioInfo
     val primaryColor = MaterialTheme.colorScheme.primary
+
+    var dlHint by remember { mutableStateOf("") }
+    LaunchedEffect(dlHint) {
+        if (dlHint.isNotBlank()) {
+            delay(1800L)
+            dlHint = ""
+        }
+    }
+
+    val isDownloaded = track != null && track.id in dlState.downloadedIds
+    val isDownloading = track != null && (track.id == dlState.activeTrackId || track.id in dlState.queuedIds)
 
     val sampleRateHz = state.realSampleRateHz.takeIf { it > 0 } ?: 44_100
     val sampleRateLabel = if (sampleRateHz % 1000 == 0) {
@@ -684,9 +754,9 @@ private fun WearRippleSongInfoPage(
     val qualityTier = info?.qualityTier(sampleRateHz) ?: "HQ"
     val decoderText = state.audioDecoderLabel.ifBlank {
         when (info?.format?.lowercase()) {
-            "flac" -> "c2.android.flac.decoder（软件解码）"
-            "mp3" -> "c2.android.mp3.decoder（软件解码）"
-            else -> "c2.android.aac.decoder（软件解码）"
+            "flac" -> "c2.android.flac.decoder"
+            "mp3" -> "c2.android.mp3.decoder"
+            else -> "c2.android.aac.decoder"
         }
     }
     val currentQualityLabel = QUICK_QUALITY_CHOICES.firstOrNull { it.key == qualityKey }?.label ?: "极高 HQ"
@@ -694,93 +764,98 @@ private fun WearRippleSongInfoPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = 24.dp, bottom = 16.dp, start = 16.dp, end = 16.dp),
+            .padding(top = 26.dp, bottom = 18.dp, start = 14.dp, end = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = "歌曲信息",
-            color = Color(0xFFD6E2F0),
-            fontSize = 12.sp,
+            text = dlHint.ifBlank { if (isDownloaded) "歌曲信息 · 已离线" else "歌曲信息" },
+            color = if (dlHint.isNotBlank() || isDownloaded) primaryColor else Color(0xFFD6E2F0),
+            fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
         )
 
-        // 认证音质徽标（对标 121602_ripple.png）
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(
-                    if (info?.isPreview == true) MaterialTheme.colorScheme.errorContainer
-                    else primaryColor.copy(alpha = 0.22f)
-                )
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            VectorVerifiedBadgeIcon(
-                color = if (info?.isPreview == true) MaterialTheme.colorScheme.error else primaryColor,
-                size = 14.dp,
-            )
-            Text(
-                text = qualityTier,
-                color = if (info?.isPreview == true) MaterialTheme.colorScheme.error else primaryColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
-        }
-
-        // 精确对标 WearRipple 采样率 / 码率双胶囊（RoundedCornerShape(50), 0.15f, 8.dp, 10.sp）
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(primaryColor.copy(alpha = 0.15f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = "采样率 $sampleRateLabel kHz",
-                    color = Color(0xFFDCE7F3),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(primaryColor.copy(alpha = 0.15f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = "码率 $displayKbps kbps",
-                    color = Color(0xFFDCE7F3),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
-        }
-
-        // 解码器、专辑、歌手三行信息
+        // 认证音质徽标 + 采样率/码率双胶囊
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (info?.isPreview == true) MaterialTheme.colorScheme.errorContainer
+                        else primaryColor.copy(alpha = 0.22f)
+                    )
+                    .padding(horizontal = 11.dp, vertical = 3.5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                VectorVerifiedBadgeIcon(
+                    color = if (info?.isPreview == true) MaterialTheme.colorScheme.error else primaryColor,
+                    size = 13.dp,
+                )
+                Text(
+                    text = qualityTier,
+                    color = if (info?.isPreview == true) MaterialTheme.colorScheme.error else primaryColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(primaryColor.copy(alpha = 0.15f))
+                        .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                ) {
+                    Text(
+                        text = "$sampleRateLabel kHz",
+                        color = Color(0xFFDCE7F3),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(primaryColor.copy(alpha = 0.15f))
+                        .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                ) {
+                    Text(
+                        text = "$displayKbps kbps",
+                        color = Color(0xFFDCE7F3),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        // 解码器 / 专辑 / 歌手精简信息
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                VectorDecoderIcon(color = Color(0xFFAAB8C8), size = 13.dp)
+                VectorDecoderIcon(color = Color(0xFFAAB8C8), size = 12.dp)
                 Text(
                     text = decoderText,
                     color = Color(0xFFD4E0EC),
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -788,42 +863,74 @@ private fun WearRippleSongInfoPage(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                VectorDiscIcon(color = Color(0xFFAAB8C8), size = 12.dp)
+                VectorDiscIcon(color = Color(0xFFAAB8C8), size = 11.dp)
                 Text(
                     text = track?.album?.ifBlank { track.name } ?: "未知专辑",
                     color = Color(0xFFBDCAD8),
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                VectorPersonIcon(color = Color(0xFFAAB8C8), size = 12.dp)
+                VectorPersonIcon(color = Color(0xFFAAB8C8), size = 11.dp)
                 Text(
                     text = track?.artist?.ifBlank { "未知歌手" } ?: "未知歌手",
                     color = Color(0xFFBDCAD8),
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
 
-        // 底部快捷切换默认音质与 5 档 EQ
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
+        // 底部微磨砂操作区：一键离线下载 + 音质 + EQ
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0x40FFFFFF))
-                    .clickable {
+            TactileGlassButton(
+                onClick = {
+                    val cur = track ?: return@TactileGlassButton
+                    if (isDownloaded) {
+                        dlHint = "已保存离线（可在离线库管理）"
+                    } else if (!isDownloading) {
+                        DownloadManager.enqueueTrack(cur) { msg -> dlHint = msg }
+                    }
+                },
+                containerColor = if (isDownloaded) primaryColor.copy(alpha = 0.24f) else Color(0x5218202C),
+                borderColor = if (isDownloaded) primaryColor.copy(alpha = 0.65f) else Color(0x36FFFFFF),
+                modifier = Modifier.height(28.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                ) {
+                    if (isDownloading) {
+                        QishuiLoadingRing(size = 12.dp, strokeWidth = 1.8.dp, color = primaryColor)
+                        Text(text = "离线下载中...", color = primaryColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    } else if (isDownloaded) {
+                        VectorCheckIcon(color = primaryColor, size = 12.dp)
+                        Text(text = "已离线保存", color = primaryColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        VectorDownloadIcon(color = Color.White, size = 12.dp)
+                        Text(text = "下载离线听", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TactileGlassButton(
+                    onClick = {
                         val idx = QUICK_QUALITY_CHOICES.indexOfFirst { it.key == qualityKey }.coerceAtLeast(0)
                         val next = QUICK_QUALITY_CHOICES[(idx + 1) % QUICK_QUALITY_CHOICES.size].key
                         scope.launch {
@@ -832,30 +939,30 @@ private fun WearRippleSongInfoPage(
                             }
                             onQualityChanged(next)
                         }
-                    }
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = currentQualityLabel,
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+                    },
+                    modifier = Modifier.height(24.dp),
+                ) {
+                    Text(
+                        text = currentQualityLabel,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 9.dp),
+                    )
+                }
 
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0x40FFFFFF))
-                    .clickable { PlaybackManager.cycleEqPreset() }
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = "EQ: ${state.eqPreset.shortLabel}",
-                    color = primaryColor,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                TactileGlassButton(
+                    onClick = { PlaybackManager.cycleEqPreset() },
+                    modifier = Modifier.height(24.dp),
+                ) {
+                    Text(
+                        text = "EQ: ${state.eqPreset.shortLabel}",
+                        color = primaryColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 9.dp),
+                    )
+                }
             }
         }
     }

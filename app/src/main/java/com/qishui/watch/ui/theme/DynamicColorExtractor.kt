@@ -28,10 +28,6 @@ object DynamicColorExtractor {
         return normalizeAmoledAccent(palette.first())
     }
 
-    /**
-     * 为 WearRipple 6 色液态域名扭曲 AGSL 着色器提取 6 色流体调色板：
-     * 在缩略图上采样 6 个代表性色相簇，自动压暗并保留高级灰蓝色调氛围，不足 6 色时按色相偏移补齐。
-     */
     fun extractSixColorPalette(bitmap: Bitmap?, fallbackSeed: Color): List<Color> {
         if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) {
             return buildSixColorsFromSeed(fallbackSeed)
@@ -118,8 +114,8 @@ object DynamicColorExtractor {
     fun normalizeAmoledAccent(seed: Color): Color {
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(seed.toArgb(), hsv)
-        val sat = if (hsv[1] < 0.25f) 0.42f else hsv[1].coerceIn(0.42f, 0.82f)
-        val value = hsv[2].coerceIn(0.80f, 0.96f)
+        val sat = if (hsv[1] < 0.22f) 0.42f else hsv[1].coerceIn(0.42f, 0.80f)
+        val value = hsv[2].coerceIn(0.82f, 0.96f)
         return hsvToColor(hsv[0], sat, value)
     }
 

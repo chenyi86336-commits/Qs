@@ -1,5 +1,6 @@
 package com.qishui.watch.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,12 +48,14 @@ import com.qishui.watch.bridge.PlaylistItem
 import com.qishui.watch.bridge.TrackItem
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.CachedPlaylistTracks
+import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.state.LikedTrackStore
 import com.qishui.watch.ui.components.AccentBadge
 import com.qishui.watch.ui.components.CoverThumbnail
 import com.qishui.watch.ui.components.NowPlayingMiniCard
 import com.qishui.watch.ui.components.QishuiLoadingRing
+import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.formatTrackDuration
 import com.qishui.watch.ui.theme.DynamicColorExtractor
 import com.qishui.watch.ui.theme.ThemePreset
@@ -78,6 +81,7 @@ fun TrackListScreen(
     val transformationSpec = rememberTransformationSpec()
     val scope = rememberCoroutineScope()
     val playbackState by PlaybackManager.state.collectAsState()
+    val dlState by DownloadManager.state.collectAsState()
 
     var tracks by remember(playlist.id) { mutableStateOf(cached.tracks) }
     var totalCount by remember(playlist.id) {
@@ -87,6 +91,7 @@ fun TrackListScreen(
     var loading by remember(playlist.id) { mutableStateOf(!cached.loaded) }
     var loadingMore by remember(playlist.id) { mutableStateOf(false) }
     var errorMsg by remember(playlist.id) { mutableStateOf("") }
+    var batchNote by remember(playlist.id) { mutableStateOf("") }
 
     DisposableEffect(playlist.id, listState) {
         onDispose {
@@ -146,7 +151,6 @@ fun TrackListScreen(
                         scrollOffset = listState.anchorItemScrollOffset,
                     ),
                 )
-                // 自然浏览「我喜欢的音乐」时零额外网络成本增量记录红心表
                 if (LibraryStateStore.isLikedPlaylist(playlist.id, playlist.name)) {
                     LikedTrackStore.recordKnownLikedTracks(page.tracks)
                 }
@@ -164,232 +168,252 @@ fun TrackListScreen(
         }
     }
 
-    ScreenScaffold(
-        scrollState = listState,
-        contentPadding = PaddingValues(
-            top = 40.dp,
-            start = 10.dp,
-            end = 10.dp,
-            bottom = 18.dp,
-        ),
-        edgeButton = {
-            EdgeButton(
-                onClick = {
-                    if (tracks.isNotEmpty()) {
-                        onPlayTrack(tracks, 0)
-                    } else {
-                        onBack()
-                    }
-                },
-                buttonSize = EdgeButtonSize.Small,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-            ) {
-                Text(
-                    text = if (tracks.isNotEmpty()) "播放全部" else "返回歌单",
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        },
-    ) { contentPadding ->
-        TransformingLazyColumn(
-            state = listState,
-            contentPadding = contentPadding,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxSize(),
+    WatchSwipeDismissContainer(
+        edgeOnly = false,
+        onDismiss = onBack,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
         ) {
-            item {
-                ListHeader(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .transformedHeight(this, transformationSpec),
-                    transformation = SurfaceTransformation(transformationSpec),
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = playlist.name,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "共 $totalCount 首曲目",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            playbackState.currentTrack?.let { playingTrack ->
-                item {
-                    NowPlayingMiniCard(
-                        track = playingTrack,
-                        isPlaying = playbackState.isPlaying,
-                        isPreparing = playbackState.isPreparing,
-                        isRoaming = playbackState.isRoaming,
-                        onOpenPlayer = onOpenPlayer,
-                        onTogglePlayPause = { PlaybackManager.togglePlayPause() },
-                    )
-                }
-            }
-
-            if (loading) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(74.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            QishuiLoadingRing(size = 26.dp)
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "正在加载歌曲...",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            } else if (errorMsg.isNotBlank() && tracks.isEmpty()) {
-                item {
-                    Card(
-                        onClick = { loadPage(0, true) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ScreenScaffold(
+                scrollState = listState,
+                contentPadding = PaddingValues(
+                    top = 38.dp,
+                    start = 10.dp,
+                    end = 10.dp,
+                    bottom = 18.dp,
+                ),
+                edgeButton = {
+                    EdgeButton(
+                        onClick = {
+                            if (tracks.isNotEmpty()) {
+                                onPlayTrack(tracks, 0)
+                            } else {
+                                onBack()
+                            }
+                        },
+                        buttonSize = EdgeButtonSize.Small,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
                     ) {
                         Text(
-                            text = "曲目加载失败（点此重试）",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = if (tracks.isNotEmpty()) "播放全部" else "返回歌单",
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = errorMsg,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
-                }
-            } else {
-                itemsIndexed(
-                    items = tracks,
-                    key = { index, t -> "${t.id}_$index" },
-                ) { index, track ->
-                    val isCurrentTrack = playbackState.currentTrack?.id == track.id
-                    val trackCoverBmp = rememberCoverBitmap(track.cover, maxSizePx = 72)
-                    Card(
-                        onClick = { onPlayTrack(tracks, index) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isCurrentTrack) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainer
-                            },
-                            contentColor = if (isCurrentTrack) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                        ),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            CoverThumbnail(
-                                bitmap = trackCoverBmp,
-                                fallbackText = "${index + 1}",
-                                size = 34.dp,
-                                cornerRadius = 8.dp,
-                                isPlayingOverlay = isCurrentTrack && playbackState.isPlaying,
-                            )
-                            Spacer(modifier = Modifier.width(9.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Text(
-                                        text = track.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (track.isInvalid) {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        } else if (isCurrentTrack) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (track.isVip) {
-                                        AccentBadge(label = "VIP")
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                val dur = formatTrackDuration(track.durationMs)
-                                val sub = if (dur.isNotBlank()) "${track.artist} · $dur" else track.artist
-                                Text(
-                                    text = sub,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (isCurrentTrack) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (hasMore) {
+                },
+            ) { contentPadding ->
+                TransformingLazyColumn(
+                    state = listState,
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                     item {
-                        Button(
-                            onClick = { loadPage(tracks.size, false) },
-                            enabled = !loadingMore,
+                        ListHeader(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec),
                             transformation = SurfaceTransformation(transformationSpec),
-                            colors = ButtonDefaults.filledTonalButtonColors(),
                         ) {
-                            Text(if (loadingMore) "正在加载..." else "加载更多 (${tracks.size}/$totalCount)")
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = playlist.name,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = batchNote.ifBlank { "共 $totalCount 首曲目" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (batchNote.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
-                }
 
-                item {
-                    Button(
-                        onClick = { loadPage(0, true) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = ButtonDefaults.filledTonalButtonColors(),
-                    ) {
-                        Text("强制刷新本歌单")
+                    playbackState.currentTrack?.let { playingTrack ->
+                        item {
+                            NowPlayingMiniCard(
+                                track = playingTrack,
+                                isPlaying = playbackState.isPlaying,
+                                isPreparing = playbackState.isPreparing,
+                                isRoaming = playbackState.isRoaming,
+                                onOpenPlayer = onOpenPlayer,
+                                onTogglePlayPause = { PlaybackManager.togglePlayPause() },
+                            )
+                        }
+                    }
+
+                    if (loading) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(74.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    QishuiLoadingRing(size = 26.dp)
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "正在加载歌曲...",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    } else if (errorMsg.isNotBlank() && tracks.isEmpty()) {
+                        item {
+                            Card(
+                                onClick = { loadPage(0, true) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                                transformation = SurfaceTransformation(transformationSpec),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                ),
+                            ) {
+                                Text(
+                                    text = "曲目加载失败（点此重试）",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = errorMsg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = tracks,
+                            key = { index, t -> "${t.id}_$index" },
+                        ) { index, track ->
+                            val isCurrentTrack = playbackState.currentTrack?.id == track.id
+                            val isOffline = track.id in dlState.downloadedIds
+                            val trackCoverBmp = rememberCoverBitmap(track.cover, maxSizePx = 72)
+                            Card(
+                                onClick = { onPlayTrack(tracks, index) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                                transformation = SurfaceTransformation(transformationSpec),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isCurrentTrack) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainer
+                                    },
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    CoverThumbnail(
+                                        bitmap = trackCoverBmp,
+                                        fallbackText = "${index + 1}",
+                                        size = 34.dp,
+                                        cornerRadius = 9.dp,
+                                        isPlayingOverlay = isCurrentTrack && playbackState.isPlaying,
+                                    )
+                                    Spacer(modifier = Modifier.width(9.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = track.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (track.isInvalid) {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (isOffline) {
+                                                AccentBadge(label = "离线")
+                                            } else if (track.isVip) {
+                                                AccentBadge(label = "VIP")
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        val dur = formatTrackDuration(track.durationMs)
+                                        val sub = if (dur.isNotBlank()) "${track.artist} · $dur" else track.artist
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (hasMore) {
+                            item {
+                                Button(
+                                    onClick = { loadPage(tracks.size, false) },
+                                    enabled = !loadingMore,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .transformedHeight(this, transformationSpec),
+                                    transformation = SurfaceTransformation(transformationSpec),
+                                    colors = ButtonDefaults.filledTonalButtonColors(),
+                                ) {
+                                    Text(if (loadingMore) "正在加载..." else "加载更多 (${tracks.size}/$totalCount)")
+                                }
+                            }
+                        }
+
+                        item {
+                            Button(
+                                onClick = {
+                                    val count = DownloadManager.enqueueBatch(tracks, maxCount = 20)
+                                    batchNote = if (count > 0) "已排队离线下载 $count 首" else "当前已加载曲目均已离线"
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                                transformation = SurfaceTransformation(transformationSpec),
+                                colors = ButtonDefaults.filledTonalButtonColors(),
+                            ) {
+                                Text("离线下载已加载曲目")
+                            }
+                        }
+
+                        item {
+                            Button(
+                                onClick = { loadPage(0, true) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                                transformation = SurfaceTransformation(transformationSpec),
+                                colors = ButtonDefaults.filledTonalButtonColors(),
+                            ) {
+                                Text("强制刷新本歌单")
+                            }
+                        }
                     }
                 }
             }

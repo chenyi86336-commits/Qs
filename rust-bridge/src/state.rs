@@ -18,6 +18,7 @@ const DEVICE_FILE: &str = "qishui_device.json";
 const PREFS_FILE: &str = "qishui_prefs.json";
 const LIKED_IDS_FILE: &str = "liked_ids.json";
 const AUDIO_CACHE_DIR: &str = "audio_cache";
+const DOWNLOADS_DIR: &str = "downloads";
 
 pub const CURRENT_PREFS_SCHEMA: u32 = 2;
 pub const MAX_AUDIO_CACHE_BYTES: u64 = 48 * 1024 * 1024;
@@ -31,11 +32,8 @@ struct PersistedSession {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnginePrefs {
-    /// v6 新增：schema_version < 2 时一次性把旧版 "auto"(硬下无损) 迁移为 "high"(HQ 3-5MB)
     pub schema_version: u32,
-    /// "high" | "standard" | "lossless" | "auto"
     pub quality: String,
-    /// "dual" | "primary" | "community" | "off"
     pub signer_mode: String,
 }
 
@@ -52,6 +50,8 @@ impl Default for EnginePrefs {
 pub struct EngineState {
     pub data_dir: PathBuf,
     pub audio_cache_dir: PathBuf,
+    pub downloads_dir: PathBuf,
+    pub downloads_lock: Mutex<()>,
     pub soda: Soda,
     pub prefs: Mutex<EnginePrefs>,
     pub playlist_cache: Mutex<HashMap<String, Vec<Song>>>,
@@ -67,9 +67,11 @@ pub fn init_engine(data_dir: &str) -> Result<&'static EngineState, String> {
 
     let dir = PathBuf::from(data_dir);
     let cache_dir = dir.join(AUDIO_CACHE_DIR);
+    let dl_dir = dir.join(DOWNLOADS_DIR);
     if !dir.as_os_str().is_empty() {
         let _ = fs::create_dir_all(&dir);
         let _ = fs::create_dir_all(&cache_dir);
+        let _ = fs::create_dir_all(&dl_dir);
     }
 
     let saved_cookie = load_cookie(&dir).unwrap_or_default();
@@ -90,6 +92,8 @@ pub fn init_engine(data_dir: &str) -> Result<&'static EngineState, String> {
     let state = EngineState {
         data_dir: dir,
         audio_cache_dir: cache_dir,
+        downloads_dir: dl_dir,
+        downloads_lock: Mutex::new(()),
         soda,
         prefs: Mutex::new(prefs),
         playlist_cache: Mutex::new(HashMap::new()),

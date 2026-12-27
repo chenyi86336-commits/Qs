@@ -55,7 +55,6 @@ data class PlaybackState(
     val realSampleRateHz: Int = 0,
     val realBitrateBps: Int = 0,
     val audioDecoderLabel: String = "",
-    /** 供 6 色 AGSL 流体背景执行切歌水墨波浪冲刷：+1f 下一首(右向左)，-1f 上一首(左向右)，0f 渐变 */
     val lastSkipDirection: Float = 0f,
     val lyrics: List<LyricLine> = emptyList(),
     val lyricsLoading: Boolean = false,
@@ -383,7 +382,6 @@ object PlaybackManager {
     fun syncPosition() {
         val ctrl = controller ?: return
         val currentTrackId = _state.value.currentTrack?.id.orEmpty()
-        // v6 防串台：未切到新曲目 mediaId 前禁止回写上一首进度
         if (currentTrackId.isBlank() || ctrl.currentMediaItem?.mediaId != currentTrackId) {
             return
         }
@@ -523,7 +521,6 @@ object PlaybackManager {
         lyricsJob?.cancel()
         prefetchedForTrackId = ""
 
-        // v6 防串台：切歌瞬间立刻暂停旧曲，清空旧时间、旧音质、旧解码器信息
         controller?.pause()
 
         val initialDurationMs = if (track.durationMs > 0L) track.durationMs else 0L
@@ -545,7 +542,6 @@ object PlaybackManager {
             )
         }
 
-        // 先启动音频取流（高优先级独占带宽），歌词紧随其后并行拉取
         prepareJob = scope.launch {
             val prepared = withContext(Dispatchers.IO) {
                 NativeBridge.prepareTrackAudio(track.id)
@@ -583,7 +579,7 @@ object PlaybackManager {
                 .setArtist(track.artist)
                 .setAlbumTitle(track.album)
 
-            if (track.cover.isNotBlank()) {
+            if (track.cover.isNotBlank() && track.cover.startsWith("http")) {
                 val secureCover = if (track.cover.startsWith("http://")) {
                     "https://" + track.cover.removePrefix("http://")
                 } else {

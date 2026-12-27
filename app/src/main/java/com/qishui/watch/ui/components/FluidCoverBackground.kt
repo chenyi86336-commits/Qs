@@ -224,7 +224,6 @@ private fun WearRippleAgslFluidLayer(
     var timeSec by remember { mutableFloatStateOf(0f) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // 亮屏 24fps 省电平滑流体推进，息屏自动挂起零耗电
     LaunchedEffect(lifecycleOwner, isPlaying) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {

@@ -19,35 +19,35 @@ enum class ThemePreset(
     DYNAMIC_COVER(
         id = "dynamic_cover",
         title = "封面动态取色",
-        subtitle = "随歌单与曲目封面自动变色",
+        subtitle = "随播放曲目封面平滑流转",
         previewPrimary = Color(0xFF47FFB8),
-        previewSecondary = Color(0xFFC792FF),
+        previewSecondary = Color(0xFF8BB8FF),
     ),
     DYNAMIC_SYSTEM(
         id = "dynamic_system",
         title = "系统表盘取色",
-        subtitle = "跟随手表系统动态主题色",
-        previewPrimary = Color(0xFF6CC4FF),
+        subtitle = "跟随手表系统主题主色",
+        previewPrimary = Color(0xFF7EC8FF),
         previewSecondary = Color(0xFF96E6B3),
     ),
     MINT_SODA(
         id = "mint_soda",
         title = "汽水薄荷",
-        subtitle = "经典清透薄荷青与冰蓝",
+        subtitle = "清透薄荷青与冰蓝",
         previewPrimary = Color(0xFF47FFB8),
         previewSecondary = Color(0xFF5CE1FF),
     ),
     NEON_VIOLET(
         id = "neon_violet",
         title = "电音紫韵",
-        subtitle = "夜幕霓虹紫与微光樱粉",
+        subtitle = "深邃霓虹紫与微光粉",
         previewPrimary = Color(0xFFC792FF),
         previewSecondary = Color(0xFFFF8AD8),
     ),
     SUNSET_CITRUS(
         id = "sunset_citrus",
         title = "落日橘汽",
-        subtitle = "元气甜橙与微醺珊瑚红",
+        subtitle = "柔和甜橙与珊瑚暖调",
         previewPrimary = Color(0xFFFFB169),
         previewSecondary = Color(0xFFFF7D7D),
     ),
@@ -80,36 +80,33 @@ enum class ThemePreset(
     }
 }
 
+/**
+ * v7 高定 AMOLED 中性深炭灰配色体系：
+ * - 彻底摒弃把列表卡片染成发脏灰绿/灰蓝的浑浊底色；
+ * - 卡片统一回归精致深炭灰（#111318 / #171A21 / #222630），仅把动态主色聚焦于主按钮、高亮状态与流光氛围。
+ */
 private fun buildColorSchemeFromSeed(
     seedPrimary: Color,
     explicitSecondary: Color? = null,
 ): ColorScheme {
     val primary = DynamicColorExtractor.normalizeAmoledAccent(seedPrimary)
-    val primaryDim = DynamicColorExtractor.shiftHue(primary, 0f, 0.95f, 0.72f)
-    val primaryContainer = DynamicColorExtractor.shiftHue(primary, 0f, 0.90f, 0.22f)
-    val onPrimary = DynamicColorExtractor.shiftHue(primary, 0f, 1.0f, 0.11f)
-    val onPrimaryContainer = DynamicColorExtractor.shiftHue(primary, 0f, 0.35f, 0.96f)
+    val primaryDim = DynamicColorExtractor.shiftHue(primary, 0f, 0.90f, 0.74f)
+    val primaryContainer = DynamicColorExtractor.shiftHue(primary, 0f, 0.62f, 0.23f)
+    val onPrimary = Color(0xFF0A0D10)
+    val onPrimaryContainer = Color(0xFFF4F7FA)
 
     val secondary = explicitSecondary?.let { DynamicColorExtractor.normalizeAmoledAccent(it) }
-        ?: DynamicColorExtractor.shiftHue(primary, 36f, 0.92f, 0.92f)
-    val secondaryDim = DynamicColorExtractor.shiftHue(secondary, 0f, 0.95f, 0.70f)
-    val secondaryContainer = DynamicColorExtractor.shiftHue(secondary, 0f, 0.85f, 0.21f)
-    val onSecondary = DynamicColorExtractor.shiftHue(secondary, 0f, 1.0f, 0.11f)
-    val onSecondaryContainer = DynamicColorExtractor.shiftHue(secondary, 0f, 0.35f, 0.96f)
+        ?: DynamicColorExtractor.shiftHue(primary, 32f, 0.84f, 0.90f)
+    val secondaryDim = DynamicColorExtractor.shiftHue(secondary, 0f, 0.88f, 0.72f)
+    val secondaryContainer = Color(0xFF1E222B)
+    val onSecondary = Color(0xFF0A0D10)
+    val onSecondaryContainer = Color(0xFFE8EEF5)
 
-    val tertiary = DynamicColorExtractor.shiftHue(primary, -34f, 0.85f, 0.90f)
-    val tertiaryDim = DynamicColorExtractor.shiftHue(tertiary, 0f, 0.90f, 0.68f)
-    val tertiaryContainer = DynamicColorExtractor.shiftHue(tertiary, 0f, 0.80f, 0.20f)
-    val onTertiary = DynamicColorExtractor.shiftHue(tertiary, 0f, 1.0f, 0.11f)
-    val onTertiaryContainer = DynamicColorExtractor.shiftHue(tertiary, 0f, 0.35f, 0.96f)
-
-    // 极低饱和度微染深色容器，保持 AMOLED 纯黑高级质感同时带出主题氛围
-    val surfaceLow = DynamicColorExtractor.shiftHue(primary, 0f, 0.32f, 0.10f)
-    val surfaceMid = DynamicColorExtractor.shiftHue(primary, 0f, 0.36f, 0.14f)
-    val surfaceHigh = DynamicColorExtractor.shiftHue(primary, 0f, 0.40f, 0.19f)
-    val onSurfaceVariant = DynamicColorExtractor.shiftHue(primary, 0f, 0.22f, 0.72f)
-    val outline = DynamicColorExtractor.shiftHue(primary, 0f, 0.34f, 0.32f)
-    val outlineVariant = DynamicColorExtractor.shiftHue(primary, 0f, 0.34f, 0.20f)
+    val tertiary = DynamicColorExtractor.shiftHue(primary, -34f, 0.80f, 0.88f)
+    val tertiaryDim = DynamicColorExtractor.shiftHue(tertiary, 0f, 0.85f, 0.68f)
+    val tertiaryContainer = Color(0xFF1D2029)
+    val onTertiary = Color(0xFF0A0D10)
+    val onTertiaryContainer = Color(0xFFE8EEF5)
 
     return ColorScheme(
         primary = primary,
@@ -127,19 +124,19 @@ private fun buildColorSchemeFromSeed(
         tertiaryContainer = tertiaryContainer,
         onTertiary = onTertiary,
         onTertiaryContainer = onTertiaryContainer,
-        surfaceContainerLow = surfaceLow,
-        surfaceContainer = surfaceMid,
-        surfaceContainerHigh = surfaceHigh,
-        onSurface = Color(0xFFF3F8F6),
-        onSurfaceVariant = onSurfaceVariant,
-        outline = outline,
-        outlineVariant = outlineVariant,
+        surfaceContainerLow = Color(0xFF101217),
+        surfaceContainer = Color(0xFF171A21),
+        surfaceContainerHigh = Color(0xFF232732),
+        onSurface = Color(0xFFF4F7FA),
+        onSurfaceVariant = Color(0xFF9AA4B2),
+        outline = Color(0xFF343B48),
+        outlineVariant = Color(0xFF232833),
         background = Color.Black,
-        onBackground = Color(0xFFF3F8F6),
+        onBackground = Color(0xFFF4F7FA),
         error = Color(0xFFFF6B7A),
         errorDim = Color(0xFFD64B5A),
-        errorContainer = Color(0xFF47121A),
-        onError = Color(0xFF3B000B),
+        errorContainer = Color(0xFF3A131A),
+        onError = Color(0xFF300009),
         onErrorContainer = Color(0xFFFFD9DC),
     )
 }
@@ -170,27 +167,21 @@ fun QishuiWatchTheme(
         }
     }
 
-    val animSpec = tween<Color>(durationMillis = 380)
+    val animSpec = tween<Color>(durationMillis = 360)
     val primary by animateColorAsState(targetScheme.primary, animSpec, label = "primary")
     val primaryDim by animateColorAsState(targetScheme.primaryDim, animSpec, label = "primaryDim")
     val primaryContainer by animateColorAsState(targetScheme.primaryContainer, animSpec, label = "primaryContainer")
-    val onPrimary by animateColorAsState(targetScheme.onPrimary, animSpec, label = "onPrimary")
-    val onPrimaryContainer by animateColorAsState(targetScheme.onPrimaryContainer, animSpec, label = "onPrimaryContainer")
     val secondary by animateColorAsState(targetScheme.secondary, animSpec, label = "secondary")
-    val secondaryContainer by animateColorAsState(targetScheme.secondaryContainer, animSpec, label = "secondaryContainer")
-    val surfaceLow by animateColorAsState(targetScheme.surfaceContainerLow, animSpec, label = "surfaceLow")
-    val surfaceMid by animateColorAsState(targetScheme.surfaceContainer, animSpec, label = "surfaceMid")
-    val surfaceHigh by animateColorAsState(targetScheme.surfaceContainerHigh, animSpec, label = "surfaceHigh")
 
     val animatedScheme = ColorScheme(
         primary = primary,
         primaryDim = primaryDim,
         primaryContainer = primaryContainer,
-        onPrimary = onPrimary,
-        onPrimaryContainer = onPrimaryContainer,
+        onPrimary = targetScheme.onPrimary,
+        onPrimaryContainer = targetScheme.onPrimaryContainer,
         secondary = secondary,
         secondaryDim = targetScheme.secondaryDim,
-        secondaryContainer = secondaryContainer,
+        secondaryContainer = targetScheme.secondaryContainer,
         onSecondary = targetScheme.onSecondary,
         onSecondaryContainer = targetScheme.onSecondaryContainer,
         tertiary = targetScheme.tertiary,
@@ -198,9 +189,9 @@ fun QishuiWatchTheme(
         tertiaryContainer = targetScheme.tertiaryContainer,
         onTertiary = targetScheme.onTertiary,
         onTertiaryContainer = targetScheme.onTertiaryContainer,
-        surfaceContainerLow = surfaceLow,
-        surfaceContainer = surfaceMid,
-        surfaceContainerHigh = surfaceHigh,
+        surfaceContainerLow = targetScheme.surfaceContainerLow,
+        surfaceContainer = targetScheme.surfaceContainer,
+        surfaceContainerHigh = targetScheme.surfaceContainerHigh,
         onSurface = targetScheme.onSurface,
         onSurfaceVariant = targetScheme.onSurfaceVariant,
         outline = targetScheme.outline,

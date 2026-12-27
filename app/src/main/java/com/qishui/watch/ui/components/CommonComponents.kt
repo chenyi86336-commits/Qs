@@ -114,17 +114,18 @@ fun AccentBadge(
 fun CoverThumbnail(
     bitmap: Bitmap?,
     fallbackText: String = "♪",
-    size: Dp = 36.dp,
-    cornerRadius: Dp = 10.dp,
+    size: Dp = 38.dp,
+    cornerRadius: Dp = 11.dp,
     isPlayingOverlay: Boolean = false,
 ) {
-    val container = MaterialTheme.colorScheme.primaryContainer
+    val container = Color(0xFF20242E)
     val accent = MaterialTheme.colorScheme.primary
     Box(
         modifier = Modifier
             .size(size)
             .clip(RoundedCornerShape(cornerRadius))
-            .background(container),
+            .background(container)
+            .border(0.6.dp, Color(0x1EFFFFFF), RoundedCornerShape(cornerRadius)),
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap != null) {
@@ -215,17 +216,15 @@ fun NowPlayingMiniCard(
     val coverBmp = rememberCoverBitmap(track.cover, maxSizePx = 72)
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
-    val container = MaterialTheme.colorScheme.primaryContainer
-    val onContainer = MaterialTheme.colorScheme.onPrimaryContainer
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(container)
-            .border(0.8.dp, primary.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xFF191D26))
+            .border(0.9.dp, primary.copy(alpha = 0.42f), RoundedCornerShape(24.dp))
             .clickable(onClick = onOpenPlayer)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
+            .padding(horizontal = 9.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CoverThumbnail(
@@ -243,7 +242,7 @@ fun NowPlayingMiniCard(
             ) {
                 Text(
                     text = track.name,
-                    color = onContainer,
+                    color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -257,20 +256,20 @@ fun NowPlayingMiniCard(
             Spacer(modifier = Modifier.height(1.dp))
             Text(
                 text = if (isPreparing) "极速加载中..." else track.artist,
-                color = onContainer.copy(alpha = 0.76f),
+                color = Color(0xFF9AA4B2),
                 fontSize = 10.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(modifier = Modifier.width(6.dp))
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .background(primary)
-                .clickable(onClick = onTogglePlayPause),
-            contentAlignment = Alignment.Center,
+        TactileGlassButton(
+            onClick = onTogglePlayPause,
+            shape = CircleShape,
+            containerColor = primary,
+            pressedColor = primary.copy(alpha = 0.80f),
+            borderColor = Color.Transparent,
+            modifier = Modifier.size(32.dp),
         ) {
             if (isPreparing) {
                 QishuiLoadingRing(
@@ -302,7 +301,7 @@ fun formatTrackDuration(durationMs: Long): String {
 }
 
 // ============================================================
-// 矢量图标库（对标 WearRipple 干净圆润风格）
+// 精致统一线宽矢量图标库
 // ============================================================
 
 @Composable
@@ -359,14 +358,93 @@ fun VectorRadioIcon(color: Color, size: Dp = 18.dp) {
 }
 
 @Composable
+fun VectorDownloadIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.11f
+        drawLine(color, Offset(w * 0.50f, h * 0.16f), Offset(w * 0.50f, h * 0.66f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.28f, h * 0.46f), Offset(w * 0.50f, h * 0.68f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.72f, h * 0.46f), Offset(w * 0.50f, h * 0.68f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.20f, h * 0.84f), Offset(w * 0.80f, h * 0.84f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorCheckIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.20f, h * 0.52f)
+            lineTo(w * 0.42f, h * 0.74f)
+            lineTo(w * 0.82f, h * 0.28f)
+        }
+        drawPath(path, color = color, style = Stroke(width = w * 0.12f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun VectorSearchIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.11f
+        drawCircle(
+            color = color,
+            radius = w * 0.28f,
+            center = Offset(w * 0.44f, h * 0.44f),
+            style = Stroke(width = stroke),
+        )
+        drawLine(color, Offset(w * 0.65f, h * 0.65f), Offset(w * 0.84f, h * 0.84f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorTuneIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.10f
+        drawLine(color, Offset(w * 0.16f, h * 0.30f), Offset(w * 0.84f, h * 0.30f), stroke, StrokeCap.Round)
+        drawCircle(color, w * 0.10f, Offset(w * 0.36f, h * 0.30f))
+        drawLine(color, Offset(w * 0.16f, h * 0.70f), Offset(w * 0.84f, h * 0.70f), stroke, StrokeCap.Round)
+        drawCircle(color, w * 0.10f, Offset(w * 0.64f, h * 0.70f))
+    }
+}
+
+@Composable
+fun VectorTrashIcon(color: Color, size: Dp = 15.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.10f
+        drawLine(color, Offset(w * 0.20f, h * 0.26f), Offset(w * 0.80f, h * 0.26f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.38f, h * 0.16f), Offset(w * 0.62f, h * 0.16f), stroke, StrokeCap.Round)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.26f, h * 0.26f),
+            size = Size(w * 0.48f, h * 0.58f),
+            cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+            style = Stroke(width = stroke),
+        )
+        drawLine(color, Offset(w * 0.42f, h * 0.42f), Offset(w * 0.42f, h * 0.68f), stroke * 0.85f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.58f, h * 0.42f), Offset(w * 0.58f, h * 0.68f), stroke * 0.85f, StrokeCap.Round)
+    }
+}
+
+@Composable
 fun VectorPlayIcon(color: Color, size: Dp = 20.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
         val path = Path().apply {
-            moveTo(w * 0.28f, h * 0.16f)
-            lineTo(w * 0.84f, h * 0.50f)
-            lineTo(w * 0.28f, h * 0.84f)
+            moveTo(w * 0.28f, h * 0.20f)
+            quadraticTo(w * 0.28f, h * 0.14f, w * 0.34f, h * 0.18f)
+            lineTo(w * 0.80f, h * 0.46f)
+            quadraticTo(w * 0.86f, h * 0.50f, w * 0.80f, h * 0.54f)
+            lineTo(w * 0.34f, h * 0.82f)
+            quadraticTo(w * 0.28f, h * 0.86f, w * 0.28f, h * 0.80f)
             close()
         }
         drawPath(path = path, color = color)
@@ -378,21 +456,21 @@ fun VectorPauseIcon(color: Color, size: Dp = 20.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val barW = w * 0.24f
-        val barH = h * 0.66f
-        val top = h * 0.17f
-        val radius = CornerRadius(w * 0.08f, w * 0.08f)
+        val barW = w * 0.23f
+        val barH = h * 0.64f
+        val top = h * 0.18f
+        val radius = CornerRadius(barW * 0.45f, barW * 0.45f)
         drawRoundRect(color = color, topLeft = Offset(w * 0.20f, top), size = Size(barW, barH), cornerRadius = radius)
-        drawRoundRect(color = color, topLeft = Offset(w * 0.56f, top), size = Size(barW, barH), cornerRadius = radius)
+        drawRoundRect(color = color, topLeft = Offset(w * 0.57f, top), size = Size(barW, barH), cornerRadius = radius)
     }
 }
 
 @Composable
-fun VectorPrevOutlineIcon(color: Color, size: Dp = 20.dp) {
+fun VectorPrevOutlineIcon(color: Color, size: Dp = 18.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val stroke = w * 0.10f
+        val stroke = w * 0.11f
         drawLine(color, Offset(w * 0.20f, h * 0.22f), Offset(w * 0.20f, h * 0.78f), stroke, StrokeCap.Round)
         val path = Path().apply {
             moveTo(w * 0.78f, h * 0.22f)
@@ -405,11 +483,11 @@ fun VectorPrevOutlineIcon(color: Color, size: Dp = 20.dp) {
 }
 
 @Composable
-fun VectorNextOutlineIcon(color: Color, size: Dp = 20.dp) {
+fun VectorNextOutlineIcon(color: Color, size: Dp = 18.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val stroke = w * 0.10f
+        val stroke = w * 0.11f
         val path = Path().apply {
             moveTo(w * 0.22f, h * 0.22f)
             lineTo(w * 0.64f, h * 0.50f)
@@ -505,7 +583,6 @@ fun VectorWatchDeviceIcon(color: Color, isBluetooth: Boolean, size: Dp = 22.dp) 
         val h = this.size.height
         val stroke = w * 0.09f
         if (isBluetooth) {
-            // 简洁蓝牙耳机图标
             drawArc(
                 color = color,
                 startAngle = 180f,
@@ -518,7 +595,6 @@ fun VectorWatchDeviceIcon(color: Color, isBluetooth: Boolean, size: Dp = 22.dp) 
             drawRoundRect(color, Offset(w * 0.14f, h * 0.50f), Size(w * 0.18f, h * 0.32f), CornerRadius(w * 0.08f, w * 0.08f))
             drawRoundRect(color, Offset(w * 0.68f, h * 0.50f), Size(w * 0.18f, h * 0.32f), CornerRadius(w * 0.08f, w * 0.08f))
         } else {
-            // 简洁圆形手表图标（匹配 121615_ripple.png）
             drawRoundRect(color, Offset(w * 0.34f, h * 0.10f), Size(w * 0.32f, h * 0.18f), CornerRadius(w * 0.06f, w * 0.06f))
             drawRoundRect(color, Offset(w * 0.34f, h * 0.72f), Size(w * 0.32f, h * 0.18f), CornerRadius(w * 0.06f, w * 0.06f))
             drawCircle(color = color, radius = w * 0.27f, center = Offset(w * 0.50f, h * 0.50f))

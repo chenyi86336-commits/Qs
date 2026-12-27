@@ -40,8 +40,10 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -131,11 +133,6 @@ private fun buildFlowingLyricText(
     }
 }
 
-/**
- * 1:1 对标 WearRipple 居中纯净歌词页（Screenshot_20261227_121556_ripple.png）：
- * - 修复 v5 因监听 isScrollInProgress 导致程序滚动锁死自己、当前句沉底的 Bug，改用 collectIsDraggedAsState 仅拦截真实手指拖拽！
- * - 使用 BlendMode.DstIn 实现上下边缘纯净渐隐，移除重叠的顶部歌名与底部提示条，视野清爽通透。
- */
 @Composable
 fun WearRippleLyricsPage(
     lyrics: List<LyricLine>,
@@ -149,6 +146,7 @@ fun WearRippleLyricsPage(
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
 
     val isUserDragged by listState.interactionSource.collectIsDraggedAsState()
 
@@ -159,7 +157,6 @@ fun WearRippleLyricsPage(
     var manualScrollUntilMs by remember { mutableLongStateOf(0L) }
     var manualActive by remember { mutableStateOf(false) }
 
-    // 仅响应真实手指拖拽（绝不会被 animateScrollToItem 误触发！）
     LaunchedEffect(isUserDragged) {
         if (isUserDragged) {
             manualActive = true
@@ -176,7 +173,6 @@ fun WearRippleLyricsPage(
         }
     }
 
-    // 当前句变化或切入歌词页时，精准平滑锚定至圆屏黄金居中区
     LaunchedEffect(activeIndex, lyrics.size, isPageActive) {
         if (!manualActive && activeIndex in lyrics.indices) {
             listState.animateScrollToItem(index = activeIndex, scrollOffset = 0)
@@ -236,7 +232,12 @@ fun WearRippleLyricsPage(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
-                        detectTapGestures(onDoubleTap = { onTogglePlayPause() })
+                        detectTapGestures(
+                            onDoubleTap = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onTogglePlayPause()
+                            },
+                        )
                     }
                     .padding(horizontal = horizontalSafePadding),
                 contentAlignment = Alignment.Center,
@@ -264,7 +265,6 @@ fun WearRippleLyricsPage(
                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                     .drawWithContent {
                         drawContent()
-                        // 对标 WearRipple：BlendMode.DstIn 纯净上下边缘渐隐，不叠加脏黑块
                         drawRect(
                             brush = Brush.verticalGradient(
                                 0.00f to Color.Transparent,
@@ -319,7 +319,10 @@ fun WearRippleLyricsPage(
                                 }
                                 .pointerInput(line.timeMs, isPlaying) {
                                     detectTapGestures(
-                                        onDoubleTap = { onTogglePlayPause() },
+                                        onDoubleTap = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onTogglePlayPause()
+                                        },
                                     )
                                 }
                                 .padding(vertical = 8.dp),
@@ -341,10 +344,14 @@ fun WearRippleLyricsPage(
                                 .pointerInput(line.timeMs, isPlaying) {
                                     detectTapGestures(
                                         onTap = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             manualActive = false
                                             onSeekTo(line.timeMs)
                                         },
-                                        onDoubleTap = { onTogglePlayPause() },
+                                        onDoubleTap = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onTogglePlayPause()
+                                        },
                                     )
                                 }
                                 .padding(vertical = 6.dp),

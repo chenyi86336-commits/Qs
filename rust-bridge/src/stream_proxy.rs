@@ -95,7 +95,6 @@ impl Write for ProgressFileWriter {
         let n = self.file.write(buf)?;
         self.written = self.written.saturating_add(n as u64);
         self.unflushed = self.unflushed.saturating_add(n as u64);
-        // 前 32KB 每 4KB 立刻刷盘唤醒 ExoPlayer，迅速拿到音频头建轨出声
         let threshold = if self.written < 32_768 { 4_096 } else { 16_384 };
         if self.unflushed >= threshold {
             let _ = self.file.flush();
