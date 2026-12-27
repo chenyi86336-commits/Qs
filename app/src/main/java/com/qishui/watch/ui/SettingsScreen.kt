@@ -3,9 +3,16 @@ package com.qishui.watch.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -14,16 +21,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
-import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
-import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.ListHeader
@@ -31,7 +39,6 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.TitleCard
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.AccountInfo
@@ -43,6 +50,17 @@ import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.state.LikedTrackStore
+import com.qishui.watch.ui.components.AccentBadge
+import com.qishui.watch.ui.components.AmbientBackdropCanvas
+import com.qishui.watch.ui.components.ObsidianGlassCard
+import com.qishui.watch.ui.components.SectionLabelRow
+import com.qishui.watch.ui.components.VectorChevronRightIcon
+import com.qishui.watch.ui.components.VectorDownloadIcon
+import com.qishui.watch.ui.components.VectorPaletteIcon
+import com.qishui.watch.ui.components.VectorPersonIcon
+import com.qishui.watch.ui.components.VectorPluginIcon
+import com.qishui.watch.ui.components.VectorTrashIcon
+import com.qishui.watch.ui.components.VectorTuneIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.theme.ThemePreset
 import kotlinx.coroutines.Dispatchers
@@ -102,16 +120,19 @@ fun SettingsScreen(
     val currentQualityLabel = QUALITY_OPTIONS.firstOrNull { it.key == qualityKey }?.label ?: "极高 HQ"
     val currentSignerLabel = SIGNER_OPTIONS.firstOrNull { it.key == signerModeKey }?.label ?: "双节点 2.5s 熔断"
     val enabledLxCount = lxState.enabledSources().size
+    val primary = MaterialTheme.colorScheme.primary
 
     WatchSwipeDismissContainer(
         edgeOnly = false,
         onDismiss = onBack,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AmbientBackdropCanvas(
+                accentColor = primary,
+                secondaryColor = MaterialTheme.colorScheme.secondary,
+                intensity = 0.85f,
+            )
+
             ScreenScaffold(
                 scrollState = listState,
                 contentPadding = PaddingValues(
@@ -125,7 +146,7 @@ fun SettingsScreen(
                         onClick = onBack,
                         buttonSize = EdgeButtonSize.Small,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
+                            containerColor = primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
                     ) {
@@ -147,21 +168,19 @@ fun SettingsScreen(
                             transformation = SurfaceTransformation(transformationSpec),
                         ) {
                             Text(
-                                text = "音质、音源与账号",
-                                color = MaterialTheme.colorScheme.primary,
+                                text = "偏好与引擎设置",
+                                color = Color.White,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
                     }
 
-                    item {
-                        val acctText = buildList {
-                            add("昵称: ${account?.nickname?.ifBlank { "已登录" } ?: "未知"}")
-                            add("会员: ${if (account?.isVip == true) "VIP (${account.vipStage.ifBlank { "有效" }})" else "普通账号"}")
-                            if (vipRefreshMsg.isNotBlank()) add(vipRefreshMsg)
-                        }.joinToString(separator = "\n")
+                    // 1. 账号与落雪音源
+                    item { SectionLabelRow(title = "账号与音源") }
 
-                        TitleCard(
+                    item {
+                        ObsidianGlassCard(
                             onClick = {
                                 if (!refreshingVip) {
                                     scope.launch {
@@ -170,76 +189,88 @@ fun SettingsScreen(
                                         refreshingVip = false
                                         if (acct.ok && acct.loggedIn) {
                                             onAccountRefreshed(acct)
-                                            vipRefreshMsg = "权益状态已刷新"
+                                            vipRefreshMsg = "权益已刷新"
                                         } else {
                                             vipRefreshMsg = "刷新失败，请检查网络"
                                         }
                                     }
                                 }
                             },
-                            title = { Text(if (refreshingVip) "正在刷新权益..." else "汽水账号（点此刷新）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                titleColor = MaterialTheme.colorScheme.onSurface,
-                            ),
+                            highlighted = account?.isVip == true,
+                            accentGlow = primary,
                         ) {
-                            Text(text = acctText, style = MaterialTheme.typography.bodySmall)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(primary.copy(alpha = 0.22f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    VectorPersonIcon(color = primary, size = 16.dp)
+                                }
+                                Spacer(modifier = Modifier.width(9.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Text(
+                                            text = account?.nickname?.ifBlank { "汽水账号" } ?: "汽水账号",
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (account?.isVip == true) AccentBadge(label = "VIP")
+                                    }
+                                    Text(
+                                        text = when {
+                                            refreshingVip -> "正在刷新会员权益..."
+                                            vipRefreshMsg.isNotBlank() -> vipRefreshMsg
+                                            else -> "点此刷新会员状态"
+                                        },
+                                        color = Color(0xFF9AA4B2),
+                                        fontSize = 9.5.sp,
+                                    )
+                                }
+                            }
                         }
                     }
 
                     item {
-                        Button(
+                        SettingIconRowCard(
+                            title = "落雪 .js 音源管理",
+                            subtitle = if (enabledLxCount > 0) "$enabledLxCount 个已启用 · ${lxState.routePolicy.shortLabel}" else "导入本地 .js 或扫码推源",
+                            accent = Color(0xFF47FFB8),
                             onClick = onOpenLxSources,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            ),
+                            showArrow = true,
                         ) {
-                            Text(
-                                text = if (enabledLxCount > 0) "落雪音源: $enabledLxCount 个已启用" else "导入落雪 .js 自定义音源",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            VectorPluginIcon(color = Color(0xFF47FFB8), size = 15.dp)
                         }
                     }
 
                     item {
-                        Button(
+                        SettingIconRowCard(
+                            title = "音源路由策略",
+                            subtitle = lxState.routePolicy.label,
+                            accent = primary,
                             onClick = { LxSourceManager.cycleRoutePolicy() },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = ButtonDefaults.filledTonalButtonColors(),
                         ) {
-                            Text("音源策略: ${lxState.routePolicy.shortLabel}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            VectorTuneIcon(color = primary, size = 15.dp)
                         }
                     }
 
-                    item {
-                        Button(
-                            onClick = onOpenDownloads,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = ButtonDefaults.filledTonalButtonColors(),
-                        ) {
-                            Text("离线下载库: ${dlState.tracks.size} 首 (${dlState.formattedTotalSize()})", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
+                    // 2. 音质与声学
+                    item { SectionLabelRow(title = "音质与声学") }
 
                     item {
-                        Button(
+                        SettingIconRowCard(
+                            title = "默认播放音质",
+                            subtitle = currentQualityLabel,
+                            accent = Color(0xFF7CC4FF),
                             onClick = {
                                 val idx = QUALITY_OPTIONS.indexOfFirst { it.key == qualityKey }.coerceAtLeast(0)
                                 val next = QUALITY_OPTIONS[(idx + 1) % QUALITY_OPTIONS.size].key
@@ -251,31 +282,27 @@ fun SettingsScreen(
                                     onPreferencesChanged(next, signerModeKey)
                                 }
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = ButtonDefaults.filledTonalButtonColors(),
                         ) {
-                            Text("默认音质: $currentQualityLabel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            VectorTuneIcon(color = Color(0xFF7CC4FF), size = 15.dp)
                         }
                     }
 
                     item {
-                        Button(
+                        SettingIconRowCard(
+                            title = "硬件音效 EQ",
+                            subtitle = playbackState.eqPreset.label,
+                            accent = Color(0xFFC792FF),
                             onClick = { PlaybackManager.cycleEqPreset() },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = ButtonDefaults.filledTonalButtonColors(),
                         ) {
-                            Text("音效 EQ: ${playbackState.eqPreset.label}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            VectorTuneIcon(color = Color(0xFFC792FF), size = 15.dp)
                         }
                     }
 
                     item {
-                        Button(
+                        SettingIconRowCard(
+                            title = "VIP 签名节点",
+                            subtitle = currentSignerLabel,
+                            accent = Color(0xFFFFCA6C),
                             onClick = {
                                 val idx = SIGNER_OPTIONS.indexOfFirst { it.key == signerModeKey }.coerceAtLeast(0)
                                 val next = SIGNER_OPTIONS[(idx + 1) % SIGNER_OPTIONS.size].key
@@ -286,32 +313,44 @@ fun SettingsScreen(
                                     onPreferencesChanged(qualityKey, next)
                                 }
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = ButtonDefaults.filledTonalButtonColors(),
                         ) {
-                            Text("VIP 签名: $currentSignerLabel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            VectorTuneIcon(color = Color(0xFFFFCA6C), size = 15.dp)
+                        }
+                    }
+
+                    // 3. 外观与存储
+                    item { SectionLabelRow(title = "外观与存储") }
+
+                    item {
+                        SettingIconRowCard(
+                            title = "外观与动态取色",
+                            subtitle = currentPreset.title,
+                            accent = primary,
+                            onClick = onOpenThemePicker,
+                            showArrow = true,
+                        ) {
+                            VectorPaletteIcon(color = primary, size = 15.dp)
                         }
                     }
 
                     item {
-                        Button(
-                            onClick = onOpenThemePicker,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = ButtonDefaults.filledTonalButtonColors(),
+                        SettingIconRowCard(
+                            title = "离线音乐库",
+                            subtitle = "${dlState.tracks.size} 首 · ${dlState.formattedTotalSize()}",
+                            accent = Color(0xFF5CE1FF),
+                            onClick = onOpenDownloads,
+                            showArrow = true,
                         ) {
-                            Text("外观配色: ${currentPreset.title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            VectorDownloadIcon(color = Color(0xFF5CE1FF), size = 15.dp)
                         }
                     }
 
                     item {
                         val statsLabel = cacheStats?.let { "${it.formattedSize()} (${it.fileCount} 文件)" } ?: "计算中..."
-                        Button(
+                        SettingIconRowCard(
+                            title = if (clearingCache) "正在清理..." else "清理播放临时缓存",
+                            subtitle = "$statsLabel · 不影响离线库",
+                            accent = Color(0xFFAAB4C4),
                             onClick = {
                                 if (!clearingCache) {
                                     scope.launch {
@@ -321,47 +360,31 @@ fun SettingsScreen(
                                     }
                                 }
                             },
-                            enabled = !clearingCache,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = ButtonDefaults.filledTonalButtonColors(),
                         ) {
+                            VectorTrashIcon(color = Color(0xFFAAB4C4), size = 14.dp)
+                        }
+                    }
+
+                    item {
+                        ObsidianGlassCard(onClick = {}, cornerRadius = 18.dp) {
                             Text(
-                                text = if (clearingCache) "清理中..." else "清临时缓存: $statsLabel",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "内核与固定签名",
+                                color = MaterialTheme.colorScheme.secondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "v0.8.1-studio · libresoda + QuickJS 32-bit\n架构: ${engineInfo?.arch ?: "arm"} (${engineInfo?.pointerBits ?: 32}-bit) · 签名: $signShort",
+                                color = Color(0xFF9AA4B2),
+                                fontSize = 9.5.sp,
+                                lineHeight = 13.sp,
                             )
                         }
                     }
 
                     item {
-                        val kernelText = listOf(
-                            "内核: libresoda v${engineInfo?.engineVersion ?: "0.8.0"} + QuickJS 32-bit",
-                            "架构: ${engineInfo?.arch ?: "arm"} (${engineInfo?.pointerBits ?: 32}-bit)",
-                            "签名: $signShort",
-                        ).joinToString(separator = "\n")
-
-                        TitleCard(
-                            onClick = {},
-                            title = { Text("内核与签名", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                titleColor = MaterialTheme.colorScheme.secondary,
-                            ),
-                        ) {
-                            Text(text = kernelText, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-
-                    item {
-                        Button(
+                        ObsidianGlassCard(
                             onClick = {
                                 if (!confirmLogout) {
                                     confirmLogout = true
@@ -375,19 +398,71 @@ fun SettingsScreen(
                                     }
                                 }
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            ),
+                            highlighted = confirmLogout,
+                            accentGlow = MaterialTheme.colorScheme.error,
+                            cornerRadius = 18.dp,
                         ) {
-                            Text(if (confirmLogout) "再次点击确认退出" else "退出汽水账号")
+                            Text(
+                                text = if (confirmLogout) "再次点击确认退出登录" else "退出汽水账号",
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingIconRowCard(
+    title: String,
+    subtitle: String,
+    accent: Color,
+    onClick: () -> Unit,
+    showArrow: Boolean = false,
+    icon: @Composable () -> Unit,
+) {
+    ObsidianGlassCard(
+        onClick = onClick,
+        cornerRadius = 18.dp,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                icon()
+            }
+            Spacer(modifier = Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    color = Color(0xFF9AA4B2),
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (showArrow) {
+                VectorChevronRightIcon(color = Color(0xFF7D889A), size = 13.dp)
             }
         }
     }

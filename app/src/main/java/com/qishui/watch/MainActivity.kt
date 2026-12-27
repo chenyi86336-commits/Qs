@@ -67,6 +67,7 @@ import com.qishui.watch.ui.SearchScreen
 import com.qishui.watch.ui.SettingsScreen
 import com.qishui.watch.ui.ThemePickerScreen
 import com.qishui.watch.ui.TrackListScreen
+import com.qishui.watch.ui.components.AmbientBackdropCanvas
 import com.qishui.watch.ui.components.QishuiLoadingRing
 import com.qishui.watch.ui.components.WatchFloatingClock
 import com.qishui.watch.ui.theme.DynamicColorExtractor
@@ -189,7 +190,6 @@ private fun QishuiWatchApp(
     var overlayMode by remember { mutableStateOf(OverlayMode.NONE) }
     var sceneReturnOverlay by remember { mutableStateOf(OverlayMode.NONE) }
 
-    // 主屏左右双页：第 0 页（左页）= 落雪+汽水双引擎搜歌，第 1 页（默认主屏）= 汽水歌单与漫游
     val homePagerState = rememberPagerState(initialPage = 1, pageCount = { 2 })
 
     var selectedRoamingScene by remember { mutableStateOf(LibraryStateStore.selectedRoamingScene) }
@@ -278,28 +278,27 @@ private fun QishuiWatchApp(
                 when (target) {
                     BaseRoute.Boot -> {
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black),
+                            modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center,
                         ) {
+                            AmbientBackdropCanvas(intensity = 1.1f)
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
                             ) {
-                                QishuiLoadingRing(size = 32.dp)
+                                QishuiLoadingRing(size = 34.dp)
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Text(
                                     text = "汽水手表",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold,
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
-                                    text = "正在启动双引擎内核...",
+                                    text = "Studio 双引擎启动中...",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = MaterialTheme.colorScheme.primary,
                                 )
                             }
                         }

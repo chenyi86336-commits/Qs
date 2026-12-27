@@ -4,19 +4,27 @@ import android.graphics.Bitmap
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -26,12 +34,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -39,7 +50,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -52,6 +66,205 @@ import com.qishui.watch.ui.util.rememberCoverBitmap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
+
+// ============================================================
+// v8.1 Studio 高定视觉组件体系（Liquid Obsidian + Wear OS 6 Expressive）
+// ============================================================
+
+/**
+ * 全站动态环境光晕背景：
+ * 彻底告别死黑平面，在纯黑 AMOLED 底层上方铺设一层随当前封面/主题主色柔和弥散的顶部星云极光，
+ * 让列表页与播放页的 6 色流体背景形成统一的高定空间纵深感。
+ */
+@Composable
+fun AmbientBackdropCanvas(
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    secondaryColor: Color = MaterialTheme.colorScheme.secondary,
+    intensity: Float = 1.0f,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.fillMaxSize()) {
+        drawRect(Color.Black)
+        val w = size.width
+        val h = size.height
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    accentColor.copy(alpha = (0.30f * intensity).coerceIn(0f, 0.55f)),
+                    accentColor.copy(alpha = (0.11f * intensity).coerceIn(0f, 0.25f)),
+                    Color.Transparent,
+                ),
+                center = Offset(w * 0.30f, h * 0.06f),
+                radius = w * 0.82f,
+            )
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    secondaryColor.copy(alpha = (0.20f * intensity).coerceIn(0f, 0.45f)),
+                    secondaryColor.copy(alpha = (0.06f * intensity).coerceIn(0f, 0.16f)),
+                    Color.Transparent,
+                ),
+                center = Offset(w * 0.80f, h * 0.22f),
+                radius = w * 0.72f,
+            )
+        )
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.00f to Color.Transparent,
+                0.55f to Color(0x66000000),
+                1.00f to Color(0xE8000000),
+            )
+        )
+    }
+}
+
+/**
+ * 旗舰液态黑曜石玻璃卡片：
+ * - 上亮下暗渐变蓝宝石玻璃高光描边（0.9dp）
+ * - 多层半透微磨砂质感渐变底色
+ * - 0.96x 弹簧按压回缩 + 线性马达轻震动
+ */
+@Composable
+fun ObsidianGlassCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 20.dp,
+    highlighted: Boolean = false,
+    accentGlow: Color = MaterialTheme.colorScheme.primary,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 11.dp, vertical = 9.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 700f),
+        label = "glass_card_scale",
+    )
+    val shape = RoundedCornerShape(cornerRadius)
+    val bgBrush = if (highlighted) {
+        Brush.linearGradient(
+            colors = listOf(
+                accentGlow.copy(alpha = 0.28f),
+                Color(0xD6181D29),
+            ),
+            start = Offset(0f, 0f),
+            end = Offset(400f, 180f),
+        )
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                if (isPressed) Color(0xE6252B3B) else Color(0xD91B202C),
+                if (isPressed) Color(0xE61B202C) else Color(0xCC12151E),
+            ),
+        )
+    }
+    val borderBrush = Brush.verticalGradient(
+        colors = listOf(
+            if (highlighted) accentGlow.copy(alpha = 0.65f) else Color(0x36FFFFFF),
+            if (highlighted) accentGlow.copy(alpha = 0.16f) else Color(0x0DFFFFFF),
+        ),
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(bgBrush)
+            .border(width = 0.9.dp, brush = borderBrush, shape = shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            )
+            .padding(contentPadding),
+        content = content,
+    )
+}
+
+@Composable
+fun SectionLabelRow(
+    title: String,
+    trailing: String = "",
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 3.dp, height = 10.dp)
+                    .clip(CircleShape)
+                    .background(accentColor),
+            )
+            Text(
+                text = title,
+                color = Color(0xFFE6EEF8),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.3.sp,
+                maxLines = 1,
+            )
+        }
+        if (trailing.isNotBlank()) {
+            Text(
+                text = trailing,
+                color = Color(0xFF8C97A8),
+                fontSize = 9.sp,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+fun platformBrandColor(platformCode: String): Color {
+    return when (platformCode.trim().lowercase()) {
+        "tx" -> Color(0xFF31D684)
+        "wy" -> Color(0xFFFF5C6C)
+        "kw" -> Color(0xFFFFC14D)
+        "kg" -> Color(0xFF47B2FF)
+        "mg" -> Color(0xFFDF7BFF)
+        "soda" -> Color(0xFF47FFB8)
+        else -> Color(0xFF8EC5FF)
+    }
+}
+
+@Composable
+fun PlatformColorBadge(platformCode: String, label: String) {
+    val tint = platformBrandColor(platformCode)
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(tint.copy(alpha = 0.20f))
+            .border(0.6.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(50))
+            .padding(horizontal = 5.5.dp, vertical = 1.dp),
+    ) {
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+    }
+}
 
 @Composable
 fun QishuiLoadingRing(
@@ -102,8 +315,8 @@ fun AccentBadge(
         Text(
             text = label,
             color = contentColor,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.Bold,
             maxLines = 1,
         )
     }
@@ -117,14 +330,17 @@ fun CoverThumbnail(
     cornerRadius: Dp = 11.dp,
     isPlayingOverlay: Boolean = false,
 ) {
-    val container = Color(0xFF20242E)
     val accent = MaterialTheme.colorScheme.primary
     Box(
         modifier = Modifier
             .size(size)
             .clip(RoundedCornerShape(cornerRadius))
-            .background(container)
-            .border(0.6.dp, Color(0x1EFFFFFF), RoundedCornerShape(cornerRadius)),
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF283042), Color(0xFF171C26)),
+                )
+            )
+            .border(0.7.dp, Color(0x2AFFFFFF), RoundedCornerShape(cornerRadius)),
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap != null) {
@@ -201,6 +417,10 @@ fun MiniEqualizerBars(
     }
 }
 
+/**
+ * 旗舰级封面背景虚化「正在播放」海报卡片：
+ * 底层直接铺设封面图 + 电影暗角渐变 + 顶部微亮高光描边，高级感远超普通纯色胶囊。
+ */
 @Composable
 fun NowPlayingMiniCard(
     track: TrackItem,
@@ -211,77 +431,113 @@ fun NowPlayingMiniCard(
     onTogglePlayPause: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val coverBmp = rememberCoverBitmap(track.cover, maxSizePx = 72)
+    val coverBmp = rememberCoverBitmap(track.cover, maxSizePx = 96)
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
+    val shape = RoundedCornerShape(24.dp)
 
-    Row(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color(0xFF191D26))
-            .border(0.9.dp, primary.copy(alpha = 0.42f), RoundedCornerShape(24.dp))
-            .clickable(onClick = onOpenPlayer)
-            .padding(horizontal = 9.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .height(58.dp)
+            .clip(shape)
+            .background(Color(0xFF171C26))
+            .border(
+                width = 0.9.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(primary.copy(alpha = 0.65f), Color(0x18FFFFFF)),
+                ),
+                shape = shape,
+            )
+            .clickable(onClick = onOpenPlayer),
     ) {
-        CoverThumbnail(
-            bitmap = coverBmp,
-            fallbackText = "♪",
-            size = 34.dp,
-            cornerRadius = 9.dp,
-            isPlayingOverlay = isPlaying,
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = track.name,
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (isRoaming) {
-                    AccentBadge(label = "漫游")
-                } else if (track.isLxTrack()) {
-                    AccentBadge(label = track.sourcePlatform.uppercase())
-                }
-            }
-            Spacer(modifier = Modifier.height(1.dp))
-            Text(
-                text = if (isPreparing) "极速加载中..." else track.artist,
-                color = Color(0xFF9AA4B2),
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        if (coverBmp != null) {
+            Image(
+                bitmap = coverBmp.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(0.36f),
             )
         }
-        Spacer(modifier = Modifier.width(6.dp))
-        TactileGlassButton(
-            onClick = onTogglePlayPause,
-            shape = CircleShape,
-            containerColor = primary,
-            pressedColor = primary.copy(alpha = 0.80f),
-            borderColor = Color.Transparent,
-            modifier = Modifier.size(32.dp),
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            Color(0xCC0D1119),
+                            Color(0x99121722),
+                            primary.copy(alpha = 0.22f),
+                        ),
+                    )
+                ),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 9.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (isPreparing) {
-                QishuiLoadingRing(
-                    size = 14.dp,
-                    strokeWidth = 2.dp,
-                    color = onPrimary,
-                    trackColor = onPrimary.copy(alpha = 0.25f),
+            CoverThumbnail(
+                bitmap = coverBmp,
+                fallbackText = "♪",
+                size = 38.dp,
+                cornerRadius = 11.dp,
+                isPlayingOverlay = isPlaying,
+            )
+            Spacer(modifier = Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = track.name,
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isRoaming) {
+                        AccentBadge(label = "漫游")
+                    } else if (track.isLxTrack()) {
+                        PlatformColorBadge(track.sourcePlatform, track.sourcePlatform.uppercase())
+                    }
+                }
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = if (isPreparing) "极速加载中..." else track.artist,
+                    color = Color(0xCCDAE4F2),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            } else if (isPlaying) {
-                VectorPauseIcon(color = onPrimary, size = 13.dp)
-            } else {
-                VectorPlayIcon(color = onPrimary, size = 13.dp)
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            TactileGlassButton(
+                onClick = onTogglePlayPause,
+                shape = CircleShape,
+                containerColor = primary,
+                pressedColor = primary.copy(alpha = 0.80f),
+                borderColor = Color.White.copy(alpha = 0.30f),
+                modifier = Modifier.size(34.dp),
+            ) {
+                if (isPreparing) {
+                    QishuiLoadingRing(
+                        size = 15.dp,
+                        strokeWidth = 2.dp,
+                        color = onPrimary,
+                        trackColor = onPrimary.copy(alpha = 0.25f),
+                    )
+                } else if (isPlaying) {
+                    VectorPauseIcon(color = onPrimary, size = 14.dp)
+                } else {
+                    VectorPlayIcon(color = onPrimary, size = 14.dp)
+                }
             }
         }
     }
@@ -303,6 +559,43 @@ fun formatTrackDuration(durationMs: Long): String {
 // ============================================================
 // 精致统一线宽矢量图标库
 // ============================================================
+
+@Composable
+fun VectorChevronRightIcon(color: Color, size: Dp = 14.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.36f, h * 0.22f)
+            lineTo(w * 0.66f, h * 0.50f)
+            lineTo(w * 0.36f, h * 0.78f)
+        }
+        drawPath(path, color = color, style = Stroke(width = w * 0.12f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun VectorCloseIcon(color: Color, size: Dp = 14.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.13f
+        drawLine(color, Offset(w * 0.26f, h * 0.26f), Offset(w * 0.74f, h * 0.74f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.74f, h * 0.26f), Offset(w * 0.26f, h * 0.74f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorPaletteIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        drawCircle(color = color, radius = w * 0.38f, center = Offset(w * 0.50f, h * 0.50f), style = Stroke(width = w * 0.10f))
+        drawCircle(color = color, radius = w * 0.08f, center = Offset(w * 0.36f, h * 0.40f))
+        drawCircle(color = color, radius = w * 0.08f, center = Offset(w * 0.56f, h * 0.34f))
+        drawCircle(color = color, radius = w * 0.08f, center = Offset(w * 0.66f, h * 0.54f))
+    }
+}
 
 @Composable
 fun VectorHeartIcon(color: Color, filled: Boolean, size: Dp = 18.dp) {

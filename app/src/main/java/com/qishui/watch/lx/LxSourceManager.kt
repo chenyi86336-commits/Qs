@@ -1,6 +1,8 @@
 package com.qishui.watch.lx
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -17,10 +19,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 落雪多音源仓库与调度管理器：
+ * 落雪多音源仓库与调度管理器（v8.1）：
  * - 支持多 .js 音源同时启用、置顶排序、按优先级故障转移
- * - 支持本地文件 / 整个目录一键批量去重导入 / 在线 URL / 源码粘贴导入
- * - 持久化在 filesDir/lx_sources/，与 audio_cache/ 和 downloads/ 完全隔离
+ * - 支持系统 SAF 多文件直选（免权限绕过 Android 11+ 分区存储）、免权限 Android/media 媒体导入夹、
+ *   本地文件管理器单选/整目录一键批量去重导入、在线 URL 及扫码推源
  */
 object LxSourceManager {
     private const val PREF_NAME = "qishui_lx_prefs"
@@ -42,6 +44,7 @@ object LxSourceManager {
         appContext = ctx
         getSourcesDir(ctx).mkdirs()
         getAppImportDir(ctx).mkdirs()
+        getMediaImportDir(ctx)?.mkdirs()
         val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val policy = LxRoutePolicy.fromKey(prefs.getString(KEY_ROUTE_POLICY, LxRoutePolicy.AUTO_FALLBACK.key))
         val records = loadIndexLocked(ctx)
@@ -52,9 +55,24 @@ object LxSourceManager {
         )
     }
 
+    /**
+     * 免权限专属数据目录：Android/data/com.qishui.watch/files/import_sources/
+     */
     fun getAppImportDir(context: Context): File {
         val base = context.getExternalFilesDir(null) ?: context.filesDir
         return File(base, "import_sources").apply { mkdirs() }
+    }
+
+    /**
+     * 免权限媒体共享目录：/sdcard/Android/media/com.qishui.watch/lx_sources/
+     * （无需 MANAGE_EXTERNAL_STORAGE，手机/手表文件管理器最容易直达拷入 .js）
+     */
+    @Suppress("DEPRECATION")
+    fun getMediaImportDir(context: Context): File? {
+        return runCatching {
+            val base = context.externalMediaDirs?.firstOrNull { it != null } ?: return@runCatching null
+            File(base, "lx_sources").apply { mkdirs() }
+        }.getOrNull()
     }
 
     private fun getSourcesDir(context: Context): File =
@@ -80,9 +98,6 @@ object LxSourceManager {
 
     fun activePlatformCodes(): List<String> = _state.value.activePlatformCodes()
 
-    /**
-     * 导入一段 .js 脚本源码：先跑 QuickJS 真实初始化校验，通过后落盘并自动启用
-     */
     fun importFromScript(
         rawScript: String,
         fileNameHint: String = "custom_source.js",
@@ -129,7 +144,6 @@ object LxSourceManager {
             return LxImportOneResult(false, message = "保存脚本文件失败: ${e.message}")
         }
 
-        // 直接复用刚校验通过的热运行时
         runtimeCache[id]?.destroy()
         runtimeCache[id] = testRuntime
 
@@ -162,6 +176,73 @@ object LxSourceManager {
             record = record,
             message = "导入成功: ${record.name} (${record.platformBadgesSummary()})",
         )
+    }
+
+    /**
+     * 通过系统 SAF ContentUri 免权限导入单个 .js（绕过 Android 11+ Download 分区存储限制）
+     */
+    fun importFromUri(context: Context, uri: Uri): LxImportOneResult {
+        val displayName = resolveUriDisplayName(context, uri).ifBlank { "picked_source.js" }
+        val text = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > 2 * 1024 * 1024) throw IllegalStateException("文件超过 2MB 限制")
+                    out.write(buf, 0, n)
+                }
+                out.toString("UTF-8")
+            } ?: throw IllegalStateException("无法打开所选文件流")
+        }.getOrElse { e ->
+            return LxImportOneResult(false, message = "读取 $displayName 失败: ${e.message}")
+        }
+        return importFromScript(text, fileNameHint = displayName)
+    }
+
+    /**
+     * 通过系统 SAF 一次批量导入多个 .js
+     */
+    fun importFromUris(context: Context, uris: List<Uri>): LxBatchImportResult {
+        if (uris.isEmpty()) return LxBatchImportResult(summary = "未选择任何文件")
+        var imported = 0
+        var duplicate = 0
+        var failed = 0
+        for (uri in uris) {
+            val res = importFromUri(context, uri)
+            when {
+                res.ok && res.duplicate -> duplicate += 1
+                res.ok -> imported += 1
+                else -> failed += 1
+            }
+        }
+        val msg = buildString {
+            append("导入完成: 新增 $imported")
+            if (duplicate > 0) append(" · 已有 $duplicate")
+            if (failed > 0) append(" · 失败 $failed")
+        }
+        return LxBatchImportResult(
+            importedCount = imported,
+            duplicateCount = duplicate,
+            failedCount = failed,
+            summary = msg,
+        )
+    }
+
+    private fun resolveUriDisplayName(context: Context, uri: Uri): String {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else ""
+                } else ""
+            }.orEmpty()
+        }.getOrDefault("").ifBlank {
+            uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
+        }
     }
 
     fun importFromFile(file: File): LxImportOneResult {
@@ -216,9 +297,6 @@ object LxSourceManager {
         return importFromScript(text, fileNameHint = nameHint)
     }
 
-    /**
-     * 文件夹一键批量导入（自动过滤 .js 并按 SHA-256 去重）
-     */
     fun importDirectory(dir: File): LxBatchImportResult {
         if (!dir.isDirectory || !dir.canRead()) {
             return LxBatchImportResult(summary = "无法访问目录: ${dir.name}")
@@ -289,9 +367,6 @@ object LxSourceManager {
         appendLog("已删除音源: ${target?.name ?: sourceId}")
     }
 
-    /**
-     * 按优先级调度全部已启用的落雪音源，并自动执行音质降级链，直到成功拿到真实音频直链
-     */
     fun resolveMusicUrl(
         meta: LxTrackMeta,
         preferredQualityKey: String = "high",

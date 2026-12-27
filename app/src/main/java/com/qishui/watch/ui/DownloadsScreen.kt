@@ -35,8 +35,6 @@ import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.ButtonDefaults
-import androidx.wear.compose.material3.Card
-import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.ListHeader
@@ -49,7 +47,9 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.TrackItem
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.DownloadManager
+import com.qishui.watch.ui.components.AmbientBackdropCanvas
 import com.qishui.watch.ui.components.CoverThumbnail
+import com.qishui.watch.ui.components.ObsidianGlassCard
 import com.qishui.watch.ui.components.QishuiLoadingRing
 import com.qishui.watch.ui.components.TactileGlassButton
 import com.qishui.watch.ui.components.VectorTrashIcon
@@ -65,26 +65,26 @@ fun DownloadsScreen(
     val transformationSpec = rememberTransformationSpec()
     val dlState by DownloadManager.state.collectAsState()
     val playbackState by PlaybackManager.state.collectAsState()
-
     var pendingDeleteId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         DownloadManager.refresh()
     }
 
-    val trackItems = remember(dlState.tracks) {
-        dlState.tracks.map { it.toTrackItem() }
-    }
+    val trackItems = remember(dlState.tracks) { dlState.tracks.map { it.toTrackItem() } }
+    val primary = MaterialTheme.colorScheme.primary
 
     WatchSwipeDismissContainer(
         edgeOnly = false,
         onDismiss = onBack,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AmbientBackdropCanvas(
+                accentColor = primary,
+                secondaryColor = MaterialTheme.colorScheme.secondary,
+                intensity = 0.85f,
+            )
+
             ScreenScaffold(
                 scrollState = listState,
                 contentPadding = PaddingValues(
@@ -104,7 +104,7 @@ fun DownloadsScreen(
                         },
                         buttonSize = EdgeButtonSize.Small,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
+                            containerColor = primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
                     ) {
@@ -130,14 +130,15 @@ fun DownloadsScreen(
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    text = "离线已下载",
-                                    color = MaterialTheme.colorScheme.primary,
+                                    text = "离线音乐库",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    text = "${dlState.tracks.size} 首 · ${dlState.formattedTotalSize()}",
+                                    text = "${dlState.tracks.size} 首 · ${dlState.formattedTotalSize()} · 断网可用",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = primary,
                                 )
                             }
                         }
@@ -149,9 +150,9 @@ fun DownloadsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(18.dp))
-                                    .background(Color(0xFF171B24))
-                                    .border(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    .background(Color(0xD6171E2A))
+                                    .border(0.8.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                                    .padding(horizontal = 11.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -168,7 +169,7 @@ fun DownloadsScreen(
                                     if (dlState.queuedIds.isNotEmpty()) {
                                         Text(
                                             text = "队列剩余 ${dlState.queuedIds.size} 首",
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = Color(0xFF9AA4B2),
                                             fontSize = 9.sp,
                                         )
                                     }
@@ -179,26 +180,18 @@ fun DownloadsScreen(
 
                     if (dlState.tracks.isEmpty()) {
                         item {
-                            Card(
-                                onClick = onBack,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .transformedHeight(this, transformationSpec),
-                                transformation = SurfaceTransformation(transformationSpec),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                ),
-                            ) {
+                            ObsidianGlassCard(onClick = onBack) {
                                 Text(
                                     text = "暂无离线曲目",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
-                                    text = "在播放页左滑至「歌曲信息」点下载，或在歌单底部批量离线保存。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = "在播放页左滑至「歌曲信息」点下载，或在歌单底部批量离线保存（汽水与落雪曲目均支持）。",
+                                    color = Color(0xFF9AA4B2),
+                                    fontSize = 10.sp,
                                 )
                             }
                         }
@@ -211,23 +204,15 @@ fun DownloadsScreen(
                             val coverBmp = rememberCoverBitmap(dlItem.effectiveCover(), maxSizePx = 72)
                             val confirming = pendingDeleteId == dlItem.id
 
-                            Card(
+                            ObsidianGlassCard(
                                 onClick = {
                                     pendingDeleteId = null
                                     onPlayTrack(trackItems, index)
                                 },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .transformedHeight(this, transformationSpec),
-                                transformation = SurfaceTransformation(transformationSpec),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (isCurrent) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainer
-                                    },
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                ),
+                                highlighted = isCurrent,
+                                accentGlow = primary,
+                                cornerRadius = 18.dp,
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -236,24 +221,25 @@ fun DownloadsScreen(
                                     CoverThumbnail(
                                         bitmap = coverBmp,
                                         fallbackText = "♪",
-                                        size = 34.dp,
-                                        cornerRadius = 9.dp,
+                                        size = 36.dp,
+                                        cornerRadius = 10.dp,
                                         isPlayingOverlay = isCurrent && playbackState.isPlaying,
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = dlItem.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Spacer(modifier = Modifier.height(1.dp))
                                         Text(
                                             text = "${dlItem.artist} · ${dlItem.formattedSize()}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 10.sp,
+                                            color = Color(0xFF9AA4B2),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )

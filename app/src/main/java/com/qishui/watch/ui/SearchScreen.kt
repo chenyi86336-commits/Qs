@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -29,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -40,10 +43,7 @@ import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
-import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
-import androidx.wear.compose.material3.Card
-import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.ListHeader
@@ -60,11 +60,19 @@ import com.qishui.watch.lx.LxSearchClient
 import com.qishui.watch.lx.LxSourceManager
 import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.ui.components.AccentBadge
+import com.qishui.watch.ui.components.AmbientBackdropCanvas
 import com.qishui.watch.ui.components.CoverThumbnail
+import com.qishui.watch.ui.components.ObsidianGlassCard
+import com.qishui.watch.ui.components.PlatformColorBadge
 import com.qishui.watch.ui.components.QishuiLoadingRing
+import com.qishui.watch.ui.components.SectionLabelRow
 import com.qishui.watch.ui.components.TactileGlassButton
+import com.qishui.watch.ui.components.VectorCloseIcon
+import com.qishui.watch.ui.components.VectorPluginIcon
+import com.qishui.watch.ui.components.VectorSearchIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.formatTrackDuration
+import com.qishui.watch.ui.components.platformBrandColor
 import com.qishui.watch.ui.util.rememberCoverBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -80,6 +88,11 @@ private val SEARCH_ENGINE_TABS = listOf(
     SearchEngineTab("kw", "酷我"),
     SearchEngineTab("kg", "酷狗"),
     SearchEngineTab("mg", "咪咕"),
+)
+
+private val QUICK_SEARCH_CHIPS = listOf(
+    "周杰伦", "林俊杰", "陈奕迅", "邓紫棋",
+    "纯音乐", "粤语经典", "欧美热歌", "电音",
 )
 
 @Composable
@@ -102,6 +115,8 @@ fun SearchScreen(
 
     val hasLxSources = lxState.enabledSources().isNotEmpty()
     val activePlatforms = lxState.activePlatformCodes()
+    val primary = MaterialTheme.colorScheme.primary
+    val engineAccent = if (engineKey == "lx_all") primary else platformBrandColor(engineKey)
 
     fun doSearch(keyword: String = query, targetEngine: String = engineKey) {
         val kw = keyword.trim()
@@ -138,18 +153,20 @@ fun SearchScreen(
                 results = mapped
                 LibraryStateStore.searchResults = mapped
                 if (mapped.isEmpty()) {
-                    errorMsg = "未搜索到「$kw」相关曲目，可切换其他平台再试"
+                    errorMsg = "未搜索到「$kw」，可切其他平台再试"
                 }
             }
         }
     }
 
     val contentBody: @Composable () -> Unit = {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AmbientBackdropCanvas(
+                accentColor = engineAccent,
+                secondaryColor = primary,
+                intensity = 0.85f,
+            )
+
             ScreenScaffold(
                 scrollState = listState,
                 contentPadding = PaddingValues(
@@ -163,7 +180,7 @@ fun SearchScreen(
                         onClick = onBack,
                         buttonSize = EdgeButtonSize.Small,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
+                            containerColor = primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
                     ) {
@@ -177,7 +194,7 @@ fun SearchScreen(
                 TransformingLazyColumn(
                     state = listState,
                     contentPadding = contentPadding,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item {
@@ -189,20 +206,106 @@ fun SearchScreen(
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    text = if (engineKey == "soda") "搜索 · 汽水音乐" else "搜索 · 落雪多源",
-                                    color = MaterialTheme.colorScheme.primary,
+                                    text = if (engineKey == "soda") "探索 · 汽水" else "探索 · 落雪多源",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    text = if (isEmbeddedLeftPage) "向左滑回主页歌单" else "支持汽水与落雪 5 平台",
+                                    text = if (isEmbeddedLeftPage) "左滑返回歌单主页" else "双引擎全网曲库",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = engineAccent,
                                 )
                             }
                         }
                     }
 
-                    // 顶部搜索来源横向切换条（落雪聚合 / 汽水 / QQ / 网易 / 酷我 / 酷狗 / 咪咕）
+                    // 一体化高定液态玻璃搜索胶囊（集成清空 + 主色圆形搜索按钮，告别呆板大按钮）
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color(0xE01F2533), Color(0xD6141822)),
+                                    )
+                                )
+                                .border(
+                                    width = 0.9.dp,
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(engineAccent.copy(alpha = 0.55f), Color(0x18FFFFFF)),
+                                    ),
+                                    shape = RoundedCornerShape(50),
+                                )
+                                .padding(start = 11.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (query.isEmpty()) {
+                                    Text(
+                                        text = "搜歌名、歌手...",
+                                        color = Color(0xFF8C97A8),
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = query,
+                                    onValueChange = { query = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        color = Color.White,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    cursorBrush = SolidColor(engineAccent),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { doSearch() }),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            if (query.isNotEmpty()) {
+                                TactileGlassButton(
+                                    onClick = {
+                                        query = ""
+                                        results = emptyList()
+                                        errorMsg = ""
+                                        LibraryStateStore.searchQuery = ""
+                                        LibraryStateStore.searchResults = emptyList()
+                                    },
+                                    shape = CircleShape,
+                                    containerColor = Color(0x28FFFFFF),
+                                    borderColor = Color.Transparent,
+                                    modifier = Modifier.size(26.dp),
+                                ) {
+                                    VectorCloseIcon(color = Color(0xFFBAC5D6), size = 12.dp)
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            TactileGlassButton(
+                                onClick = { doSearch() },
+                                shape = CircleShape,
+                                containerColor = engineAccent,
+                                pressedColor = engineAccent.copy(alpha = 0.78f),
+                                borderColor = Color.White.copy(alpha = 0.25f),
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                if (searching) {
+                                    QishuiLoadingRing(
+                                        size = 14.dp,
+                                        strokeWidth = 2.dp,
+                                        color = Color(0xFF0A0D10),
+                                        trackColor = Color(0x330A0D10),
+                                    )
+                                } else {
+                                    VectorSearchIcon(color = Color(0xFF0A0D10), size = 14.dp)
+                                }
+                            }
+                        }
+                    }
+
+                    // 彩色平台切换胶囊条
                     item {
                         Row(
                             modifier = Modifier
@@ -212,6 +315,7 @@ fun SearchScreen(
                         ) {
                             for (tab in SEARCH_ENGINE_TABS) {
                                 val selected = engineKey == tab.key
+                                val tabColor = if (tab.key == "lx_all") primary else platformBrandColor(tab.key)
                                 TactileGlassButton(
                                     onClick = {
                                         engineKey = tab.key
@@ -221,15 +325,15 @@ fun SearchScreen(
                                         }
                                     },
                                     shape = RoundedCornerShape(50),
-                                    containerColor = if (selected) MaterialTheme.colorScheme.primary else Color(0xFF171A21),
-                                    borderColor = if (selected) Color.Transparent else Color(0x28FFFFFF),
+                                    containerColor = if (selected) tabColor else Color(0xCC171B24),
+                                    borderColor = if (selected) Color.Transparent else tabColor.copy(alpha = 0.30f),
                                     modifier = Modifier.height(26.dp),
                                 ) {
                                     Text(
                                         text = tab.label,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else Color(0xFFD6E2F0),
+                                        color = if (selected) Color(0xFF0A0D10) else Color(0xFFE0E8F2),
                                         fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 10.dp),
                                     )
                                 }
@@ -237,85 +341,32 @@ fun SearchScreen(
                         }
                     }
 
-                    // 落雪搜索下若未导入 .js 音源，提供一键直达导入提示条
                     if (engineKey != "soda" && !hasLxSources) {
                         item {
-                            Card(
+                            ObsidianGlassCard(
                                 onClick = onOpenLxSources,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .transformedHeight(this, transformationSpec),
-                                transformation = SurfaceTransformation(transformationSpec),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = Color(0xFF1A1F2B),
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                ),
+                                highlighted = true,
+                                accentGlow = primary,
+                                cornerRadius = 18.dp,
                             ) {
-                                Text(
-                                    text = "点此导入落雪 .js 音源后即可播放",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "支持内置文件管理器批量导入本地 .js",
-                                    fontSize = 9.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    VectorPluginIcon(color = primary, size = 16.dp)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "先导入落雪 .js 即可畅播",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "点此进入本地导入 / 扫码推源",
+                                            color = Color(0xFFAAB6C6),
+                                            fontSize = 9.5.sp,
+                                        )
+                                    }
+                                }
                             }
-                        }
-                    }
-
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            if (query.isEmpty()) {
-                                Text(
-                                    text = "点此输入歌名或歌手...",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 12.sp,
-                                )
-                            }
-                            BasicTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                singleLine = true,
-                                textStyle = TextStyle(
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { doSearch() }),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-
-                    item {
-                        Button(
-                            onClick = { doSearch() },
-                            enabled = !searching && query.isNotBlank(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            ),
-                        ) {
-                            Text(if (searching) "搜索中..." else "立即搜索")
                         }
                     }
 
@@ -324,47 +375,78 @@ fun SearchScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(54.dp),
+                                    .height(64.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                QishuiLoadingRing(size = 24.dp)
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    QishuiLoadingRing(size = 24.dp, color = engineAccent)
+                                    Spacer(modifier = Modifier.height(5.dp))
+                                    Text(
+                                        text = "正在多源检索...",
+                                        color = Color(0xFFAAB4C4),
+                                        fontSize = 10.sp,
+                                    )
+                                }
                             }
                         }
                     } else if (errorMsg.isNotBlank()) {
                         item {
-                            Card(
-                                onClick = { doSearch() },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .transformedHeight(this, transformationSpec),
-                                transformation = SurfaceTransformation(transformationSpec),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                ),
-                            ) {
+                            ObsidianGlassCard(onClick = { doSearch() }) {
                                 Text(
                                     text = errorMsg,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = Color(0xFFD6E0EC),
+                                    fontSize = 11.sp,
                                 )
                             }
                         }
+                    } else if (results.isEmpty()) {
+                        // 唱片级空态：快捷热搜标签墙（免手表打字一键出歌）
+                        item {
+                            SectionLabelRow(title = "快捷热搜", trailing = "点选即搜", accentColor = engineAccent)
+                        }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                for (rowTags in QUICK_SEARCH_CHIPS.chunked(2)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        for (tag in rowTags) {
+                                            TactileGlassButton(
+                                                onClick = { doSearch(tag, engineKey) },
+                                                shape = RoundedCornerShape(14.dp),
+                                                containerColor = Color(0xCC171B25),
+                                                borderColor = Color(0x22FFFFFF),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(34.dp),
+                                            ) {
+                                                Text(
+                                                    text = tag,
+                                                    color = Color(0xFFE6EEF8),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else {
+                        item {
+                            SectionLabelRow(title = "搜索结果", trailing = "${results.size} 首", accentColor = engineAccent)
+                        }
                         itemsIndexed(
                             items = results,
                             key = { idx, t -> "s_${t.sourcePlatform}_${t.id}_$idx" },
                         ) { index, track ->
                             val coverBmp = rememberCoverBitmap(track.cover, maxSizePx = 72)
-                            Card(
+                            ObsidianGlassCard(
                                 onClick = { onPlayTrack(results, index) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .transformedHeight(this, transformationSpec),
-                                transformation = SurfaceTransformation(transformationSpec),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                ),
+                                cornerRadius = 18.dp,
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -373,10 +455,10 @@ fun SearchScreen(
                                     CoverThumbnail(
                                         bitmap = coverBmp,
                                         fallbackText = if (track.isLxTrack()) LxPlatform.labelOf(track.sourcePlatform).take(1) else "${index + 1}",
-                                        size = 34.dp,
-                                        cornerRadius = 9.dp,
+                                        size = 36.dp,
+                                        cornerRadius = 10.dp,
                                     )
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Spacer(modifier = Modifier.width(9.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
@@ -384,13 +466,15 @@ fun SearchScreen(
                                         ) {
                                             Text(
                                                 text = track.name,
-                                                style = MaterialTheme.typography.titleSmall,
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
                                             if (track.isLxTrack()) {
-                                                AccentBadge(label = LxPlatform.labelOf(track.sourcePlatform))
+                                                PlatformColorBadge(track.sourcePlatform, LxPlatform.labelOf(track.sourcePlatform))
                                             } else if (track.isVip) {
                                                 AccentBadge(label = "VIP")
                                             }
@@ -400,8 +484,8 @@ fun SearchScreen(
                                         val sub = if (dur.isNotBlank()) "${track.artist} · $dur" else track.artist
                                         Text(
                                             text = sub,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 10.sp,
+                                            color = Color(0xFF9AA4B2),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
