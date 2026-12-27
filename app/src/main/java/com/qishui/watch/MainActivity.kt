@@ -47,10 +47,12 @@ import com.qishui.watch.bridge.EngineInitResult
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.PlaylistItem
 import com.qishui.watch.player.PlaybackManager
+import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.ui.HomePlaylistScreen
 import com.qishui.watch.ui.PlayerScreen
 import com.qishui.watch.ui.QrLoginScreen
 import com.qishui.watch.ui.QueueScreen
+import com.qishui.watch.ui.RoamingSceneScreen
 import com.qishui.watch.ui.SearchScreen
 import com.qishui.watch.ui.SettingsScreen
 import com.qishui.watch.ui.ThemePickerScreen
@@ -80,6 +82,7 @@ private enum class OverlayMode {
     NONE,
     PLAYER,
     QUEUE,
+    ROAMING_SCENES,
 }
 
 class MainActivity : ComponentActivity() {
@@ -150,7 +153,9 @@ private fun QishuiWatchApp(
     var baseRoute by remember { mutableStateOf<BaseRoute>(BaseRoute.Boot) }
     var previousBaseRoute by remember { mutableStateOf<BaseRoute>(BaseRoute.Home) }
     var overlayMode by remember { mutableStateOf(OverlayMode.NONE) }
+    var sceneReturnOverlay by remember { mutableStateOf(OverlayMode.NONE) }
 
+    var selectedRoamingScene by remember { mutableStateOf(LibraryStateStore.selectedRoamingScene) }
     var engineInfo by remember { mutableStateOf<EngineInitResult?>(null) }
     var account by remember { mutableStateOf<AccountInfo?>(null) }
     var qualityKey by remember { mutableStateOf("high") }
@@ -186,6 +191,7 @@ private fun QishuiWatchApp(
     BackHandler(enabled = overlayMode != OverlayMode.NONE) {
         overlayMode = when (overlayMode) {
             OverlayMode.QUEUE -> OverlayMode.PLAYER
+            OverlayMode.ROAMING_SCENES -> sceneReturnOverlay
             OverlayMode.PLAYER -> OverlayMode.NONE
             OverlayMode.NONE -> OverlayMode.NONE
         }
@@ -285,8 +291,18 @@ private fun QishuiWatchApp(
                         HomePlaylistScreen(
                             account = account,
                             currentPreset = currentPreset,
+                            selectedRoamingScene = selectedRoamingScene,
                             onSelectPlaylist = { pl ->
                                 baseRoute = BaseRoute.PlaylistDetail(pl)
+                            },
+                            onStartRoaming = { scene ->
+                                selectedRoamingScene = scene
+                                PlaybackManager.startRoaming(scene)
+                                overlayMode = OverlayMode.PLAYER
+                            },
+                            onOpenRoamingScenes = {
+                                sceneReturnOverlay = OverlayMode.NONE
+                                overlayMode = OverlayMode.ROAMING_SCENES
                             },
                             onOpenPlayer = {
                                 overlayMode = OverlayMode.PLAYER
@@ -379,6 +395,10 @@ private fun QishuiWatchApp(
             ) {
                 PlayerScreen(
                     onOpenQueue = { overlayMode = OverlayMode.QUEUE },
+                    onOpenRoamingScenes = {
+                        sceneReturnOverlay = OverlayMode.PLAYER
+                        overlayMode = OverlayMode.ROAMING_SCENES
+                    },
                     onBack = { overlayMode = OverlayMode.NONE },
                 )
             }
@@ -390,6 +410,23 @@ private fun QishuiWatchApp(
             ) {
                 QueueScreen(
                     onBack = { overlayMode = OverlayMode.PLAYER },
+                )
+            }
+
+            AnimatedVisibility(
+                visible = overlayMode == OverlayMode.ROAMING_SCENES,
+                enter = fadeIn(animationSpec = tween(180)),
+                exit = fadeOut(animationSpec = tween(140)),
+            ) {
+                RoamingSceneScreen(
+                    selectedScene = selectedRoamingScene,
+                    onSelectScene = { scene ->
+                        selectedRoamingScene = scene
+                        LibraryStateStore.selectedRoamingScene = scene
+                        PlaybackManager.startRoaming(scene)
+                        overlayMode = OverlayMode.PLAYER
+                    },
+                    onBack = { overlayMode = sceneReturnOverlay },
                 )
             }
         }

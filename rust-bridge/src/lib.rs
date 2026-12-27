@@ -1,14 +1,18 @@
 mod lyrics;
+mod roaming;
 mod signer;
 mod state;
 mod stream_proxy;
 
+use std::collections::HashSet;
 use std::fs;
 
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint, jstring, JNI_TRUE};
+use jni::sys::{jboolean, jint, jlong, jstring, JNI_TRUE};
 use jni::JNIEnv;
 use libresoda::model::{Playlist, QRLoginStatus, Song};
+use libresoda::soda::collection::{collect_media, collected_items, uncollect_media};
+use libresoda::soda::media_ref::MediaRef;
 use libresoda::soda::playlist::fetch_playlist_detail_paged;
 use libresoda::soda::quality::is_lossless;
 use libresoda::soda::track::fetch_web_track_v2;
@@ -16,6 +20,9 @@ use libresoda::soda::user_playlist::fetch_pc_me;
 use serde::Serialize;
 
 use crate::lyrics::{parse_raw_or_lrc_lyrics, LyricLineDto};
+use crate::roaming::{
+    fetch_discover_radios, fetch_feed_scenes, fetch_roaming_songs, FeedSceneDto, PlayedInput,
+};
 use crate::stream_proxy::{start_or_reuse_stream, CachedTrackMeta};
 
 #[derive(Serialize)]
@@ -119,6 +126,20 @@ struct TracksPayload {
     offset: usize,
     has_more: bool,
     tracks: Vec<TrackDto>,
+    error: String,
+}
+
+#[derive(Serialize)]
+struct TrackIdsPayload {
+    ok: bool,
+    ids: Vec<String>,
+    error: String,
+}
+
+#[derive(Serialize)]
+struct FeedModesPayload {
+    ok: bool,
+    scenes: Vec<FeedSceneDto>,
     error: String,
 }
 
@@ -396,7 +417,7 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeHandshake
         pointer_bits: usize::BITS as usize,
         engine_version: env!("CARGO_PKG_VERSION"),
         data_dir: dir_str,
-        message: "32-bit libresoda 流式内核就绪",
+        message: "32-bit libresoda v5 引擎就绪",
     };
     to_jstring(&mut env, payload)
 }
@@ -757,6 +778,39 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetRecomm
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetDiscoverRadios<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    let payload = match state::get_engine() {
+        Ok(engine) => match fetch_discover_radios(&engine.soda) {
+            Ok(list) => PlaylistsPayload {
+                ok: true,
+                playlists: list.into_iter().map(map_playlist).collect(),
+                has_more: false,
+                next_cursor: String::new(),
+                error: String::new(),
+            },
+            Err(err) => PlaylistsPayload {
+                ok: false,
+                playlists: Vec::new(),
+                has_more: false,
+                next_cursor: String::new(),
+                error: err,
+            },
+        },
+        Err(err) => PlaylistsPayload {
+            ok: false,
+            playlists: Vec::new(),
+            has_more: false,
+            next_cursor: String::new(),
+            error: err,
+        },
+    };
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeSearchTracks<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -897,6 +951,182 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetPlayli
             playlist_id: pid,
             total: 0,
             offset: start,
+            has_more: false,
+            tracks: Vec::new(),
+            error: err,
+        },
+    };
+
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLikedTrackIds<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    liked_playlist_id: JString<'local>,
+) -> jstring {
+    let pid = read_jstring(&mut env, &liked_playlist_id);
+    let payload = match state::get_engine() {
+        Ok(engine) => {
+            let mut id_set: HashSet<String> = HashSet::new();
+
+            if let Ok(items) = collected_items(&engine.soda, "", 50, &["track"]) {
+                for item in items {
+                    let id = item.id();
+                    if !id.trim().is_empty() {
+                        id_set.insert(id.trim().to_string());
+                    }
+                }
+            }
+
+            if !pid.trim().is_empty() {
+                let songs_res = fetch_playlist_detail_paged(&engine.soda, pid.trim())
+                    .map(|(_, songs)| songs)
+                    .or_else(|_| engine.soda.get_playlist_songs(pid.trim()));
+                if let Ok(songs) = songs_res {
+                    for s in songs.iter().take(500) {
+                        if !s.id.trim().is_empty() {
+                            id_set.insert(s.id.trim().to_string());
+                        }
+                    }
+                }
+            }
+
+            TrackIdsPayload {
+                ok: true,
+                ids: id_set.into_iter().collect(),
+                error: String::new(),
+            }
+        }
+        Err(err) => TrackIdsPayload {
+            ok: false,
+            ids: Vec::new(),
+            error: err,
+        },
+    };
+
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeSetTrackLiked<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    track_id: JString<'local>,
+    liked: jboolean,
+) -> jstring {
+    let tid = read_jstring(&mut env, &track_id);
+    let want_like = liked == JNI_TRUE;
+    if tid.trim().is_empty() {
+        return to_jstring(
+            &mut env,
+            SimpleResult {
+                ok: false,
+                error: String::from("曲目 ID 为空"),
+            },
+        );
+    }
+
+    let payload = match state::get_engine() {
+        Ok(engine) => {
+            let media_ref = [MediaRef::track(tid.trim())];
+            let res = if want_like {
+                collect_media(&engine.soda, &media_ref)
+            } else {
+                uncollect_media(&engine.soda, &media_ref)
+            };
+            match res {
+                Ok(_) => SimpleResult {
+                    ok: true,
+                    error: String::new(),
+                },
+                Err(err) => SimpleResult {
+                    ok: false,
+                    error: format!("红心同步失败: {err}"),
+                },
+            }
+        }
+        Err(err) => SimpleResult {
+            ok: false,
+            error: err,
+        },
+    };
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetFeedModes<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    let payload = match state::get_engine() {
+        Ok(engine) => match fetch_feed_scenes(&engine.soda) {
+            Ok(scenes) => FeedModesPayload {
+                ok: true,
+                scenes,
+                error: String::new(),
+            },
+            Err(err) => FeedModesPayload {
+                ok: false,
+                scenes: Vec::new(),
+                error: err,
+            },
+        },
+        Err(err) => FeedModesPayload {
+            ok: false,
+            scenes: Vec::new(),
+            error: err,
+        },
+    };
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeFetchRoamingTracks<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    scene_mode_id: jlong,
+    sub_queue_type: JString<'local>,
+    played_json: JString<'local>,
+) -> jstring {
+    let sub_type = read_jstring(&mut env, &sub_queue_type);
+    let played_raw = read_jstring(&mut env, &played_json);
+    let played_inputs: Vec<PlayedInput> = if played_raw.trim().is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(&played_raw).unwrap_or_default()
+    };
+
+    let payload = match state::get_engine() {
+        Ok(engine) => match fetch_roaming_songs(&engine.soda, scene_mode_id, &sub_type, &played_inputs) {
+            Ok(songs) => {
+                let total = songs.len();
+                TracksPayload {
+                    ok: true,
+                    playlist_id: format!("roaming:{scene_mode_id}:{sub_type}"),
+                    total,
+                    offset: 0,
+                    has_more: true,
+                    tracks: songs.iter().map(map_track).collect(),
+                    error: String::new(),
+                }
+            }
+            Err(err) => TracksPayload {
+                ok: false,
+                playlist_id: String::from("roaming"),
+                total: 0,
+                offset: 0,
+                has_more: false,
+                tracks: Vec::new(),
+                error: err,
+            },
+        },
+        Err(err) => TracksPayload {
+            ok: false,
+            playlist_id: String::from("roaming"),
+            total: 0,
+            offset: 0,
             has_more: false,
             tracks: Vec::new(),
             error: err,

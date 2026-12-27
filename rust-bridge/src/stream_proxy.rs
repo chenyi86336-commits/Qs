@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use libresoda::soda::crypto::decrypt_stream_with_auth;
 use libresoda::soda::quality::is_lossless;
-use libresoda::DownloadInfo;
+use libresoda::soda::DownloadInfo;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

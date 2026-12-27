@@ -39,6 +39,9 @@ object NativeBridge {
     private external fun nativeGetRecommendPlaylists(): String
 
     @JvmStatic
+    private external fun nativeGetDiscoverRadios(): String
+
+    @JvmStatic
     private external fun nativeSearchTracks(keyword: String): String
 
     @JvmStatic
@@ -47,6 +50,22 @@ object NativeBridge {
         offset: Int,
         limit: Int,
         forceRefresh: Boolean,
+    ): String
+
+    @JvmStatic
+    private external fun nativeGetLikedTrackIds(likedPlaylistId: String): String
+
+    @JvmStatic
+    private external fun nativeSetTrackLiked(trackId: String, liked: Boolean): String
+
+    @JvmStatic
+    private external fun nativeGetFeedModes(): String
+
+    @JvmStatic
+    private external fun nativeFetchRoamingTracks(
+        sceneModeId: Long,
+        subQueueType: String,
+        playedJson: String,
     ): String
 
     @JvmStatic
@@ -185,6 +204,11 @@ object NativeBridge {
         return parsePlaylistsJson(runCatching { nativeGetRecommendPlaylists() }.getOrNull(), "读取推荐歌单异常")
     }
 
+    fun getDiscoverRadios(): PlaylistsPage {
+        loadError?.let { return PlaylistsPage(ok = false, error = "SO 未加载: $it") }
+        return parsePlaylistsJson(runCatching { nativeGetDiscoverRadios() }.getOrNull(), "读取精选电台异常")
+    }
+
     fun searchTracks(keyword: String): TracksPage {
         loadError?.let { return TracksPage(ok = false, error = "SO 未加载: $it") }
         return parseTracksJson(runCatching { nativeSearchTracks(keyword) }.getOrNull(), "search", 0, "搜索异常")
@@ -202,6 +226,94 @@ object NativeBridge {
             playlistId,
             offset,
             "读取曲目异常",
+        )
+    }
+
+    fun getLikedTrackIds(likedPlaylistId: String = ""): TrackIdsResult {
+        loadError?.let { return TrackIdsResult(ok = false, error = "SO 未加载: $it") }
+        return runCatching {
+            val json = JSONObject(nativeGetLikedTrackIds(likedPlaylistId))
+            val arr = json.optJSONArray("ids") ?: JSONArray()
+            val set = HashSet<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i, "").trim()
+                if (id.isNotEmpty()) set.add(id)
+            }
+            TrackIdsResult(
+                ok = json.optBoolean("ok", false),
+                ids = set,
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            TrackIdsResult(ok = false, error = "读取喜欢列表异常: ${t.message}")
+        }
+    }
+
+    fun setTrackLiked(trackId: String, liked: Boolean): SimpleActionResult {
+        loadError?.let { return SimpleActionResult(ok = false, error = "SO 未加载: $it") }
+        return runCatching {
+            val json = JSONObject(nativeSetTrackLiked(trackId, liked))
+            SimpleActionResult(
+                ok = json.optBoolean("ok", false),
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            SimpleActionResult(ok = false, error = "红心同步异常: ${t.message}")
+        }
+    }
+
+    fun getFeedModes(): FeedModesResult {
+        loadError?.let { return FeedModesResult(ok = false, error = "SO 未加载: $it") }
+        return runCatching {
+            val json = JSONObject(nativeGetFeedModes())
+            val arr = json.optJSONArray("scenes") ?: JSONArray()
+            val list = ArrayList<FeedScene>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val text = obj.optString("text", "").trim()
+                if (text.isEmpty()) continue
+                list.add(
+                    FeedScene(
+                        blockTitle = obj.optString("block_title", ""),
+                        entryType = obj.optString("entry_type", ""),
+                        text = text,
+                        sceneModeId = obj.optLong("scene_mode_id", 0L),
+                        subQueueType = obj.optString("sub_queue_type", ""),
+                        coverUrl = obj.optString("cover_url", ""),
+                    )
+                )
+            }
+            FeedModesResult(
+                ok = json.optBoolean("ok", false),
+                scenes = list,
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            FeedModesResult(ok = false, error = "获取漫游场景异常: ${t.message}")
+        }
+    }
+
+    fun fetchRoamingTracks(
+        sceneModeId: Long,
+        subQueueType: String,
+        played: List<PlayedMediaRecord>,
+    ): TracksPage {
+        loadError?.let { return TracksPage(ok = false, error = "SO 未加载: $it") }
+        val arr = JSONArray()
+        for (p in played) {
+            arr.put(
+                JSONObject().apply {
+                    put("media_id", p.mediaId)
+                    put("duration_seconds", p.durationSeconds)
+                    put("played_ms", p.playedMs)
+                }
+            )
+        }
+        return parseTracksJson(
+            runCatching { nativeFetchRoamingTracks(sceneModeId, subQueueType, arr.toString()) }.getOrNull(),
+            "roaming",
+            0,
+            "获取漫游曲目异常",
         )
     }
 

@@ -222,6 +222,7 @@ fun TrackListScreen(
                         track = playingTrack,
                         isPlaying = playbackState.isPlaying,
                         isPreparing = playbackState.isPreparing,
+                        isRoaming = playbackState.isRoaming,
                         onOpenPlayer = onOpenPlayer,
                         onTogglePlayPause = { PlaybackManager.togglePlayPause() },
                     )

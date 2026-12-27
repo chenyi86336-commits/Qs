@@ -5,6 +5,7 @@ import android.media.AudioManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -42,6 +43,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,25 +76,29 @@ import com.qishui.watch.player.EqPreset
 import com.qishui.watch.player.PlayMode
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.player.PlaybackState
+import com.qishui.watch.state.LikedTrackStore
 import com.qishui.watch.ui.components.AccentBadge
 import com.qishui.watch.ui.components.FluidCoverBackground
 import com.qishui.watch.ui.components.QishuiLoadingRing
 import com.qishui.watch.ui.components.RhythmVisualizerBar
 import com.qishui.watch.ui.components.VectorEqIcon
+import com.qishui.watch.ui.components.VectorHeartIcon
 import com.qishui.watch.ui.components.VectorLoopIcon
-import com.qishui.watch.ui.components.VectorLyricsIcon
 import com.qishui.watch.ui.components.VectorNextIcon
 import com.qishui.watch.ui.components.VectorPauseIcon
 import com.qishui.watch.ui.components.VectorPlayIcon
 import com.qishui.watch.ui.components.VectorPrevIcon
 import com.qishui.watch.ui.components.VectorQueueIcon
+import com.qishui.watch.ui.components.VectorRadioIcon
 import com.qishui.watch.ui.components.formatMillis
 import com.qishui.watch.ui.util.rememberCoverBitmap
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun PlayerScreen(
     onOpenQueue: () -> Unit,
+    onOpenRoamingScenes: () -> Unit,
     onBack: () -> Unit,
 ) {
     val state by PlaybackManager.state.collectAsState()
@@ -137,6 +143,7 @@ fun PlayerScreen(
                     state = state,
                     onOpenLyrics = { showLyrics = true },
                     onOpenQueue = onOpenQueue,
+                    onOpenRoamingScenes = onOpenRoamingScenes,
                     onBack = onBack,
                 )
             }
@@ -150,9 +157,11 @@ private fun OpenRippleFlagshipPlayerView(
     state: PlaybackState,
     onOpenLyrics: () -> Unit,
     onOpenQueue: () -> Unit,
+    onOpenRoamingScenes: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
@@ -160,13 +169,16 @@ private fun OpenRippleFlagshipPlayerView(
     var rotaryAccum by remember { mutableFloatStateOf(0f) }
     var transientToast by remember { mutableStateOf("") }
 
-    // 双视觉态：true = 带圆角专辑封面质感态（默认）；false = 极简大按钮盲操态
     var showCoverHero by remember { mutableStateOf(true) }
 
-    // 自绘右侧弧形音量 HUD（替代遮挡画面的系统原生音量框）
     var volumeRatio by remember { mutableFloatStateOf(0.5f) }
     var volumeHudTick by remember { mutableIntStateOf(0) }
     var showVolumeHud by remember { mutableStateOf(false) }
+
+    val likedIds by LikedTrackStore.likedIds.collectAsState()
+    val track = state.currentTrack
+    val isLiked = track != null && track.id in likedIds
+    val heartScale = remember { Animatable(1f) }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -192,7 +204,6 @@ private fun OpenRippleFlagshipPlayerView(
         }
     }
 
-    val track = state.currentTrack
     val coverBitmap = rememberCoverBitmap(track?.cover.orEmpty(), maxSizePx = 160)
     val progress = if (state.durationMs > 0L) {
         (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
@@ -206,6 +217,7 @@ private fun OpenRippleFlagshipPlayerView(
     val liveSubtitle = when {
         transientToast.isNotBlank() -> transientToast
         state.errorMsg.isNotBlank() -> state.errorMsg
+        state.roamingFetching && track == null -> "正在为你挑选漫游曲目..."
         state.isPreparing -> "正在流式解密起播..."
         state.isBuffering -> "正在缓冲音频..."
         activeLyricIndex >= 0 -> state.lyrics[activeLyricIndex].text
@@ -219,7 +231,6 @@ private fun OpenRippleFlagshipPlayerView(
     val tertiaryColor = MaterialTheme.colorScheme.tertiary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
 
-    // OpenRipple 形态可变播放主按钮（播放圆角柔方 / 暂停正圆）
     val playBtnSize = if (showCoverHero) 48.dp else 58.dp
     val playBtnCorner by animateDpAsState(
         targetValue = if (state.isPlaying) {
@@ -249,15 +260,15 @@ private fun OpenRippleFlagshipPlayerView(
         label = "vol_arc",
     )
 
-    // 音质 + 音频链路精简徽标
     val audioChainBadge = state.audioInfo?.let { info ->
         when {
             info.isPreview -> "试听"
             info.isLossless -> "FLAC·Float"
+            state.isRoaming -> "漫游·${info.qualityBadgeLabel()}"
             state.eqPreset == EqPreset.FLAT -> "${info.qualityBadgeLabel()}·Offload"
             else -> "${info.qualityBadgeLabel()}·${state.eqPreset.shortLabel}"
         }
-    }
+    } ?: if (state.isRoaming) state.roamingScene.text else null
 
     Box(
         modifier = Modifier
@@ -287,7 +298,6 @@ private fun OpenRippleFlagshipPlayerView(
             .focusRequester(focusRequester)
             .focusable(),
     ) {
-        // 1. AGSL 实时流体封面动态背景 + 柔和氛围暗层
         FluidCoverBackground(
             primary = primaryColor,
             secondary = secondaryColor,
@@ -295,7 +305,6 @@ private fun OpenRippleFlagshipPlayerView(
             isPlaying = state.isPlaying,
         )
 
-        // 2. 顶部开口的 300° 表圈进度弧（12 点留空给时钟）
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokePx = 2.8.dp.toPx()
             val inset = 5.dp.toPx()
@@ -322,7 +331,6 @@ private fun OpenRippleFlagshipPlayerView(
             }
         }
 
-        // 3. 严格收拢在圆屏安全区内的旗舰播放布局
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -330,7 +338,6 @@ private fun OpenRippleFlagshipPlayerView(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // 顶段：带封面质感头（或纯净文字头）— 轻触封面切换展示模式
             if (showCoverHero) {
                 Row(
                     modifier = Modifier
@@ -339,7 +346,6 @@ private fun OpenRippleFlagshipPlayerView(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    // 高质感圆角专辑封面 + 主色柔光边框 + 呼吸缩放
                     Box(
                         modifier = Modifier
                             .size(44.dp)
@@ -377,7 +383,7 @@ private fun OpenRippleFlagshipPlayerView(
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = track?.name ?: "未选择曲目",
+                            text = track?.name ?: if (state.isRoaming) "私人漫游" else "未选择曲目",
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
@@ -390,7 +396,7 @@ private fun OpenRippleFlagshipPlayerView(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = track?.artist?.ifBlank { "未知歌手" } ?: "请点歌",
+                                text = track?.artist?.ifBlank { "未知歌手" } ?: state.roamingScene.text,
                                 color = Color.White.copy(alpha = 0.72f),
                                 fontSize = 10.sp,
                                 maxLines = 1,
@@ -423,7 +429,7 @@ private fun OpenRippleFlagshipPlayerView(
                         .clickable { showCoverHero = true },
                 ) {
                     Text(
-                        text = track?.name ?: "未选择曲目",
+                        text = track?.name ?: if (state.isRoaming) "私人漫游" else "未选择曲目",
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
@@ -436,7 +442,7 @@ private fun OpenRippleFlagshipPlayerView(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Text(
-                            text = track?.artist?.ifBlank { "未知歌手" } ?: "请点歌",
+                            text = track?.artist?.ifBlank { "未知歌手" } ?: state.roamingScene.text,
                             color = Color.White.copy(alpha = 0.74f),
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -454,7 +460,6 @@ private fun OpenRippleFlagshipPlayerView(
                 }
             }
 
-            // 中段：液态玻璃切歌键 + 形态可变 M3 播放主按钮
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -485,7 +490,7 @@ private fun OpenRippleFlagshipPlayerView(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (state.isPreparing || state.isBuffering) {
+                    if (state.isPreparing || state.isBuffering || (state.roamingFetching && track == null)) {
                         QishuiLoadingRing(
                             size = 24.dp,
                             strokeWidth = 2.8.dp,
@@ -519,7 +524,6 @@ private fun OpenRippleFlagshipPlayerView(
                 }
             }
 
-            // 下段：16 柱极细律动频谱 + 单行实时歌词 + 精准时间 + 零裁切液态玻璃底栏
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth(),
@@ -535,6 +539,7 @@ private fun OpenRippleFlagshipPlayerView(
 
                 Spacer(modifier = Modifier.height(2.dp))
 
+                // 单行实时歌词条（点击直接切入全屏逐字流光歌词）
                 Text(
                     text = liveSubtitle,
                     color = when {
@@ -561,7 +566,7 @@ private fun OpenRippleFlagshipPlayerView(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // 严格收拢在 70% 宽度内的液态玻璃底栏，480x480 圆屏零切角
+                // v5 液态玻璃 4 键黄金安全底栏：红心同步 / 循环或漫游场景 / 音效 EQ / 队列
                 Row(
                     modifier = Modifier
                         .fillMaxWidth(0.70f)
@@ -572,24 +577,75 @@ private fun OpenRippleFlagshipPlayerView(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // 槽位 1：红心喜欢（珊瑚红心跳弹簧动效 + 云端双向同步）
+                    Box(
+                        modifier = Modifier
+                            .size(27.dp)
+                            .clip(CircleShape)
+                            .graphicsLayer {
+                                scaleX = heartScale.value
+                                scaleY = heartScale.value
+                            }
+                            .clickable {
+                                val currentTrack = track ?: return@clickable
+                                LikedTrackStore.toggleLike(currentTrack) { msg ->
+                                    transientToast = msg
+                                }
+                                scope.launch {
+                                    heartScale.snapTo(0.82f)
+                                    heartScale.animateTo(
+                                        targetValue = 1.24f,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessHigh,
+                                        ),
+                                    )
+                                    heartScale.animateTo(
+                                        targetValue = 1.0f,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium,
+                                        ),
+                                    )
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        VectorHeartIcon(
+                            color = if (isLiked) Color(0xFFFF5B79) else Color.White.copy(alpha = 0.85f),
+                            filled = isLiked,
+                            size = 15.dp,
+                        )
+                    }
+
+                    // 槽位 2：漫游模式切换场景 / 歌单模式切换循环
                     Box(
                         modifier = Modifier
                             .size(27.dp)
                             .clip(CircleShape)
                             .clickable {
-                                PlaybackManager.cyclePlayMode()
-                                transientToast = "模式: ${PlaybackManager.state.value.playMode.label}"
+                                if (state.isRoaming) {
+                                    onOpenRoamingScenes()
+                                } else {
+                                    PlaybackManager.cyclePlayMode()
+                                    transientToast = "模式: ${PlaybackManager.state.value.playMode.label}"
+                                }
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        VectorLoopIcon(
-                            color = if (state.playMode == PlayMode.LIST_LOOP) Color.White.copy(alpha = 0.85f) else primaryColor,
-                            isSingle = state.playMode == PlayMode.SINGLE_LOOP,
-                            isShuffle = state.playMode == PlayMode.SHUFFLE,
-                            size = 14.dp,
-                        )
+                        if (state.isRoaming) {
+                            VectorRadioIcon(color = primaryColor, size = 15.dp)
+                        } else {
+                            VectorLoopIcon(
+                                color = if (state.playMode == PlayMode.LIST_LOOP) Color.White.copy(alpha = 0.85f) else primaryColor,
+                                isSingle = state.playMode == PlayMode.SINGLE_LOOP,
+                                isShuffle = state.playMode == PlayMode.SHUFFLE,
+                                size = 14.dp,
+                            )
+                        }
                     }
 
+                    // 槽位 3：5 档原生 EQ 音效
                     Box(
                         modifier = Modifier
                             .size(27.dp)
@@ -606,19 +662,7 @@ private fun OpenRippleFlagshipPlayerView(
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .size(27.dp)
-                            .clip(CircleShape)
-                            .clickable { onOpenLyrics() },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        VectorLyricsIcon(
-                            color = if (state.lyrics.isNotEmpty()) primaryColor else Color.White.copy(alpha = 0.85f),
-                            size = 14.dp,
-                        )
-                    }
-
+                    // 槽位 4：当前播放队列
                     Box(
                         modifier = Modifier
                             .size(27.dp)
@@ -638,7 +682,6 @@ private fun OpenRippleFlagshipPlayerView(
             }
         }
 
-        // 4. 自绘右侧弧形液态玻璃音量条（转表圈浮现，松手 1.6 秒淡出，告别丑陋系统弹窗）
         AnimatedVisibility(
             visible = showVolumeHud,
             enter = fadeIn(animationSpec = tween(140)),
@@ -650,7 +693,6 @@ private fun OpenRippleFlagshipPlayerView(
                     val strokePx = 4.5.dp.toPx()
                     val inset = 12.dp.toPx()
                     val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
-                    // 右侧 -40° ~ +40°（总跨度 80°），从下向上增长
                     drawArc(
                         color = Color(0x55000000),
                         startAngle = -40f,

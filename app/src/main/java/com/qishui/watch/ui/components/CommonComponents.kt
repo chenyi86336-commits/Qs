@@ -35,7 +35,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -154,9 +156,6 @@ fun CoverThumbnail(
     }
 }
 
-/**
- * 3 柱迷你实时音柱（用于正在播放卡片与列表高亮曲目，零录音权限、零隐私绿点）
- */
 @Composable
 fun MiniEqualizerBars(
     isPlaying: Boolean,
@@ -203,9 +202,6 @@ fun MiniEqualizerBars(
     }
 }
 
-/**
- * OpenRipple 风格 16 柱对称律动波形频谱（纯 Canvas 极低功耗，暂停自动柔和沉降）
- */
 @Composable
 fun RhythmVisualizerBar(
     isPlaying: Boolean,
@@ -260,15 +256,12 @@ fun RhythmVisualizerBar(
     }
 }
 
-/**
- * 首页与歌单页顶部的旗舰级「正在播放」迷你控制卡片：
- * 带封面缩略图 + 实时跳动音柱 + 右侧独立播停键（不进播放页即可直接暂停/继续）。
- */
 @Composable
 fun NowPlayingMiniCard(
     track: TrackItem,
     isPlaying: Boolean,
     isPreparing: Boolean,
+    isRoaming: Boolean,
     onOpenPlayer: () -> Unit,
     onTogglePlayPause: () -> Unit,
     modifier: Modifier = Modifier,
@@ -311,6 +304,9 @@ fun NowPlayingMiniCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                if (isRoaming) {
+                    AccentBadge(label = "漫游")
+                }
             }
             Spacer(modifier = Modifier.height(1.dp))
             Text(
@@ -346,9 +342,6 @@ fun NowPlayingMiniCard(
     }
 }
 
-/**
- * 严格按毫秒格式化时间（彻底杜绝 278:55 / 35:46 异常）。
- */
 fun formatMillis(ms: Long): String {
     if (ms <= 0L) return "0:00"
     val totalSec = ms / 1000L
@@ -360,6 +353,66 @@ fun formatMillis(ms: Long): String {
 fun formatTrackDuration(durationMs: Long): String {
     if (durationMs <= 0L) return ""
     return formatMillis(durationMs)
+}
+
+@Composable
+fun VectorHeartIcon(
+    color: Color,
+    filled: Boolean,
+    size: Dp = 15.dp,
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.50f, h * 0.86f)
+            cubicTo(w * 0.14f, h * 0.62f, w * 0.08f, h * 0.34f, w * 0.24f, h * 0.20f)
+            cubicTo(w * 0.35f, h * 0.11f, w * 0.46f, h * 0.18f, w * 0.50f, h * 0.29f)
+            cubicTo(w * 0.54f, h * 0.18f, w * 0.65f, h * 0.11f, w * 0.76f, h * 0.20f)
+            cubicTo(w * 0.92f, h * 0.34f, w * 0.86f, h * 0.62f, w * 0.50f, h * 0.86f)
+            close()
+        }
+        if (filled) {
+            drawPath(path = path, color = color, style = Fill)
+        } else {
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+    }
+}
+
+@Composable
+fun VectorRadioIcon(
+    color: Color,
+    size: Dp = 15.dp,
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.10f
+        drawCircle(color = color, radius = w * 0.12f, center = Offset(w * 0.50f, h * 0.54f))
+        drawArc(
+            color = color,
+            startAngle = -150f,
+            sweepAngle = 120f,
+            useCenter = false,
+            topLeft = Offset(w * 0.26f, h * 0.30f),
+            size = Size(w * 0.48f, h * 0.48f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        drawArc(
+            color = color.copy(alpha = 0.72f),
+            startAngle = -150f,
+            sweepAngle = 120f,
+            useCenter = false,
+            topLeft = Offset(w * 0.10f, h * 0.14f),
+            size = Size(w * 0.80f, h * 0.80f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+    }
 }
 
 @Composable
@@ -499,17 +552,5 @@ fun VectorLoopIcon(color: Color, isSingle: Boolean = false, isShuffle: Boolean =
                 drawCircle(color = color, radius = w * 0.10f, center = Offset(w * 0.50f, h * 0.50f))
             }
         }
-    }
-}
-
-@Composable
-fun VectorLyricsIcon(color: Color, size: Dp = 15.dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val stroke = h * 0.11f
-        drawLine(color, Offset(w * 0.20f, h * 0.26f), Offset(w * 0.80f, h * 0.26f), stroke, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.86f, h * 0.50f), stroke * 1.25f, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.26f, h * 0.74f), Offset(w * 0.74f, h * 0.74f), stroke, StrokeCap.Round)
     }
 }

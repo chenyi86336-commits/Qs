@@ -1,6 +1,7 @@
 package com.qishui.watch.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,14 +53,18 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.AccountInfo
+import com.qishui.watch.bridge.FeedScene
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.PlaylistItem
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.LibraryStateStore
+import com.qishui.watch.state.LikedTrackStore
 import com.qishui.watch.ui.components.AccentBadge
 import com.qishui.watch.ui.components.CoverThumbnail
+import com.qishui.watch.ui.components.MiniEqualizerBars
 import com.qishui.watch.ui.components.NowPlayingMiniCard
 import com.qishui.watch.ui.components.QishuiLoadingRing
+import com.qishui.watch.ui.components.VectorPlayIcon
 import com.qishui.watch.ui.theme.DynamicColorExtractor
 import com.qishui.watch.ui.theme.ThemePreset
 import com.qishui.watch.ui.util.rememberCoverBitmap
@@ -70,7 +76,10 @@ import kotlinx.coroutines.withContext
 fun HomePlaylistScreen(
     account: AccountInfo?,
     currentPreset: ThemePreset,
+    selectedRoamingScene: FeedScene,
     onSelectPlaylist: (PlaylistItem) -> Unit,
+    onStartRoaming: (FeedScene) -> Unit,
+    onOpenRoamingScenes: () -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenThemePicker: () -> Unit,
@@ -87,6 +96,7 @@ fun HomePlaylistScreen(
     val scope = rememberCoroutineScope()
     val playbackState by PlaybackManager.state.collectAsState()
 
+    // 0 = 我的, 1 = 发现（精选电台 + 推荐歌单）
     var activeTab by remember { mutableIntStateOf(0) }
 
     var playlists by remember { mutableStateOf(LibraryStateStore.myPlaylists) }
@@ -96,9 +106,10 @@ fun HomePlaylistScreen(
     var nextCursor by remember { mutableStateOf(LibraryStateStore.myPlaylistsNextCursor) }
     var errorMy by remember { mutableStateOf("") }
 
+    var discoverRadios by remember { mutableStateOf(LibraryStateStore.discoverRadios) }
     var recommendList by remember { mutableStateOf(LibraryStateStore.recommendPlaylists) }
-    var loadingRec by remember { mutableStateOf(false) }
-    var errorRec by remember { mutableStateOf("") }
+    var loadingDiscover by remember { mutableStateOf(false) }
+    var errorDiscover by remember { mutableStateOf("") }
 
     DisposableEffect(listState) {
         onDispose {
@@ -113,6 +124,7 @@ fun HomePlaylistScreen(
             hasMore = LibraryStateStore.myPlaylistsHasMore
             nextCursor = LibraryStateStore.myPlaylistsNextCursor
             loadingMy = false
+            LikedTrackStore.warmUp(playlists)
             return
         }
         scope.launch {
@@ -132,28 +144,38 @@ fun HomePlaylistScreen(
                 LibraryStateStore.myPlaylistsHasMore = page.hasMore
                 LibraryStateStore.myPlaylistsNextCursor = page.nextCursor
                 LibraryStateStore.myPlaylistsLoaded = true
+                LikedTrackStore.warmUp(page.playlists)
             } else {
                 errorMy = page.error.ifBlank { "拉取歌单失败" }
             }
         }
     }
 
-    fun loadRecommendPlaylists(force: Boolean) {
-        if (!force && LibraryStateStore.recommendLoaded && LibraryStateStore.recommendPlaylists.isNotEmpty()) {
+    fun loadDiscover(force: Boolean) {
+        if (!force && LibraryStateStore.discoverLoaded && (discoverRadios.isNotEmpty() || recommendList.isNotEmpty())) {
+            discoverRadios = LibraryStateStore.discoverRadios
             recommendList = LibraryStateStore.recommendPlaylists
             return
         }
         scope.launch {
-            loadingRec = true
-            errorRec = ""
-            val page = withContext(Dispatchers.IO) { NativeBridge.getRecommendPlaylists() }
-            loadingRec = false
-            if (page.ok) {
-                recommendList = page.playlists
-                LibraryStateStore.recommendPlaylists = page.playlists
-                LibraryStateStore.recommendLoaded = true
+            loadingDiscover = true
+            errorDiscover = ""
+            val radiosPage = withContext(Dispatchers.IO) { NativeBridge.getDiscoverRadios() }
+            val recPage = withContext(Dispatchers.IO) { NativeBridge.getRecommendPlaylists() }
+            loadingDiscover = false
+
+            if (radiosPage.ok) {
+                discoverRadios = radiosPage.playlists
+                LibraryStateStore.discoverRadios = radiosPage.playlists
+            }
+            if (recPage.ok) {
+                recommendList = recPage.playlists
+                LibraryStateStore.recommendPlaylists = recPage.playlists
+            }
+            if (radiosPage.ok || recPage.ok) {
+                LibraryStateStore.discoverLoaded = true
             } else {
-                errorRec = page.error.ifBlank { "拉取推荐歌单失败" }
+                errorDiscover = recPage.error.ifBlank { radiosPage.error.ifBlank { "拉取发现内容失败" } }
             }
         }
     }
@@ -183,12 +205,14 @@ fun HomePlaylistScreen(
     LaunchedEffect(Unit) {
         if (!LibraryStateStore.myPlaylistsLoaded) {
             loadMyPlaylists(force = false)
+        } else {
+            LikedTrackStore.warmUp(LibraryStateStore.myPlaylists)
         }
     }
 
     LaunchedEffect(activeTab) {
-        if (activeTab == 1 && !LibraryStateStore.recommendLoaded) {
-            loadRecommendPlaylists(force = false)
+        if (activeTab == 1 && !LibraryStateStore.discoverLoaded) {
+            loadDiscover(force = false)
         }
     }
 
@@ -206,10 +230,6 @@ fun HomePlaylistScreen(
         }
     }
 
-    val shownPlaylists = if (activeTab == 0) playlists else recommendList
-    val isLoading = if (activeTab == 0) loadingMy else loadingRec
-    val activeError = if (activeTab == 0) errorMy else errorRec
-
     ScreenScaffold(
         scrollState = listState,
         contentPadding = PaddingValues(
@@ -221,7 +241,7 @@ fun HomePlaylistScreen(
         edgeButton = {
             EdgeButton(
                 onClick = {
-                    if (activeTab == 0) loadMyPlaylists(force = true) else loadRecommendPlaylists(force = true)
+                    if (activeTab == 0) loadMyPlaylists(force = true) else loadDiscover(force = true)
                 },
                 buttonSize = EdgeButtonSize.Small,
                 colors = ButtonDefaults.buttonColors(
@@ -230,7 +250,7 @@ fun HomePlaylistScreen(
                 ),
             ) {
                 Text(
-                    text = if (activeTab == 0) "刷新歌单" else "刷新推荐",
+                    text = if (activeTab == 0) "刷新歌单" else "刷新发现",
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -278,6 +298,7 @@ fun HomePlaylistScreen(
                 }
             }
 
+            // 顶部三胶囊：我的 | 发现 | 搜歌
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -289,7 +310,7 @@ fun HomePlaylistScreen(
                         onClick = { activeTab = 0 },
                     )
                     HomeTabPill(
-                        label = "推荐",
+                        label = "发现",
                         selected = activeTab == 1,
                         onClick = { activeTab = 1 },
                     )
@@ -301,68 +322,78 @@ fun HomePlaylistScreen(
                 }
             }
 
-            // 旗舰迷你播放卡片：带封面 + 跳动音柱 + 独立播停按钮
+            // 正在播放迷你控制卡片
             playbackState.currentTrack?.let { playingTrack ->
                 item {
                     NowPlayingMiniCard(
                         track = playingTrack,
                         isPlaying = playbackState.isPlaying,
                         isPreparing = playbackState.isPreparing,
+                        isRoaming = playbackState.isRoaming,
                         onOpenPlayer = onOpenPlayer,
                         onTogglePlayPause = { PlaybackManager.togglePlayPause() },
                     )
                 }
             }
 
-            if (isLoading) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(74.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            QishuiLoadingRing(size = 26.dp)
-                            Spacer(modifier = Modifier.height(6.dp))
+            // 首屏流光「私人漫游」Hero 卡片（我的 & 发现均置顶随时一键开听）
+            item {
+                RoamingHeroCard(
+                    scene = selectedRoamingScene,
+                    isRoamingActive = playbackState.isRoaming && playbackState.isPlaying,
+                    isLoading = playbackState.roamingFetching && playbackState.currentTrack == null,
+                    onPlayRoaming = { onStartRoaming(selectedRoamingScene) },
+                    onPickScene = onOpenRoamingScenes,
+                )
+            }
+
+            if (activeTab == 0) {
+                if (loadingMy) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                QishuiLoadingRing(size = 24.dp)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "正在同步汽水歌单...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                } else if (errorMy.isNotBlank() && playlists.isEmpty()) {
+                    item {
+                        Card(
+                            onClick = { loadMyPlaylists(true) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            ),
+                        ) {
                             Text(
-                                text = if (activeTab == 0) "正在同步汽水歌单..." else "正在获取推荐歌单...",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = "加载失败（点此重试）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = errorMy,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-                }
-            } else if (activeError.isNotBlank() && shownPlaylists.isEmpty()) {
-                item {
-                    Card(
-                        onClick = {
-                            if (activeTab == 0) loadMyPlaylists(true) else loadRecommendPlaylists(true)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        ),
-                    ) {
-                        Text(
-                            text = "加载失败（点此重试）",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = activeError,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (activeTab == 0) {
                     item {
                         Button(
                             onClick = onNeedRelogin,
@@ -375,104 +406,266 @@ fun HomePlaylistScreen(
                             Text("重新扫码登录")
                         }
                     }
-                }
-            } else if (shownPlaylists.isEmpty()) {
-                item {
-                    Card(
-                        onClick = {
-                            if (activeTab == 0) loadMyPlaylists(true) else loadRecommendPlaylists(true)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        ),
-                    ) {
-                        Text(
-                            text = if (activeTab == 0) "暂未发现个人歌单" else "暂无推荐歌单",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "点下方刷新按钮重试。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            } else {
-                items(
-                    items = shownPlaylists,
-                    key = { "${activeTab}_${it.id.ifBlank { it.name }}" },
-                ) { playlist ->
-                    val coverBmp = rememberCoverBitmap(playlist.cover)
-                    Card(
-                        onClick = { onSelectPlaylist(playlist) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        ),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            CoverThumbnail(
-                                bitmap = coverBmp,
-                                fallbackText = "♪",
-                                size = 38.dp,
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = playlist.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                val sub = buildString {
-                                    if (playlist.trackCount > 0) {
-                                        append("${playlist.trackCount} 首")
-                                    }
-                                    if (playlist.creator.isNotBlank()) {
-                                        if (isNotEmpty()) append(" · ")
-                                        append(playlist.creator)
-                                    }
-                                }.ifBlank { "点击查看曲目" }
-                                Text(
-                                    text = sub,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (activeTab == 0 && hasMore) {
+                } else if (playlists.isEmpty()) {
                     item {
-                        Button(
-                            onClick = { loadMoreMy() },
-                            enabled = !loadingMore,
+                        Card(
+                            onClick = { loadMyPlaylists(true) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec),
                             transformation = SurfaceTransformation(transformationSpec),
-                            colors = ButtonDefaults.filledTonalButtonColors(),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            ),
                         ) {
-                            Text(if (loadingMore) "正在加载..." else "加载更多歌单")
+                            Text(
+                                text = "暂未发现个人歌单",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "点上方私人漫游或下方刷新重试。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    items(
+                        items = playlists,
+                        key = { "my_${it.id.ifBlank { it.name }}" },
+                    ) { playlist ->
+                        val coverBmp = rememberCoverBitmap(playlist.cover)
+                        Card(
+                            onClick = { onSelectPlaylist(playlist) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            ),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                CoverThumbnail(
+                                    bitmap = coverBmp,
+                                    fallbackText = "♪",
+                                    size = 38.dp,
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = playlist.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    val sub = buildString {
+                                        if (playlist.trackCount > 0) {
+                                            append("${playlist.trackCount} 首")
+                                        }
+                                        if (playlist.creator.isNotBlank()) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append(playlist.creator)
+                                        }
+                                    }.ifBlank { "点击查看曲目" }
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasMore) {
+                        item {
+                            Button(
+                                onClick = { loadMoreMy() },
+                                enabled = !loadingMore,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                                transformation = SurfaceTransformation(transformationSpec),
+                                colors = ButtonDefaults.filledTonalButtonColors(),
+                            ) {
+                                Text(if (loadingMore) "正在加载..." else "加载更多歌单")
+                            }
+                        }
+                    }
+                }
+            } else {
+                // 发现 Tab：精选电台 + 推荐歌单
+                if (loadingDiscover) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                QishuiLoadingRing(size = 24.dp)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "正在获取电台与推荐...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                } else if (errorDiscover.isNotBlank() && discoverRadios.isEmpty() && recommendList.isEmpty()) {
+                    item {
+                        Card(
+                            onClick = { loadDiscover(true) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            ),
+                        ) {
+                            Text(
+                                text = "发现页加载失败（点此重试）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = errorDiscover,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                } else {
+                    if (discoverRadios.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "精选电台",
+                                color = MaterialTheme.colorScheme.secondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 2.dp, start = 6.dp),
+                            )
+                        }
+                        items(
+                            items = discoverRadios,
+                            key = { "radio_${it.id.ifBlank { it.name }}" },
+                        ) { radio ->
+                            val coverBmp = rememberCoverBitmap(radio.cover)
+                            Card(
+                                onClick = { onSelectPlaylist(radio) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                                transformation = SurfaceTransformation(transformationSpec),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    CoverThumbnail(
+                                        bitmap = coverBmp,
+                                        fallbackText = "≈",
+                                        size = 36.dp,
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = radio.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = if (radio.trackCount > 0) "电台 · ${radio.trackCount} 首" else "精选电台",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (recommendList.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "推荐歌单",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 4.dp, start = 6.dp),
+                            )
+                        }
+                        items(
+                            items = recommendList,
+                            key = { "rec_${it.id.ifBlank { it.name }}" },
+                        ) { playlist ->
+                            val coverBmp = rememberCoverBitmap(playlist.cover)
+                            Card(
+                                onClick = { onSelectPlaylist(playlist) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                                transformation = SurfaceTransformation(transformationSpec),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    CoverThumbnail(
+                                        bitmap = coverBmp,
+                                        fallbackText = "♪",
+                                        size = 36.dp,
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = playlist.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val sub = if (playlist.trackCount > 0) "${playlist.trackCount} 首" else "推荐歌单"
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -530,6 +723,113 @@ fun HomePlaylistScreen(
                 ) {
                     Text("音质、音效与账号设置")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoamingHeroCard(
+    scene: FeedScene,
+    isRoamingActive: Boolean,
+    isLoading: Boolean,
+    onPlayRoaming: () -> Unit,
+    onPickScene: () -> Unit,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val onPrimary = MaterialTheme.colorScheme.onPrimary
+    val pContainer = MaterialTheme.colorScheme.primaryContainer
+    val sContainer = MaterialTheme.colorScheme.secondaryContainer
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(pContainer, sContainer),
+                )
+            )
+            .border(0.9.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+            .clickable(onClick = onPlayRoaming)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(Color(0x33000000)),
+            contentAlignment = Alignment.Center,
+        ) {
+            MiniEqualizerBars(
+                isPlaying = isRoamingActive,
+                color = primary,
+                width = 14.dp,
+                height = 12.dp,
+            )
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "私人漫游",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = scene.text,
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0x55000000))
+                        .clickable(onClick = onPickScene)
+                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                ) {
+                    Text(
+                        text = "换场景",
+                        color = primary,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(primary)
+                .clickable(onClick = onPlayRoaming),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isLoading) {
+                QishuiLoadingRing(
+                    size = 14.dp,
+                    strokeWidth = 2.dp,
+                    color = onPrimary,
+                    trackColor = onPrimary.copy(alpha = 0.25f),
+                )
+            } else {
+                VectorPlayIcon(color = onPrimary, size = 14.dp)
             }
         }
     }

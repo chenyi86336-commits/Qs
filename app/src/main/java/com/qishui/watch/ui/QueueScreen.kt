@@ -85,12 +85,16 @@ fun QueueScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "播放队列",
+                            text = if (state.isRoaming) "漫游队列" else "播放队列",
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "${state.queue.size} 首 · ${state.playMode.label}",
+                            text = if (state.isRoaming) {
+                                "${state.roamingScene.text} · ${state.queue.size} 首"
+                            } else {
+                                "${state.queue.size} 首 · ${state.playMode.label}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

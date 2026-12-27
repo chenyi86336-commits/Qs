@@ -37,6 +37,7 @@ import com.qishui.watch.bridge.EngineInitResult
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.LibraryStateStore
+import com.qishui.watch.state.LikedTrackStore
 import com.qishui.watch.ui.theme.ThemePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -260,7 +261,7 @@ fun SettingsScreen(
 
             item {
                 val kernelText = listOf(
-                    "内核: libresoda v${engineInfo?.engineVersion ?: "0.4.0"} (流式+Float)",
+                    "内核: libresoda v${engineInfo?.engineVersion ?: "0.5.0"} (流式+Float)",
                     "架构: ${engineInfo?.arch ?: "arm"} (${engineInfo?.pointerBits ?: 32}-bit)",
                     "签名: $signShort",
                 ).joinToString(separator = "\n")
@@ -291,6 +292,7 @@ fun SettingsScreen(
                             scope.launch {
                                 PlaybackManager.stopAndReset()
                                 LibraryStateStore.clearAll()
+                                LikedTrackStore.clear()
                                 withContext(Dispatchers.IO) { NativeBridge.logout() }
                                 onLoggedOut()
                             }

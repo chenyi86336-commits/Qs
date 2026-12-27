@@ -1,5 +1,6 @@
 package com.qishui.watch.state
 
+import com.qishui.watch.bridge.FeedScene
 import com.qishui.watch.bridge.PlaylistItem
 import com.qishui.watch.bridge.TrackItem
 
@@ -12,10 +13,6 @@ data class CachedPlaylistTracks(
     val scrollOffset: Int = 0,
 )
 
-/**
- * 全局进程内歌单与滚动锚点缓存：
- * 彻底杜绝「歌单深滑点歌 -> 右滑退出播放页 -> 重新加载并弹回顶部」的问题。
- */
 object LibraryStateStore {
     var myPlaylists: List<PlaylistItem> = emptyList()
     var myPlaylistsLoaded: Boolean = false
@@ -24,13 +21,30 @@ object LibraryStateStore {
     var homeScrollIndex: Int = 0
     var homeScrollOffset: Int = 0
 
+    var discoverRadios: List<PlaylistItem> = emptyList()
     var recommendPlaylists: List<PlaylistItem> = emptyList()
-    var recommendLoaded: Boolean = false
+    var discoverLoaded: Boolean = false
+
+    var feedScenes: List<FeedScene> = emptyList()
+    var feedScenesLoaded: Boolean = false
+    var selectedRoamingScene: FeedScene = FeedScene.DEFAULT
+
+    var likedPlaylistId: String = ""
 
     var searchQuery: String = ""
     var searchResults: List<TrackItem> = emptyList()
 
     private val playlistTracksMap = LinkedHashMap<String, CachedPlaylistTracks>()
+
+    fun detectLikedPlaylistId(playlists: List<PlaylistItem>): String {
+        val matched = playlists.firstOrNull { pl ->
+            pl.name.contains("我喜欢") || pl.name.contains("喜欢的音乐") || pl.name.contains("喜欢")
+        }
+        if (matched != null) {
+            likedPlaylistId = matched.id
+        }
+        return likedPlaylistId
+    }
 
     fun getPlaylistTracks(playlistId: String): CachedPlaylistTracks {
         return playlistTracksMap[playlistId] ?: CachedPlaylistTracks()
@@ -54,6 +68,23 @@ object LibraryStateStore {
         )
     }
 
+    fun syncLikedPlaylistCache(track: TrackItem, liked: Boolean) {
+        val pid = likedPlaylistId
+        if (pid.isBlank()) return
+        val cached = playlistTracksMap[pid] ?: return
+        if (!cached.loaded) return
+        val updatedTracks = if (liked) {
+            if (cached.tracks.any { it.id == track.id }) cached.tracks else listOf(track) + cached.tracks
+        } else {
+            cached.tracks.filterNot { it.id == track.id }
+        }
+        val delta = updatedTracks.size - cached.tracks.size
+        playlistTracksMap[pid] = cached.copy(
+            tracks = updatedTracks,
+            total = (cached.total + delta).coerceAtLeast(updatedTracks.size),
+        )
+    }
+
     fun clearAll() {
         myPlaylists = emptyList()
         myPlaylistsLoaded = false
@@ -61,8 +92,13 @@ object LibraryStateStore {
         myPlaylistsNextCursor = ""
         homeScrollIndex = 0
         homeScrollOffset = 0
+        discoverRadios = emptyList()
         recommendPlaylists = emptyList()
-        recommendLoaded = false
+        discoverLoaded = false
+        feedScenes = emptyList()
+        feedScenesLoaded = false
+        selectedRoamingScene = FeedScene.DEFAULT
+        likedPlaylistId = ""
         searchQuery = ""
         searchResults = emptyList()
         playlistTracksMap.clear()

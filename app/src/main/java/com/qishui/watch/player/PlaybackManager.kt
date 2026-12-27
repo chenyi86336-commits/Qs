@@ -11,10 +11,13 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.qishui.watch.bridge.FeedScene
 import com.qishui.watch.bridge.LyricLine
 import com.qishui.watch.bridge.NativeBridge
+import com.qishui.watch.bridge.PlayedMediaRecord
 import com.qishui.watch.bridge.PreparedAudio
 import com.qishui.watch.bridge.TrackItem
+import com.qishui.watch.state.LibraryStateStore
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +41,9 @@ data class PlaybackState(
     val currentIndex: Int = -1,
     val playMode: PlayMode = PlayMode.LIST_LOOP,
     val eqPreset: EqPreset = EqPreset.FLAT,
+    val isRoaming: Boolean = false,
+    val roamingScene: FeedScene = FeedScene.DEFAULT,
+    val roamingFetching: Boolean = false,
     val isPlaying: Boolean = false,
     val isPreparing: Boolean = false,
     val isBuffering: Boolean = false,
@@ -64,9 +70,12 @@ object PlaybackManager {
     private var prepareJob: Job? = null
     private var lyricsJob: Job? = null
     private var prefetchJob: Job? = null
+    private var roamingJob: Job? = null
     private var prefetchedForTrackId: String = ""
     private var pendingMediaItem: MediaItem? = null
     private var eqCallback: ((EqPreset) -> Unit)? = null
+
+    private val playedHistory = ArrayDeque<PlayedMediaRecord>()
 
     fun bindServiceCallbacks(onEqChanged: (EqPreset) -> Unit) {
         eqCallback = onEqChanged
@@ -140,15 +149,70 @@ object PlaybackManager {
 
     fun playQueue(tracks: List<TrackItem>, startIndex: Int) {
         if (tracks.isEmpty()) return
+        roamingJob?.cancel()
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
         _state.update {
             it.copy(
                 queue = tracks,
                 currentIndex = safeIndex,
+                isRoaming = false,
+                roamingFetching = false,
                 errorMsg = "",
             )
         }
         loadAndPlayCurrent()
+    }
+
+    /**
+     * 启动汽水「私人漫游」无线电台（支持指定官方场景，自动无限续拉队列）
+     */
+    fun startRoaming(scene: FeedScene = LibraryStateStore.selectedRoamingScene) {
+        LibraryStateStore.selectedRoamingScene = scene
+        roamingJob?.cancel()
+        prepareJob?.cancel()
+        lyricsJob?.cancel()
+
+        _state.update {
+            it.copy(
+                isRoaming = true,
+                roamingScene = scene,
+                roamingFetching = true,
+                isPreparing = true,
+                errorMsg = "",
+            )
+        }
+
+        roamingJob = scope.launch {
+            val recentPlayed = playedHistory.toList()
+            val page = withContext(Dispatchers.IO) {
+                NativeBridge.fetchRoamingTracks(
+                    sceneModeId = scene.sceneModeId,
+                    subQueueType = scene.subQueueType,
+                    played = recentPlayed,
+                )
+            }
+            if (page.ok && page.tracks.isNotEmpty()) {
+                _state.update {
+                    it.copy(
+                        queue = page.tracks,
+                        currentIndex = 0,
+                        isRoaming = true,
+                        roamingScene = scene,
+                        roamingFetching = false,
+                        errorMsg = "",
+                    )
+                }
+                loadAndPlayCurrent()
+            } else {
+                _state.update {
+                    it.copy(
+                        isPreparing = false,
+                        roamingFetching = false,
+                        errorMsg = page.error.ifBlank { "漫游曲目拉取失败，请重试" },
+                    )
+                }
+            }
+        }
     }
 
     fun playIndexInQueue(index: Int) {
@@ -160,8 +224,10 @@ object PlaybackManager {
             }
             return
         }
+        recordCurrentAsPlayed()
         _state.update { it.copy(currentIndex = index, errorMsg = "") }
         loadAndPlayCurrent()
+        maybeAppendRoamingQueue()
     }
 
     fun togglePlayPause() {
@@ -170,6 +236,8 @@ object PlaybackManager {
             appContext?.let { ensureConnected(it) }
             if (_state.value.currentTrack != null && !_state.value.isPreparing) {
                 loadAndPlayCurrent()
+            } else if (_state.value.isRoaming && !_state.value.roamingFetching) {
+                startRoaming(_state.value.roamingScene)
             }
             return
         }
@@ -190,7 +258,26 @@ object PlaybackManager {
     fun skipNext(autoAdvance: Boolean = false) {
         val current = _state.value
         val size = current.queue.size
-        if (size == 0) return
+        if (size == 0) {
+            if (current.isRoaming && !current.roamingFetching) {
+                startRoaming(current.roamingScene)
+            }
+            return
+        }
+
+        recordCurrentAsPlayed()
+
+        if (current.isRoaming) {
+            if (current.currentIndex + 1 < size) {
+                _state.update { it.copy(currentIndex = current.currentIndex + 1, errorMsg = "") }
+                loadAndPlayCurrent()
+                maybeAppendRoamingQueue()
+            } else {
+                // 已在漫游队尾：直接拉取下一批新歌无缝续播
+                startRoaming(current.roamingScene)
+            }
+            return
+        }
 
         val nextIdx = computeNextIndex(current, autoAdvance)
         _state.update { it.copy(currentIndex = nextIdx, errorMsg = "") }
@@ -246,7 +333,6 @@ object PlaybackManager {
             )
         }
 
-        // 播满 15 秒后在后台静默预取下一首，实现切歌/自动连播近乎零等待
         if (ctrl.isPlaying && pos >= 15_000L && currentTrackId.isNotBlank() && prefetchedForTrackId != currentTrackId) {
             prefetchedForTrackId = currentTrackId
             triggerNextTrackPrefetch()
@@ -254,8 +340,11 @@ object PlaybackManager {
     }
 
     fun retryCurrent() {
-        if (_state.value.currentTrack != null) {
+        val cur = _state.value
+        if (cur.currentTrack != null) {
             loadAndPlayCurrent()
+        } else if (cur.isRoaming) {
+            startRoaming(cur.roamingScene)
         }
     }
 
@@ -263,11 +352,70 @@ object PlaybackManager {
         prepareJob?.cancel()
         lyricsJob?.cancel()
         prefetchJob?.cancel()
+        roamingJob?.cancel()
         prefetchedForTrackId = ""
         pendingMediaItem = null
+        playedHistory.clear()
         controller?.stop()
         controller?.clearMediaItems()
         _state.value = PlaybackState(eqPreset = _state.value.eqPreset)
+    }
+
+    private fun recordCurrentAsPlayed() {
+        val cur = _state.value
+        val track = cur.currentTrack ?: return
+        if (track.id.isBlank()) return
+        val durSec = (cur.durationMs / 1000L).coerceAtLeast(0L)
+        playedHistory.addLast(
+            PlayedMediaRecord(
+                mediaId = track.id,
+                durationSeconds = durSec,
+                playedMs = cur.positionMs.coerceAtLeast(0L),
+            )
+        )
+        while (playedHistory.size > 30) {
+            playedHistory.removeFirst()
+        }
+    }
+
+    private fun maybeAppendRoamingQueue() {
+        val cur = _state.value
+        if (!cur.isRoaming || cur.roamingFetching) return
+        if (cur.queue.size - 1 - cur.currentIndex > 2) return
+
+        val scene = cur.roamingScene
+        _state.update { it.copy(roamingFetching = true) }
+
+        roamingJob = scope.launch {
+            val recentPlayed = playedHistory.toList() + cur.queue.takeLast(10).map {
+                PlayedMediaRecord(it.id, (it.durationMs / 1000L).coerceAtLeast(0L), 0L)
+            }
+            val page = withContext(Dispatchers.IO) {
+                NativeBridge.fetchRoamingTracks(
+                    sceneModeId = scene.sceneModeId,
+                    subQueueType = scene.subQueueType,
+                    played = recentPlayed,
+                )
+            }
+            _state.update { stateNow ->
+                if (!stateNow.isRoaming || stateNow.roamingScene != scene) {
+                    stateNow.copy(roamingFetching = false)
+                } else if (page.ok && page.tracks.isNotEmpty()) {
+                    val existing = stateNow.queue.map { it.id }.toHashSet()
+                    val fresh = page.tracks.filter { it.id.isNotBlank() && it.id !in existing }
+                    val merged = (stateNow.queue + fresh).takeLast(60)
+                    val trimmedCount = (stateNow.queue.size + fresh.size) - merged.size
+                    val adjustedIndex = (stateNow.currentIndex - trimmedCount).coerceIn(0, (merged.lastIndex).coerceAtLeast(0))
+                    stateNow.copy(
+                        queue = merged,
+                        currentIndex = adjustedIndex,
+                        roamingFetching = false,
+                    )
+                } else {
+                    stateNow.copy(roamingFetching = false)
+                }
+            }
+        }
     }
 
     private fun computeNextIndex(current: PlaybackState, autoAdvance: Boolean): Int {
@@ -288,7 +436,8 @@ object PlaybackManager {
 
     private fun triggerNextTrackPrefetch() {
         val current = _state.value
-        if (current.queue.size <= 1 || current.playMode == PlayMode.SINGLE_LOOP) return
+        if (current.queue.size <= 1) return
+        if (!current.isRoaming && current.playMode == PlayMode.SINGLE_LOOP) return
         val nextIdx = (current.currentIndex + 1) % current.queue.size
         val nextTrack = current.queue.getOrNull(nextIdx) ?: return
         if (nextTrack.id == current.currentTrack?.id) return
@@ -323,7 +472,6 @@ object PlaybackManager {
             )
         }
 
-        // 并行拉取原始逐字歌词
         lyricsJob = scope.launch {
             val lrcRes = withContext(Dispatchers.IO) {
                 NativeBridge.getLyrics(track.id)
@@ -338,7 +486,6 @@ object PlaybackManager {
             }
         }
 
-        // 快速解析直链并启动 127.0.0.1 边下边解渐进流（或直接命中缓存秒播）
         prepareJob = scope.launch {
             val prepared = withContext(Dispatchers.IO) {
                 NativeBridge.prepareTrackAudio(track.id)

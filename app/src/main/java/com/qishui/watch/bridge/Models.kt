@@ -58,6 +58,11 @@ data class AccountInfo(
     val error: String = "",
 )
 
+data class SimpleActionResult(
+    val ok: Boolean,
+    val error: String = "",
+)
+
 data class PlaylistItem(
     val id: String,
     val name: String,
@@ -95,6 +100,44 @@ data class TracksPage(
     val hasMore: Boolean = false,
     val tracks: List<TrackItem> = emptyList(),
     val error: String = "",
+)
+
+data class TrackIdsResult(
+    val ok: Boolean,
+    val ids: Set<String> = emptySet(),
+    val error: String = "",
+)
+
+data class FeedScene(
+    val blockTitle: String = "默认推荐",
+    val entryType: String = "",
+    val text: String = "私人漫游",
+    val sceneModeId: Long = 0L,
+    val subQueueType: String = "",
+    val coverUrl: String = "",
+) {
+    companion object {
+        val DEFAULT = FeedScene(
+            blockTitle = "默认推荐",
+            entryType = "default",
+            text = "默认漫游",
+            sceneModeId = 0L,
+            subQueueType = "",
+            coverUrl = "",
+        )
+    }
+}
+
+data class FeedModesResult(
+    val ok: Boolean,
+    val scenes: List<FeedScene> = emptyList(),
+    val error: String = "",
+)
+
+data class PlayedMediaRecord(
+    val mediaId: String,
+    val durationSeconds: Long,
+    val playedMs: Long,
 )
 
 data class PreparedAudio(

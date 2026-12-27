@@ -415,7 +415,6 @@ fun FullscreenLyricsView(
             }
         }
 
-        // 顶部 23% 柔黑渐变遮罩
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -444,7 +443,6 @@ fun FullscreenLyricsView(
             )
         }
 
-        // 底部 20% 柔黑渐变遮罩
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
