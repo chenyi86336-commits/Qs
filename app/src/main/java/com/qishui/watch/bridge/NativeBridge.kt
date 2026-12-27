@@ -48,8 +48,6 @@ object NativeBridge {
     @JvmStatic private external fun nativeGetDownloadedTracks(): String
     @JvmStatic private external fun nativeDownloadTrack(trackJson: String): String
     @JvmStatic private external fun nativeDeleteDownload(trackId: String): String
-
-    // v8 新增 3 个通用 JNI（共 28 个，与 rust-bridge/src/lib.rs 精确匹配）
     @JvmStatic private external fun nativeStartProxyUrl(
         cacheKey: String,
         url: String,
@@ -58,6 +56,7 @@ object NativeBridge {
     ): String
     @JvmStatic private external fun nativeDownloadDirectTrack(payloadJson: String): String
     @JvmStatic private external fun nativeParseLyricsText(rawText: String): String
+    @JvmStatic private external fun nativeInvalidateTrackCache(prefix: String): String
 
     fun handshake(dataDir: String): HandshakeInfo {
         loadError?.let { err ->
@@ -370,8 +369,15 @@ object NativeBridge {
                 error = json.optString("error", ""),
             )
         }.getOrElse { t ->
-            ProxyUrlResult(ok = false, error = "本地代理启动异常: ${t.message}")
+            ProxyUrlResult(ok = false, error = "本地代理验流异常: ${t.message}")
         }
+    }
+
+    fun invalidateTrackCache(prefix: String): Boolean {
+        if (loadError != null || prefix.isBlank()) return false
+        return runCatching {
+            JSONObject(nativeInvalidateTrackCache(prefix)).optBoolean("ok", false)
+        }.getOrDefault(false)
     }
 
     fun setPreferences(quality: String, signerMode: String): Boolean {

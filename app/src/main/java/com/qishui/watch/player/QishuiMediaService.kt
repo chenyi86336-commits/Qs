@@ -26,22 +26,22 @@ class QishuiMediaService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        // 极速起播缓冲策略：600ms 起播门槛，配合 Rust 流式解密代理实现 1~2 秒出声
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                1500,  // minBufferMs
-                20000, // maxBufferMs
-                600,   // bufferForPlaybackMs
-                1200,  // bufferForPlaybackAfterRebufferMs
+                2000,
+                25000,
+                700,
+                1400,
             )
             .build()
 
-        // 高精度 32-bit Float PCM 输出（设备支持时启用）
+        val wantFloatPcm = AudioFxController.isFloatPcmEnabled(this)
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -49,11 +49,11 @@ class QishuiMediaService : MediaSessionService() {
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(true)
+                    .setEnableFloatOutput(wantFloatPcm)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .build()
             }
-        }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
 
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setLoadControl(loadControl)
@@ -61,9 +61,9 @@ class QishuiMediaService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
-
         underlyingPlayer = exoPlayer
-        applyAudioOffloadMode(exoPlayer, enableOffload = AudioFxController.getPreset() == EqPreset.FLAT)
+
+        disableAudioOffloadPermanently(exoPlayer)
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -73,7 +73,7 @@ class QishuiMediaService : MediaSessionService() {
 
         PlaybackManager.bindServiceCallbacks(
             onEqChanged = { preset ->
-                applyAudioOffloadMode(exoPlayer, enableOffload = preset == EqPreset.FLAT)
+                disableAudioOffloadPermanently(exoPlayer)
                 AudioFxController.applyPreset(exoPlayer.audioSessionId, preset)
             },
         )
@@ -139,15 +139,10 @@ class QishuiMediaService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
-    private fun applyAudioOffloadMode(player: ExoPlayer, enableOffload: Boolean) {
+    private fun disableAudioOffloadPermanently(player: ExoPlayer) {
         runCatching {
-            val mode = if (enableOffload) {
-                TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-            } else {
-                TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
-            }
             val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
-                .setAudioOffloadMode(mode)
+                .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
                 .setIsGaplessSupportRequired(false)
                 .build()
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()

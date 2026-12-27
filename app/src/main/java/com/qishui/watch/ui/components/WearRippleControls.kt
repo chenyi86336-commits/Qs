@@ -33,12 +33,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,7 +49,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -70,21 +67,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.material3.Text
 import java.util.Calendar
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/**
- * 零冲突原生跟手退出容器：
- * - 二级列表页（edgeOnly = false）：屏幕任意位置向右滑即可跟手缩小并平滑退出；
- * - 四屏播放页（edgeOnly = true, allowPullDown = true）：
- *   1) 从最左表圈边缘（28dp）向右滑：在 PointerEventPass.Initial 抢占拦截，4 屏均可一键右滑退出，且绝不误吞左侧按钮点击；
- *   2) 主控/音量/信息页任意位置向下轻滑（歌词页顶部下拉区）：跟手缩小下滑收起，与左右切屏零冲突。
- */
 @Composable
 fun WatchSwipeDismissContainer(
     edgeOnly: Boolean,
@@ -99,7 +86,6 @@ fun WatchSwipeDismissContainer(
     val density = LocalDensity.current
     val edgeWidthPx = with(density) { 28.dp.toPx() }
     val topZonePx = with(density) { topPullDownZoneDp.toPx() }
-
     val offsetX = remember { Animatable(0f) }
     val offsetY = remember { Animatable(0f) }
     var dismissed by remember { mutableStateOf(false) }
@@ -113,7 +99,6 @@ fun WatchSwipeDismissContainer(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val widthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
         val heightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
-
         val progressX = (offsetX.value / widthPx).coerceIn(0f, 1f)
         val progressY = (offsetY.value / heightPx).coerceIn(0f, 1f)
         val dragProgress = max(progressX, progressY)
@@ -129,17 +114,15 @@ fun WatchSwipeDismissContainer(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         if (dismissed) return@awaitEachGesture
-
                         val startX = down.position.x
                         val startY = down.position.y
                         val fromLeftEdge = startX <= edgeWidthPx
                         val canHorizontal = !edgeOnly || fromLeftEdge
                         val canVertical = allowPullDown || (topZonePx > 0f && startY <= topZonePx)
-
                         if (!canHorizontal && !canVertical) return@awaitEachGesture
 
                         val pass = if (edgeOnly && fromLeftEdge) PointerEventPass.Initial else PointerEventPass.Main
-                        var lockMode = 0 // 0=undecided, 1=horizontal, 2=vertical
+                        var lockMode = 0
 
                         while (true) {
                             val event = awaitPointerEvent(pass = pass)
@@ -155,11 +138,11 @@ fun WatchSwipeDismissContainer(
                                         }
                                     } else {
                                         scope.launch {
-                                            offsetX.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 500f))
+                                            offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
                                         }
                                     }
                                 } else if (lockMode == 2) {
-                                    if (offsetY.value > heightPx * 0.22f) {
+                                    if (offsetY.value > heightPx * 0.24f) {
                                         dismissed = true
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         scope.launch {
@@ -168,7 +151,7 @@ fun WatchSwipeDismissContainer(
                                         }
                                     } else {
                                         scope.launch {
-                                            offsetY.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 500f))
+                                            offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
                                         }
                                     }
                                 }
@@ -177,18 +160,15 @@ fun WatchSwipeDismissContainer(
 
                             val dx = change.position.x - startX
                             val dy = change.position.y - startY
-
                             if (lockMode == 0) {
                                 if (canHorizontal && dx > touchSlop && dx > abs(dy) * 1.15f) {
                                     lockMode = 1
-                                } else if (canVertical && dy > touchSlop && dy > abs(dx) * 1.2f) {
+                                } else if (canVertical && dy > touchSlop * 1.35f && dy > abs(dx) * 1.35f) {
                                     lockMode = 2
-                                } else if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
-                                    // 其他方向滑动立刻放行给 HorizontalPager / TransformingLazyColumn
+                                } else if (abs(dx) > touchSlop * 1.8f || abs(dy) > touchSlop * 1.8f) {
                                     break
                                 }
                             }
-
                             if (lockMode == 1) {
                                 change.consume()
                                 scope.launch { offsetX.snapTo(dx.coerceAtLeast(0f)) }
@@ -209,19 +189,13 @@ fun WatchSwipeDismissContainer(
                         scaleX = scale
                         scaleY = scale
                         alpha = contentAlpha
-                    }
-                    .clip(CircleShape),
+                    },
                 content = content,
             )
         }
     }
 }
 
-/**
- * 无黑底悬浮时钟（彻底消除系统默认 TimeText 顶部突兀的实心黑胶囊块）：
- * - 在播放页：纯白柔光文字直接融进 6 色流体背景，下方配极细轻盈下拉提示横条；
- * - 在列表页：加极柔和顶缘羽化渐变，让列表卡片平滑滑入时钟下方。
- */
 @Composable
 fun WatchFloatingClock(
     isPlayerOverlay: Boolean,
@@ -229,7 +203,6 @@ fun WatchFloatingClock(
 ) {
     var timeText by remember { mutableStateOf(formatCurrentClock()) }
     val lifecycleOwner = LocalLifecycleOwner.current
-
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
@@ -246,37 +219,36 @@ fun WatchFloatingClock(
                 if (!isPlayerOverlay) {
                     Modifier.background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0xD6000000), Color(0x66000000), Color.Transparent),
+                            colors = listOf(Color(0xC0000000), Color(0x40000000), Color.Transparent),
                         )
                     )
                 } else {
                     Modifier
                 }
             )
-            .padding(top = 5.dp, bottom = 6.dp),
+            .padding(top = 6.dp, bottom = 2.dp),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = timeText,
                 style = TextStyle(
-                    color = Color.White.copy(alpha = if (isPlayerOverlay) 0.84f else 0.90f),
+                    color = Color.White.copy(alpha = 0.90f),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.4.sp,
+                    letterSpacing = 0.6.sp,
                     shadow = Shadow(
-                        color = Color(0x80000000),
-                        offset = Offset(0f, 1f),
-                        blurRadius = 4f,
+                        color = Color(0x88000000),
+                        offset = Offset(0f, 1.5f),
+                        blurRadius = 6f,
                     ),
                 ),
-                maxLines = 1,
             )
             if (showPullHandle) {
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(2.5.dp))
                 Box(
                     modifier = Modifier
-                        .size(width = 22.dp, height = 2.5.dp)
+                        .size(width = 20.dp, height = 2.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.28f)),
                 )
@@ -287,23 +259,19 @@ fun WatchFloatingClock(
 
 private fun formatCurrentClock(): String {
     val cal = Calendar.getInstance()
-    val hour = cal.get(Calendar.HOUR_OF_DAY)
-    val min = cal.get(Calendar.MINUTE)
-    return "%d:%02d".format(hour, min)
+    val h = cal.get(Calendar.HOUR_OF_DAY)
+    val m = cal.get(Calendar.MINUTE)
+    return "%02d:%02d".format(h, m)
 }
 
-/**
- * 统一微磨砂玻璃弹簧按压按钮：
- * 按下回缩至 0.88x + 边缘亮光增强 + 手表线性马达轻震动（HapticFeedback）。
- */
 @Composable
 fun TactileGlassButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(50),
-    containerColor: Color = Color(0x4A141A24),
-    pressedColor: Color = Color(0x6E273244),
-    borderColor: Color = Color(0x30FFFFFF),
+    containerColor: Color = Color(0x40141A24),
+    pressedColor: Color = Color(0x66273244),
+    borderColor: Color = Color(0x28FFFFFF),
     pressedScale: Float = 0.88f,
     enableHaptic: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
@@ -311,14 +279,10 @@ fun TactileGlassButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
-
     val scale by animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.65f,
-            stiffness = 700f,
-        ),
-        label = "tactile_scale",
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 720f),
+        label = "tactile_btn_scale",
     )
 
     Box(
@@ -329,11 +293,7 @@ fun TactileGlassButton(
             }
             .clip(shape)
             .background(if (isPressed) pressedColor else containerColor)
-            .border(
-                width = 0.8.dp,
-                color = if (isPressed) Color(0x58FFFFFF) else borderColor,
-                shape = shape,
-            )
+            .border(0.75.dp, borderColor, shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -349,45 +309,6 @@ fun TactileGlassButton(
     )
 }
 
-/**
- * WearRipple 极坐标 10 瓣余弦波 Path 公式
- */
-fun buildWearRipplePolarWavePath(
-    radius: Float,
-    morph: Float,
-    rotationDeg: Float,
-    startAngleRad: Float,
-    sweepRad: Float,
-    center: Offset,
-): Path {
-    val path = Path()
-    val sweepDeg = Math.toDegrees(sweepRad.toDouble())
-    val steps = max(2, (sweepDeg / 3.0).toInt())
-    val rotRad = 0.017453292f * rotationDeg
-    for (i in 0..steps) {
-        val angle = (i.toFloat() / steps.toFloat()) * sweepRad + startAngleRad
-        val waveRadius = radius * (1.0f + 0.05f * cos((angle - rotRad) * 10.0f))
-        val r = lerp(radius, waveRadius, morph)
-        val x = center.x + r * cos(angle)
-        val y = center.y + r * sin(angle)
-        if (i == 0) {
-            path.moveTo(x, y)
-        } else {
-            path.lineTo(x, y)
-        }
-    }
-    if (sweepRad >= 6.2731853f) {
-        path.close()
-    }
-    return path
-}
-
-/**
- * 旗舰精修版 WearRipple 10 瓣花瓣波浪主按钮：
- * - 按下弹性回缩 0.90x + 手表线性马达轻震动；
- * - 外圈高对比纯白波浪进度弧 + 前沿微光点（任意封面底色下都清晰高级）；
- * - 彻底消除播放三角形中间的竖向抗锯齿拼缝。
- */
 @Composable
 fun WearRipplePetalPlayButton(
     isPlaying: Boolean,
@@ -406,64 +327,39 @@ fun WearRipplePetalPlayButton(
 
     val pressScale by animateFloatAsState(
         targetValue = if (isPressed) 0.90f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = 650f),
-        label = "petal_press_scale",
+        animationSpec = spring(dampingRatio = 0.60f, stiffness = 680f),
+        label = "expressive_press_scale",
     )
-
     val morph by animateFloatAsState(
-        targetValue = if (isPlaying) 1.0f else 0.0f,
-        animationSpec = spring(dampingRatio = 1.0f, stiffness = 200.0f),
-        label = "petal_morph",
+        targetValue = if (isPlaying) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 360f),
+        label = "expressive_squircle_morph",
+    )
+    val smoothProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 200, easing = LinearEasing),
+        label = "expressive_progress",
     )
 
-    val clampedProgress = if (progress >= 0.99f) 1.0f else progress.coerceIn(0f, 1f)
-    val animatedProgress by animateFloatAsState(
-        targetValue = clampedProgress,
-        animationSpec = if (clampedProgress >= 1.0f) {
-            tween(durationMillis = 100)
-        } else {
-            spring(dampingRatio = 1.0f, stiffness = 50.0f)
-        },
-        label = "wavy_progress",
+    val breathingTransition = rememberInfiniteTransition(label = "hero_glow_breath")
+    val breathAlpha by breathingTransition.animateFloat(
+        initialValue = 0.16f,
+        targetValue = 0.34f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "hero_glow_alpha",
     )
-
-    val loadingAngle = if (isLoading) {
-        val inf = rememberInfiniteTransition(label = "petal_loading")
-        val a by inf.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "petal_loading_angle",
-        )
-        a
-    } else {
-        0f
-    }
-
-    var rotationDeg by remember { mutableFloatStateOf(0f) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    LaunchedEffect(lifecycleOwner, isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var lastNanos = 0L
-            while (true) {
-                withFrameNanos { frameNanos ->
-                    if (lastNanos > 0L) {
-                        val dtSec = ((frameNanos - lastNanos) / 1_000_000_000.0f).coerceIn(0f, 0.1f)
-                        rotationDeg = (rotationDeg - dtSec * 6.0f) % 360.0f
-                    }
-                    lastNanos = frameNanos
-                }
-            }
-        }
-    }
-
-    val fullCircleRad = (2.0 * PI).toFloat()
-    val startTopRad = (-PI / 2.0).toFloat()
+    val spinAngle by breathingTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "hero_loading_spin",
+    )
 
     Box(
         modifier = modifier
@@ -483,189 +379,167 @@ fun WearRipplePetalPlayButton(
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val minDim = this.size.minDimension
+            val minSide = this.size.minDimension
             val center = Offset(this.size.width / 2f, this.size.height / 2f)
-            val strokePx = 4.2.dp.toPx()
 
-            val buttonRadius = minDim * 0.355f
-            val ringRadius = (buttonRadius + strokePx * 1.55f).coerceAtMost((minDim / 2f) - strokePx * 0.85f)
-
-            // 1. 外圈未播波浪底轨
-            val trackPath = buildWearRipplePolarWavePath(
-                radius = ringRadius,
-                morph = morph,
-                rotationDeg = rotationDeg,
-                startAngleRad = startTopRad,
-                sweepRad = fullCircleRad,
+            val glowAlpha = if (isPlaying) breathAlpha else 0.14f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        buttonColor.copy(alpha = glowAlpha),
+                        buttonColor.copy(alpha = glowAlpha * 0.32f),
+                        Color.Transparent,
+                    ),
+                    center = center,
+                    radius = minSide * 0.56f,
+                ),
+                radius = minSide * 0.56f,
                 center = center,
             )
-            drawPath(
-                path = trackPath,
-                color = Color.White.copy(alpha = 0.16f),
+
+            val strokePx = 2.6.dp.toPx()
+            val arcInset = 4.5.dp.toPx()
+            val arcDiameter = minSide - arcInset * 2f
+            val arcTopLeft = Offset(center.x - arcDiameter / 2f, center.y - arcDiameter / 2f)
+            val arcSize = Size(arcDiameter, arcDiameter)
+
+            drawArc(
+                color = Color.White.copy(alpha = 0.18f),
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = arcTopLeft,
+                size = arcSize,
                 style = Stroke(width = strokePx, cap = StrokeCap.Round),
             )
 
-            // 2. 加载流光弧 OR 已播高对比波浪进度弧 + 前沿微光点
             if (isLoading) {
-                val loadStart = Math.toRadians((loadingAngle - 90f).toDouble()).toFloat()
-                val loadPath = buildWearRipplePolarWavePath(
-                    radius = ringRadius,
-                    morph = 0f,
-                    rotationDeg = 0f,
-                    startAngleRad = loadStart,
-                    sweepRad = fullCircleRad * 0.30f,
-                    center = center,
-                )
-                drawPath(
-                    path = loadPath,
-                    color = Color.White.copy(alpha = 0.90f),
+                drawArc(
+                    color = ringColor.copy(alpha = 0.92f),
+                    startAngle = spinAngle - 90f,
+                    sweepAngle = 92f,
+                    useCenter = false,
+                    topLeft = arcTopLeft,
+                    size = arcSize,
                     style = Stroke(width = strokePx, cap = StrokeCap.Round),
                 )
-            } else if (animatedProgress > 0.004f) {
-                val sweepRad = fullCircleRad * animatedProgress.coerceIn(0.004f, 1.0f)
-                val progressPath = buildWearRipplePolarWavePath(
-                    radius = ringRadius,
-                    morph = morph,
-                    rotationDeg = rotationDeg,
-                    startAngleRad = startTopRad,
-                    sweepRad = sweepRad,
-                    center = center,
+            } else if (smoothProgress > 0.002f) {
+                val sweep = (smoothProgress * 360f).coerceIn(2f, 360f)
+                drawArc(
+                    color = ringColor.copy(alpha = 0.28f),
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = arcTopLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx * 2.1f, cap = StrokeCap.Round),
                 )
-                drawPath(
-                    path = progressPath,
-                    color = ringColor.copy(alpha = 0.95f),
+                drawArc(
+                    color = ringColor.copy(alpha = 0.96f),
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = arcTopLeft,
+                    size = arcSize,
                     style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                )
-                // 进度前沿柔光点
-                val endAngle = startTopRad + sweepRad
-                val rotRad = 0.017453292f * rotationDeg
-                val rEnd = lerp(ringRadius, ringRadius * (1.0f + 0.05f * cos((endAngle - rotRad) * 10.0f)), morph)
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.92f),
-                    radius = strokePx * 0.56f,
-                    center = Offset(center.x + rEnd * cos(endAngle), center.y + rEnd * sin(endAngle)),
-                )
-            } else {
-                val rotRad = 0.017453292f * rotationDeg
-                val r0 = lerp(ringRadius, ringRadius * (1.0f + 0.05f * cos((startTopRad - rotRad) * 10.0f)), morph)
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.85f),
-                    radius = strokePx * 0.50f,
-                    center = Offset(center.x, center.y - r0),
                 )
             }
 
-            // 3. 中央 10 瓣花瓣波浪主按钮本体 + 极细顶部高光边缘
-            val bodyPath = buildWearRipplePolarWavePath(
-                radius = buttonRadius,
-                morph = morph,
-                rotationDeg = rotationDeg,
-                startAngleRad = 0f,
-                sweepRad = fullCircleRad,
-                center = center,
+            val btnSide = minSide * 0.72f
+            val btnTopLeft = Offset(center.x - btnSide / 2f, center.y - btnSide / 2f)
+            val cornerPx = btnSide * lerp(0.50f, 0.30f, morph)
+            val cornerRadius = CornerRadius(cornerPx, cornerPx)
+
+            val brighterTop = Color(
+                red = (buttonColor.red * 0.85f + 0.15f).coerceIn(0f, 1f),
+                green = (buttonColor.green * 0.85f + 0.15f).coerceIn(0f, 1f),
+                blue = (buttonColor.blue * 0.85f + 0.15f).coerceIn(0f, 1f),
+                alpha = 0.96f,
             )
-            drawPath(
-                path = bodyPath,
-                color = if (isPressed) buttonColor.copy(alpha = 0.88f) else buttonColor,
-                style = Fill,
+            val deeperBottom = Color(
+                red = (buttonColor.red * 0.78f).coerceIn(0f, 1f),
+                green = (buttonColor.green * 0.78f).coerceIn(0f, 1f),
+                blue = (buttonColor.blue * 0.78f).coerceIn(0f, 1f),
+                alpha = 0.96f,
             )
-            drawPath(
-                path = bodyPath,
-                color = Color.White.copy(alpha = 0.22f),
-                style = Stroke(width = 0.8.dp.toPx()),
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(brighterTop, buttonColor, deeperBottom),
+                    start = btnTopLeft,
+                    end = Offset(btnTopLeft.x + btnSide, btnTopLeft.y + btnSide),
+                ),
+                topLeft = btnTopLeft,
+                size = Size(btnSide, btnSide),
+                cornerRadius = cornerRadius,
+            )
+
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.06f)),
+                    startY = btnTopLeft.y,
+                    endY = btnTopLeft.y + btnSide,
+                ),
+                topLeft = btnTopLeft,
+                size = Size(btnSide, btnSide),
+                cornerRadius = cornerRadius,
+                style = Stroke(width = 1.dp.toPx()),
             )
         }
 
-        // 4. 中央直立无缝形变 Play/Pause 图标
-        if (isLoading) {
-            QishuiLoadingRing(
-                size = 24.dp,
-                strokeWidth = 2.6.dp,
-                color = iconColor,
-                trackColor = iconColor.copy(alpha = 0.22f),
-            )
-        } else {
-            MorphingPlayPauseIcon(
-                progress = morph,
-                color = iconColor,
-                size = 32.dp,
-            )
-        }
+        MorphingPlayPauseIcon(
+            morph = morph,
+            color = iconColor,
+            size = 24.dp,
+        )
     }
 }
 
-/**
- * 无拼缝圆角形变 Play / Pause 图标：
- * - 纯播放态（progress <= 0.04）：单路径圆润实心播放三角，彻底杜绝双四边形抗锯齿竖缝；
- * - 纯暂停态（progress >= 0.96）：双圆角矩形条；
- * - 过渡态：双四边形中心微重叠 1.2px 无缝衔接。
- */
 @Composable
 fun MorphingPlayPauseIcon(
-    progress: Float,
+    morph: Float,
     color: Color,
-    size: Dp = 32.dp,
-    modifier: Modifier = Modifier,
+    size: Dp = 24.dp,
 ) {
-    Canvas(modifier = modifier.size(size)) {
+    val t = morph.coerceIn(0f, 1f)
+    Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val t = progress.coerceIn(0f, 1f)
-
-        if (t <= 0.04f) {
-            // 单路径圆润播放三角（零竖向拼缝）
+        if (t <= 0.03f) {
             val path = Path().apply {
-                moveTo(w * 0.30f, h * 0.23f)
-                quadraticTo(w * 0.30f, h * 0.16f, w * 0.37f, h * 0.20f)
-                lineTo(w * 0.80f, h * 0.46f)
-                quadraticTo(w * 0.86f, h * 0.50f, w * 0.80f, h * 0.54f)
-                lineTo(w * 0.37f, h * 0.80f)
-                quadraticTo(w * 0.30f, h * 0.84f, w * 0.30f, h * 0.77f)
+                moveTo(w * 0.28f, h * 0.17f)
+                quadraticTo(w * 0.28f, h * 0.11f, w * 0.34f, h * 0.15f)
+                lineTo(w * 0.82f, h * 0.46f)
+                quadraticTo(w * 0.88f, h * 0.50f, w * 0.82f, h * 0.54f)
+                lineTo(w * 0.34f, h * 0.85f)
+                quadraticTo(w * 0.28f, h * 0.89f, w * 0.28f, h * 0.83f)
                 close()
             }
-            drawPath(path = path, color = color, style = Fill)
-        } else if (t >= 0.96f) {
-            // 精致圆角暂停双条
-            val barW = w * 0.21f
-            val barH = h * 0.62f
-            val top = h * 0.19f
-            val rad = CornerRadius(barW * 0.45f, barW * 0.45f)
-            drawRoundRect(color = color, topLeft = Offset(w * 0.22f, top), size = Size(barW, barH), cornerRadius = rad)
-            drawRoundRect(color = color, topLeft = Offset(w * 0.57f, top), size = Size(barW, barH), cornerRadius = rad)
+            drawPath(path = path, color = color)
+        } else if (t >= 0.97f) {
+            val barW = w * 0.23f
+            val barH = h * 0.66f
+            val top = h * 0.17f
+            val r = CornerRadius(barW * 0.46f, barW * 0.46f)
+            drawRoundRect(color = color, topLeft = Offset(w * 0.20f, top), size = Size(barW, barH), cornerRadius = r)
+            drawRoundRect(color = color, topLeft = Offset(w * 0.57f, top), size = Size(barW, barH), cornerRadius = r)
         } else {
-            val pauseLeftX0 = 0.22f
-            val pauseLeftX1 = 0.43f
-            val pauseRightX0 = 0.57f
-            val pauseRightX1 = 0.78f
-            val pauseTop = 0.19f
-            val pauseBottom = 0.81f
-
-            val playLeft = 0.31f
-            val playMidX = 0.57f
-            val playTipX = 0.83f
-            val playTop = 0.19f
-            val playMidY = 0.50f
-            val playBottom = 0.81f
-
-            // 在接近三角形阶段给中缝加微弱重叠，彻底消除过渡期白缝
-            val weldOverlap = (1f - t) * 1.2f
-
-            val leftQuad = Path().apply {
-                moveTo(w * lerp(playLeft, pauseLeftX0, t), h * lerp(playTop, pauseTop, t))
-                lineTo(w * lerp(playMidX, pauseLeftX1, t) + weldOverlap, h * lerp(0.345f, pauseTop, t))
-                lineTo(w * lerp(playMidX, pauseLeftX1, t) + weldOverlap, h * lerp(0.655f, pauseBottom, t))
-                lineTo(w * lerp(playLeft, pauseLeftX0, t), h * lerp(playBottom, pauseBottom, t))
+            val overlap = 0.015f * (1f - t)
+            val leftPath = Path().apply {
+                moveTo(w * lerp(0.28f, 0.20f, t), h * lerp(0.16f, 0.17f, t))
+                lineTo(w * (lerp(0.55f, 0.43f, t) + overlap), h * lerp(0.32f, 0.17f, t))
+                lineTo(w * (lerp(0.55f, 0.43f, t) + overlap), h * lerp(0.68f, 0.83f, t))
+                lineTo(w * lerp(0.28f, 0.20f, t), h * lerp(0.84f, 0.83f, t))
                 close()
             }
-            val rightQuad = Path().apply {
-                moveTo(w * lerp(playMidX, pauseRightX0, t) - weldOverlap, h * lerp(0.345f, pauseTop, t))
-                lineTo(w * lerp(playTipX, pauseRightX1, t), h * lerp(playMidY, pauseTop, t))
-                lineTo(w * lerp(playTipX, pauseRightX1, t), h * lerp(playMidY, pauseBottom, t))
-                lineTo(w * lerp(playMidX, pauseRightX0, t) - weldOverlap, h * lerp(0.655f, pauseBottom, t))
+            val rightPath = Path().apply {
+                moveTo(w * (lerp(0.55f, 0.57f, t) - overlap), h * lerp(0.32f, 0.17f, t))
+                lineTo(w * lerp(0.84f, 0.80f, t), h * lerp(0.50f, 0.17f, t))
+                lineTo(w * lerp(0.84f, 0.80f, t), h * lerp(0.50f, 0.83f, t))
+                lineTo(w * (lerp(0.55f, 0.57f, t) - overlap), h * lerp(0.68f, 0.83f, t))
                 close()
             }
-            drawPath(path = leftQuad, color = color, style = Fill)
-            drawPath(path = rightQuad, color = color, style = Fill)
+            drawPath(path = leftPath, color = color)
+            drawPath(path = rightPath, color = color)
         }
     }
 }

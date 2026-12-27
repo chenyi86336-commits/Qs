@@ -29,7 +29,7 @@ use crate::roaming::{
     fetch_discover_radios, fetch_feed_scenes, fetch_roaming_songs, FeedSceneDto, PlayedInput,
 };
 use crate::stream_proxy::{
-    start_or_reuse_direct_proxy, start_or_reuse_stream, CachedTrackMeta,
+    invalidate_cache_prefix, start_or_reuse_direct_proxy, start_or_reuse_stream, CachedTrackMeta,
 };
 
 #[derive(Serialize)]
@@ -173,6 +173,7 @@ struct ProxyUrlPayload {
     ok: bool,
     play_uri: String,
     from_cache: bool,
+    detected_ext: String,
     error: String,
 }
 
@@ -334,7 +335,6 @@ fn prepare_audio_internal(tid: &str, allow_direct_play: bool) -> PrepareAudioPay
         }
     };
 
-    // 0. 独立离线下载库最高优先级（断网也能 0 延迟秒播）
     if let Some((dl_meta, dl_path)) = find_downloaded_track(engine, tid) {
         return PrepareAudioPayload {
             ok: true,
@@ -360,7 +360,6 @@ fn prepare_audio_internal(tid: &str, allow_direct_play: bool) -> PrepareAudioPay
         .audio_cache_dir
         .join(format!("{cache_key}.meta.json"));
 
-    // 1. 本地已有完整解密缓存直接秒播
     if let Ok(raw_meta) = fs::read_to_string(&meta_path) {
         if let Ok(meta) = serde_json::from_str::<CachedTrackMeta>(&raw_meta) {
             let cached_file = engine.audio_cache_dir.join(&meta.file_name);
@@ -429,7 +428,6 @@ fn prepare_audio_internal(tid: &str, allow_direct_play: bool) -> PrepareAudioPay
         String::new()
     };
 
-    // 2. 明文音频流直接交由 ExoPlayer 原生 HTTPS 边下边播
     if allow_direct_play && info.play_auth.trim().is_empty() && info.url.trim().starts_with("http") {
         return PrepareAudioPayload {
             ok: true,
@@ -449,7 +447,6 @@ fn prepare_audio_internal(tid: &str, allow_direct_play: bool) -> PrepareAudioPay
         };
     }
 
-    // 3. 加密流走本地 127.0.0.1 4KB 首包快醒渐进解密代理
     match start_or_reuse_stream(
         cache_key,
         ext.clone(),
@@ -504,7 +501,7 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeHandshake
         pointer_bits: usize::BITS as usize,
         engine_version: env!("CARGO_PKG_VERSION"),
         data_dir: dir_str,
-        message: "32-bit libresoda v8 + 落雪双引擎就绪",
+        message: "32-bit libresoda v8.2 + 落雪首包验流引擎就绪",
     };
     to_jstring(&mut env, payload)
 }
@@ -1324,7 +1321,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLyrics
                 }
             }
 
-            // 离线下载库优先返回本地已存逐字歌词
             if let Some(offline_lines) = load_downloaded_lyrics(engine, &tid) {
                 return to_jstring(
                     &mut env,
@@ -1579,10 +1575,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeDeleteDow
     to_jstring(&mut env, payload)
 }
 
-// ============================================================
-// v8 新增 3 个通用 JNI：落雪直链代理 / 直链离线下载 / 通用歌词解析
-// ============================================================
-
 #[no_mangle]
 pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeStartProxyUrl<'local>(
     mut env: JNIEnv<'local>,
@@ -1605,6 +1597,7 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeStartProx
                 ok: false,
                 play_uri: String::new(),
                 from_cache: false,
+                detected_ext: String::new(),
                 error: String::from("代理参数或音频地址无效"),
             },
         );
@@ -1628,16 +1621,18 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeStartProx
                 url_str.trim().to_string(),
                 headers_vec,
             ) {
-                Ok((play_uri, from_cache)) => ProxyUrlPayload {
+                Ok((play_uri, from_cache, detected_ext)) => ProxyUrlPayload {
                     ok: true,
                     play_uri,
                     from_cache,
+                    detected_ext,
                     error: String::new(),
                 },
                 Err(err) => ProxyUrlPayload {
                     ok: false,
                     play_uri: String::new(),
                     from_cache: false,
+                    detected_ext: String::new(),
                     error: err,
                 },
             }
@@ -1646,6 +1641,7 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeStartProx
             ok: false,
             play_uri: String::new(),
             from_cache: false,
+            detected_ext: String::new(),
             error: err,
         },
     };
@@ -1713,4 +1709,29 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeParseLyri
             error: String::new(),
         },
     )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeInvalidateTrackCache<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    prefix: JString<'local>,
+) -> jstring {
+    let p = read_jstring(&mut env, &prefix);
+    let payload = match state::get_engine() {
+        Ok(engine) => {
+            invalidate_cache_prefix(&engine.audio_cache_dir, &p);
+            SimpleResult {
+                ok: true,
+                error: String::new(),
+            }
+        }
+        Err(err) => SimpleResult {
+            ok: false,
+            error: err,
+        },
+    };
+    to_jstring(&mut env, payload)
 }

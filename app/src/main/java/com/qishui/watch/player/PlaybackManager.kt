@@ -91,6 +91,7 @@ object PlaybackManager {
     private var prefetchedForTrackId: String = ""
     private var pendingMediaItem: MediaItem? = null
     private var eqCallback: ((EqPreset) -> Unit)? = null
+    private var lastCachePrefix: String = ""
     private val playedHistory = ArrayDeque<PlayedMediaRecord>()
 
     fun bindServiceCallbacks(onEqChanged: (EqPreset) -> Unit) {
@@ -100,6 +101,23 @@ object PlaybackManager {
 
     fun clearServiceCallbacks() {
         eqCallback = null
+    }
+
+    private fun mapFriendlyPlayerError(error: PlaybackException): String {
+        return when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "音源链接拒访或失效 (HTTP 异常)"
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "网络连接失败，请检查 Wi-Fi/蓝牙"
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "音频流连接超时，点播放重试"
+            PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED -> "系统拦截了明文音频链接"
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "本地缓存或离线文件缺失"
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> "音频封装不受支持或为无效网页"
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> "音频流数据损坏或不完整"
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> "系统音频解码器初始化失败"
+            PlaybackException.ERROR_CODE_DECODING_FAILED -> "音频解码异常，已自动清坏缓存"
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED -> "音频输出轨道初始化异常"
+            else -> "播放异常 (${error.errorCodeName})"
+        }
     }
 
     private val playerListener = object : Player.Listener {
@@ -155,12 +173,29 @@ object PlaybackManager {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val friendly = mapFriendlyPlayerError(error)
+            val prefixToClear = lastCachePrefix
+            if (prefixToClear.isNotBlank()) {
+                scope.launch(Dispatchers.IO) {
+                    NativeBridge.invalidateTrackCache(prefixToClear)
+                }
+            }
+            if (error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+            ) {
+                appContext?.let { ctx ->
+                    if (AudioFxController.isFloatPcmEnabled(ctx)) {
+                        AudioFxController.setFloatPcmEnabled(ctx, false)
+                    }
+                }
+            }
+            LxSourceManager.appendLog("播放器错误: $friendly (${error.errorCodeName})")
             _state.update {
                 it.copy(
                     isPlaying = false,
                     isPreparing = false,
                     isBuffering = false,
-                    errorMsg = "播放解码失败: ${error.errorCodeName}",
+                    errorMsg = friendly,
                 )
             }
         }
@@ -168,13 +203,13 @@ object PlaybackManager {
 
     private fun inferDecoderName(mime: String): String {
         return when {
-            mime.contains("flac", ignoreCase = true) -> "c2.android.flac.decoder（软件解码）"
-            mime.contains("mp4a", ignoreCase = true) || mime.contains("aac", ignoreCase = true) -> "c2.android.aac.decoder（软件解码）"
-            mime.contains("mpeg", ignoreCase = true) || mime.contains("mp3", ignoreCase = true) -> "c2.android.mp3.decoder（软件解码）"
-            mime.contains("opus", ignoreCase = true) -> "c2.android.opus.decoder（软件解码）"
-            mime.contains("vorbis", ignoreCase = true) -> "c2.android.vorbis.decoder（软件解码）"
+            mime.contains("flac", ignoreCase = true) -> "FLAC 软解 (无损)"
+            mime.contains("mp4a", ignoreCase = true) || mime.contains("aac", ignoreCase = true) -> "AAC 软解"
+            mime.contains("mpeg", ignoreCase = true) || mime.contains("mp3", ignoreCase = true) -> "MP3 软解"
+            mime.contains("opus", ignoreCase = true) -> "Opus 软解"
+            mime.contains("vorbis", ignoreCase = true) -> "Vorbis 软解"
             mime.isNotBlank() -> mime
-            else -> "Media3 AudioSink"
+            else -> "Media3 PCM"
         }
     }
 
@@ -289,9 +324,6 @@ object PlaybackManager {
         maybeAppendRoamingQueue()
     }
 
-    /**
-     * 播放页第 3 屏「换版本」：在落雪跨平台 Top-3 候选中循环切换并置顶缓存
-     */
     fun switchLxCandidate(onFeedback: (String) -> Unit) {
         val cur = _state.value
         val track = cur.currentTrack ?: return
@@ -306,6 +338,24 @@ object PlaybackManager {
         }
         onFeedback("正在切换落雪版本 #${nextRank + 1}...")
         loadAndPlayCurrent(candidateRank = nextRank, forceLxCandidate = true)
+    }
+
+    fun clearCurrentCacheAndReplay(onFeedback: (String) -> Unit) {
+        val cur = _state.value
+        val track = cur.currentTrack ?: return
+        onFeedback("正在清坏缓存并重拉流...")
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                if (lastCachePrefix.isNotBlank()) {
+                    NativeBridge.invalidateTrackCache(lastCachePrefix)
+                }
+                NativeBridge.invalidateTrackCache(track.id)
+                track.parseLxMeta()?.let { meta ->
+                    NativeBridge.invalidateTrackCache("lx_${meta.platform}_${meta.songmid}")
+                }
+            }
+            loadAndPlayCurrent(candidateRank = cur.candidateRank, forceLxCandidate = false)
+        }
     }
 
     fun togglePlayPause() {
@@ -431,6 +481,7 @@ object PlaybackManager {
         prefetchJob?.cancel()
         roamingJob?.cancel()
         prefetchedForTrackId = ""
+        lastCachePrefix = ""
         pendingMediaItem = null
         playedHistory.clear()
         controller?.stop()
@@ -621,12 +672,6 @@ object PlaybackManager {
         }
     }
 
-    /**
-     * 统一音频路由决策：
-     * 0. 离线下载库优先秒播（除非用户主动点「换版本」）
-     * 1. 落雪搜索曲目直走 QuickJS + 本地 127.0.0.1 代理
-     * 2. 汽水曲目按策略（官方优先·试听自动换源 / 落雪优先 / 仅官方）平滑路由
-     */
     private fun resolveTrackAudioSmart(
         track: TrackItem,
         candidateRank: Int,
@@ -636,6 +681,7 @@ object PlaybackManager {
         if (isDownloaded && !forceLxCandidate) {
             val offline = NativeBridge.prepareTrackAudio(track.id)
             if (offline.ok && offline.playUri.isNotBlank()) {
+                lastCachePrefix = track.id
                 return offline to LxTrackMatcher.getCachedCandidates(track.id).size
             }
         }
@@ -645,15 +691,36 @@ object PlaybackManager {
             if (meta == null) {
                 return PreparedAudio(ok = false, trackId = track.id, error = "落雪曲目元数据无效") to 0
             }
-            return resolveViaLxMeta(track.id, meta, durationMs = track.durationMs) to 1
+            val directRes = resolveViaLxMetaValidated(track.id, meta, durationMs = track.durationMs)
+            if (directRes.ok && directRes.playUri.isNotBlank()) {
+                return directRes to 1
+            }
+            val otherPlatforms = LxSourceManager.activePlatformCodes().filterNot { it.equals(meta.platform, ignoreCase = true) }
+            if (otherPlatforms.isNotEmpty()) {
+                val fallbackMatch = LxTrackMatcher.matchTrack(
+                    sodaTrackId = "",
+                    name = track.name,
+                    artist = track.artist,
+                    durationMs = track.durationMs,
+                    allowedPlatforms = otherPlatforms,
+                    candidateRank = 0,
+                    forceRefresh = true,
+                )
+                for (altMeta in fallbackMatch.candidates) {
+                    val altAudio = resolveViaLxMetaValidated(track.id, altMeta, durationMs = altMeta.durationMs.takeIf { it > 0L } ?: track.durationMs)
+                    if (altAudio.ok && altAudio.playUri.isNotBlank()) {
+                        return altAudio to (fallbackMatch.candidates.size + 1)
+                    }
+                }
+            }
+            return directRes to 1
         }
 
         val policy = LxSourceManager.state.value.routePolicy
         val canUseLx = LxSourceManager.hasActiveSources() && policy != LxRoutePolicy.SODA_ONLY
 
-        // 策略 B（落雪优先）或用户手动点「换版本」
         if (forceLxCandidate || (canUseLx && policy == LxRoutePolicy.LX_FIRST)) {
-            val (lxAudio, candCount) = tryResolveSodaViaLx(track, candidateRank, pinChoice = forceLxCandidate)
+            val (lxAudio, candCount) = tryResolveSodaViaLxMultiCandidate(track, candidateRank, pinChoice = forceLxCandidate)
             if (lxAudio.ok && lxAudio.playUri.isNotBlank()) {
                 return lxAudio to candCount
             }
@@ -661,11 +728,12 @@ object PlaybackManager {
                 return lxAudio to candCount
             }
             val fallback = NativeBridge.prepareTrackAudio(track.id)
+            lastCachePrefix = track.id
             return fallback to candCount
         }
 
-        // 策略 A（默认：汽水官方优先，试听/失败自动换源）或 策略 C（仅官方）
         val sodaAudio = NativeBridge.prepareTrackAudio(track.id)
+        lastCachePrefix = track.id
         if (!canUseLx) {
             return sodaAudio to 0
         }
@@ -674,7 +742,7 @@ object PlaybackManager {
             return sodaAudio to LxTrackMatcher.getCachedCandidates(track.id).size
         }
 
-        val (lxAudio, candCount) = tryResolveSodaViaLx(track, candidateRank, pinChoice = false)
+        val (lxAudio, candCount) = tryResolveSodaViaLxMultiCandidate(track, candidateRank, pinChoice = false)
         if (lxAudio.ok && lxAudio.playUri.isNotBlank()) {
             return lxAudio to candCount
         }
@@ -685,9 +753,9 @@ object PlaybackManager {
         }
     }
 
-    private fun tryResolveSodaViaLx(
+    private fun tryResolveSodaViaLxMultiCandidate(
         track: TrackItem,
-        candidateRank: Int,
+        startRank: Int,
         pinChoice: Boolean,
     ): Pair<PreparedAudio, Int> {
         val allowed = LxSourceManager.activePlatformCodes()
@@ -700,67 +768,89 @@ object PlaybackManager {
             artist = track.artist,
             durationMs = track.durationMs,
             allowedPlatforms = allowed,
-            candidateRank = candidateRank,
+            candidateRank = startRank,
             forceRefresh = false,
         )
-        val selected = match.selected
-            ?: return PreparedAudio(ok = false, trackId = track.id, error = "落雪跨平台未匹配到同版原曲") to 0
-
-        val audio = resolveViaLxMeta(track.id, selected, durationMs = selected.durationMs.takeIf { it > 0L } ?: track.durationMs)
-        if (audio.ok && pinChoice) {
-            LxTrackMatcher.pinCandidate(track.id, selected)
+        if (match.candidates.isEmpty()) {
+            return PreparedAudio(ok = false, trackId = track.id, error = "落雪跨平台未匹配到同版原曲") to 0
         }
-        return audio to match.candidates.size
+
+        val order = buildList {
+            val firstIdx = startRank.coerceIn(0, match.candidates.lastIndex)
+            add(match.candidates[firstIdx])
+            for (i in match.candidates.indices) {
+                if (i != firstIdx) add(match.candidates[i])
+            }
+        }
+
+        var lastAudio = PreparedAudio(ok = false, trackId = track.id, error = "所有落雪候选均无法播放")
+        for (cand in order) {
+            val audio = resolveViaLxMetaValidated(
+                trackId = track.id,
+                meta = cand,
+                durationMs = cand.durationMs.takeIf { it > 0L } ?: track.durationMs,
+            )
+            if (audio.ok && audio.playUri.isNotBlank()) {
+                if (pinChoice) {
+                    LxTrackMatcher.pinCandidate(track.id, cand)
+                }
+                return audio to match.candidates.size
+            }
+            lastAudio = audio
+        }
+        return lastAudio to match.candidates.size
     }
 
-    private fun resolveViaLxMeta(
+    private fun resolveViaLxMetaValidated(
         trackId: String,
         meta: LxTrackMeta,
         durationMs: Long,
     ): PreparedAudio {
-        val resolved = LxSourceManager.resolveMusicUrl(meta, preferredQualityKey)
-        if (!resolved.ok || resolved.url.isBlank()) {
-            return PreparedAudio(
-                ok = false,
-                trackId = trackId,
-                error = resolved.error.ifBlank { "落雪音源解析失败" },
+        var acceptedPrepared: PreparedAudio? = null
+        val errMsg = LxSourceManager.resolveMusicUrlValidated(meta, preferredQualityKey) { resolved ->
+            val cacheKey = "lx_${meta.platform}_${meta.songmid}_${resolved.quality}"
+            val proxied = NativeBridge.startProxyUrl(
+                cacheKey = cacheKey,
+                url = resolved.url,
+                headers = resolved.headers,
+                ext = resolved.format,
             )
+            if (proxied.ok && proxied.playUri.isNotBlank()) {
+                lastCachePrefix = cacheKey
+                val sniffedExt = proxied.playUri
+                    .substringBefore('?')
+                    .substringAfterLast('.', resolved.format)
+                    .lowercase()
+                val platformShort = LxPlatform.labelOf(resolved.platform)
+                val label = "落雪 · $platformShort ${resolved.quality}"
+                acceptedPrepared = PreparedAudio(
+                    ok = true,
+                    trackId = trackId,
+                    playUri = proxied.playUri,
+                    format = sniffedExt,
+                    quality = resolved.quality,
+                    bitrate = resolved.bitrate,
+                    durationSec = if (durationMs > 0L) durationMs / 1000.0 else 0.0,
+                    isPreview = false,
+                    isLossless = resolved.isLossless || sniffedExt == "flac" || sniffedExt == "wav",
+                    isDirect = false,
+                    note = "音源: ${resolved.sourceName}",
+                    fromCache = proxied.fromCache,
+                    sourceLabel = label,
+                )
+                null
+            } else {
+                proxied.error.ifBlank { "首包音频验流未通过" }
+            }
         }
-        val cacheKey = "lx_${meta.platform}_${meta.songmid}_${resolved.quality}"
-        val proxied = NativeBridge.startProxyUrl(
-            cacheKey = cacheKey,
-            url = resolved.url,
-            headers = resolved.headers,
-            ext = resolved.format,
-        )
-        if (!proxied.ok || proxied.playUri.isBlank()) {
-            return PreparedAudio(
-                ok = false,
-                trackId = trackId,
-                error = proxied.error.ifBlank { "本地音频代理启动失败" },
-            )
-        }
-        val platformShort = LxPlatform.labelOf(resolved.platform)
-        val label = "落雪 · $platformShort ${resolved.quality}"
-        return PreparedAudio(
-            ok = true,
+        return acceptedPrepared ?: PreparedAudio(
+            ok = false,
             trackId = trackId,
-            playUri = proxied.playUri,
-            format = resolved.format,
-            quality = resolved.quality,
-            bitrate = resolved.bitrate,
-            durationSec = if (durationMs > 0L) durationMs / 1000.0 else 0.0,
-            isPreview = false,
-            isLossless = resolved.isLossless,
-            isDirect = false,
-            note = "音源: ${resolved.sourceName}",
-            fromCache = proxied.fromCache,
-            sourceLabel = label,
+            error = errMsg.ifBlank { "落雪音源均无法拉取有效音频流" },
         )
     }
 
     private fun resolveTrackLyricsSmart(track: TrackItem): List<LyricLine> {
-        // 先查本地离线歌词（无论汽水或落雪离线曲均直接命中）
         val localOrSoda = if (!track.isLxTrack() || track.id in DownloadManager.state.value.downloadedIds) {
             NativeBridge.getLyrics(track.id)
         } else {

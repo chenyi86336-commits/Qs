@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +47,7 @@ import com.qishui.watch.bridge.CacheStats
 import com.qishui.watch.bridge.EngineInitResult
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.lx.LxSourceManager
+import com.qishui.watch.player.AudioFxController
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
@@ -100,6 +102,7 @@ fun SettingsScreen(
     onLoggedOut: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
     val scope = rememberCoroutineScope()
@@ -112,6 +115,7 @@ fun SettingsScreen(
     var clearingCache by remember { mutableStateOf(false) }
     var refreshingVip by remember { mutableStateOf(false) }
     var vipRefreshMsg by remember { mutableStateOf("") }
+    var floatPcmEnabled by remember { mutableStateOf(AudioFxController.isFloatPcmEnabled(context)) }
 
     LaunchedEffect(Unit) {
         cacheStats = withContext(Dispatchers.IO) { NativeBridge.getCacheStats() }
@@ -176,7 +180,6 @@ fun SettingsScreen(
                         }
                     }
 
-                    // 1. 账号与落雪音源
                     item { SectionLabelRow(title = "账号与音源") }
 
                     item {
@@ -263,7 +266,6 @@ fun SettingsScreen(
                         }
                     }
 
-                    // 2. 音质与声学
                     item { SectionLabelRow(title = "音质与声学") }
 
                     item {
@@ -289,12 +291,27 @@ fun SettingsScreen(
 
                     item {
                         SettingIconRowCard(
-                            title = "硬件音效 EQ",
+                            title = "声学音色 / 直通",
                             subtitle = playbackState.eqPreset.label,
                             accent = Color(0xFFC792FF),
                             onClick = { PlaybackManager.cycleEqPreset() },
                         ) {
                             VectorTuneIcon(color = Color(0xFFC792FF), size = 15.dp)
+                        }
+                    }
+
+                    item {
+                        SettingIconRowCard(
+                            title = "32-bit 浮点渲染（实验）",
+                            subtitle = if (floatPcmEnabled) "已开（重开应用生效，遇错自动回退）" else "已关 · 标准纯净 PCM（防静音推荐）",
+                            accent = if (floatPcmEnabled) Color(0xFF47FFB8) else Color(0xFFAAB4C4),
+                            onClick = {
+                                val next = !floatPcmEnabled
+                                floatPcmEnabled = next
+                                AudioFxController.setFloatPcmEnabled(context, next)
+                            },
+                        ) {
+                            VectorTuneIcon(color = if (floatPcmEnabled) Color(0xFF47FFB8) else Color(0xFFAAB4C4), size = 15.dp)
                         }
                     }
 
@@ -318,7 +335,6 @@ fun SettingsScreen(
                         }
                     }
 
-                    // 3. 外观与存储
                     item { SectionLabelRow(title = "外观与存储") }
 
                     item {
@@ -375,7 +391,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "v0.8.1-studio · libresoda + QuickJS 32-bit\n架构: ${engineInfo?.arch ?: "arm"} (${engineInfo?.pointerBits ?: 32}-bit) · 签名: $signShort",
+                                text = "v0.8.2-apple-expressive · 零 Offload 防静音\n架构: ${engineInfo?.arch ?: "arm"} (${engineInfo?.pointerBits ?: 32}-bit) · 签名: $signShort",
                                 color = Color(0xFF9AA4B2),
                                 fontSize = 9.5.sp,
                                 lineHeight = 13.sp,

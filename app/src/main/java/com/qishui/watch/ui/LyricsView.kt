@@ -1,24 +1,40 @@
 package com.qishui.watch.ui
 
+import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,6 +45,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -38,6 +56,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -53,10 +72,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import com.qishui.watch.bridge.LyricLine
 import com.qishui.watch.ui.components.QishuiLoadingRing
+import kotlin.math.abs
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -77,58 +97,123 @@ fun findActiveLyricIndex(lines: List<LyricLine>, positionMs: Long): Int {
     return ans
 }
 
-private fun buildFlowingLyricText(
+private fun buildAppleMusicLyricText(
     line: LyricLine,
     positionMs: Long,
-    glowColor: Color,
 ): AnnotatedString {
-    val dimColor = Color(0x7AE0EAF2)
+    val unlitColor = Color(0x5EFFFFFF)
     val litColor = Color.White
     val activeGlow = Shadow(
-        color = glowColor.copy(alpha = 0.65f),
+        color = Color(0x99FFFFFF),
         offset = Offset.Zero,
-        blurRadius = 10f,
+        blurRadius = 14f,
+    )
+    val settledGlow = Shadow(
+        color = Color(0x52FFFFFF),
+        offset = Offset.Zero,
+        blurRadius = 8f,
     )
 
     return buildAnnotatedString {
         if (line.words.isNotEmpty()) {
             for (word in line.words) {
-                val endMs = word.startMs + word.durationMs.coerceAtLeast(40L)
+                val dur = word.durationMs.coerceAtLeast(45L)
+                val endMs = word.startMs + dur
                 val fraction = when {
                     positionMs >= endMs -> 1f
                     positionMs <= word.startMs -> 0f
-                    else -> ((positionMs - word.startMs).toFloat() / word.durationMs.coerceAtLeast(40L).toFloat())
-                        .coerceIn(0f, 1f)
+                    else -> ((positionMs - word.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
                 }
-                val color = lerp(dimColor, litColor, fraction)
-                val style = if (fraction > 0.35f) {
-                    SpanStyle(color = color, fontWeight = FontWeight.Bold, shadow = activeGlow)
-                } else {
-                    SpanStyle(color = color, fontWeight = FontWeight.SemiBold)
+                val color = lerp(unlitColor, litColor, fraction)
+                val style = when {
+                    fraction > 0.08f && fraction < 0.98f -> SpanStyle(
+                        color = color,
+                        fontWeight = FontWeight.ExtraBold,
+                        shadow = activeGlow,
+                    )
+                    fraction >= 0.98f -> SpanStyle(
+                        color = litColor,
+                        fontWeight = FontWeight.ExtraBold,
+                        shadow = settledGlow,
+                    )
+                    else -> SpanStyle(
+                        color = unlitColor,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
-                withStyle(style) {
-                    append(word.text)
-                }
+                withStyle(style) { append(word.text) }
             }
         } else {
-            val dur = line.durationMs.coerceAtLeast(600L)
+            val dur = line.durationMs.coerceAtLeast(700L)
             val lineProgress = ((positionMs - line.timeMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
             val totalChars = line.text.length
             if (totalChars <= 0) return@buildAnnotatedString
-
             val sweepPos = lineProgress * totalChars
             for (i in 0 until totalChars) {
                 val charFrac = (sweepPos - i).coerceIn(0f, 1f)
-                val color = lerp(dimColor, litColor, charFrac)
-                val style = if (charFrac > 0.4f) {
-                    SpanStyle(color = color, fontWeight = FontWeight.Bold, shadow = activeGlow)
-                } else {
-                    SpanStyle(color = color, fontWeight = FontWeight.SemiBold)
+                val color = lerp(unlitColor, litColor, charFrac)
+                val style = when {
+                    charFrac > 0.15f && charFrac < 0.95f -> SpanStyle(
+                        color = color,
+                        fontWeight = FontWeight.ExtraBold,
+                        shadow = activeGlow,
+                    )
+                    charFrac >= 0.95f -> SpanStyle(
+                        color = litColor,
+                        fontWeight = FontWeight.ExtraBold,
+                        shadow = settledGlow,
+                    )
+                    else -> SpanStyle(
+                        color = unlitColor,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
-                withStyle(style) {
-                    append(line.text[i])
-                }
+                withStyle(style) { append(line.text[i]) }
             }
+        }
+    }
+}
+
+@Composable
+private fun AppleMusicInterludeDots(
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "am_interlude_dots")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (Math.PI * 2.0).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "am_dot_phase",
+    )
+
+    Row(
+        modifier = modifier.padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (i in 0 until 3) {
+            val wave = if (isPlaying) {
+                ((sin(phase - i * 0.85f) + 1f) * 0.5f)
+            } else {
+                0.35f
+            }
+            val dotScale = 0.78f + 0.34f * wave
+            val dotAlpha = 0.30f + 0.68f * wave
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .graphicsLayer {
+                        scaleX = dotScale
+                        scaleY = dotScale
+                        alpha = dotAlpha
+                    }
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
         }
     }
 }
@@ -147,15 +232,17 @@ fun WearRippleLyricsPage(
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-
     val isUserDragged by listState.interactionSource.collectIsDraggedAsState()
 
-    val activeIndex = remember(lyrics, positionMs) {
-        findActiveLyricIndex(lyrics, positionMs)
-    }
-
+    val activeIndex = remember(lyrics, positionMs) { findActiveLyricIndex(lyrics, positionMs) }
     var manualScrollUntilMs by remember { mutableLongStateOf(0L) }
     var manualActive by remember { mutableStateOf(false) }
+
+    val showIntroDots = remember(lyrics, activeIndex, positionMs) {
+        if (lyrics.isEmpty()) false
+        else if (activeIndex < 0) lyrics.first().timeMs - positionMs > 900L
+        else false
+    }
 
     LaunchedEffect(isUserDragged) {
         if (isUserDragged) {
@@ -185,8 +272,6 @@ fun WearRippleLyricsPage(
         }
     }
 
-    val primaryColor = MaterialTheme.colorScheme.primary
-
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -206,11 +291,16 @@ fun WearRippleLyricsPage(
                 true
             }
             .focusRequester(focusRequester)
-            .focusable(),
+            .focusable()
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = { onTogglePlayPause() },
+                )
+            },
     ) {
-        val topPadding = maxHeight * 0.39f
-        val bottomPadding = maxHeight * 0.44f
-        val horizontalSafePadding = maxWidth * 0.11f
+        val viewportHeight = maxHeight
+        val topFocusPadding = (viewportHeight * 0.34f).coerceAtLeast(56.dp)
+        val bottomFocusPadding = (viewportHeight * 0.44f).coerceAtLeast(72.dp)
 
         if (lyricsLoading) {
             Box(
@@ -218,12 +308,13 @@ fun WearRippleLyricsPage(
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    QishuiLoadingRing(size = 24.dp)
+                    QishuiLoadingRing(size = 24.dp, color = Color.White)
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "同步歌词中...",
-                        color = Color.White.copy(alpha = 0.72f),
+                        text = "正在同步歌词...",
+                        color = Color(0xB8FFFFFF),
                         fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }
@@ -231,35 +322,38 @@ fun WearRippleLyricsPage(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onTogglePlayPause()
-                            },
-                        )
-                    }
-                    .padding(horizontal = horizontalSafePadding),
+                    .padding(horizontal = 28.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "纯音乐，请欣赏",
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    AppleMusicInterludeDots(isPlaying = isPlaying)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "纯音乐或暂无歌词",
+                        color = Color(0xCCFFFFFF),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "双击屏幕可暂停 / 播放",
+                        color = Color(0x78FFFFFF),
+                        fontSize = 10.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         } else {
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(
-                    top = topPadding,
-                    bottom = bottomPadding,
-                    start = horizontalSafePadding,
-                    end = horizontalSafePadding,
+                    top = topFocusPadding,
+                    bottom = bottomFocusPadding,
+                    start = 22.dp,
+                    end = 22.dp,
                 ),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
@@ -268,94 +362,131 @@ fun WearRippleLyricsPage(
                         drawRect(
                             brush = Brush.verticalGradient(
                                 0.00f to Color.Transparent,
-                                0.17f to Color.Black,
-                                0.83f to Color.Black,
+                                0.16f to Color.Black,
+                                0.80f to Color.Black,
                                 1.00f to Color.Transparent,
                             ),
                             blendMode = BlendMode.DstIn,
                         )
                     },
             ) {
+                if (showIntroDots) {
+                    item(key = "am_intro_dots") {
+                        AnimatedVisibility(
+                            visible = showIntroDots,
+                            enter = fadeIn(tween(240)),
+                            exit = fadeOut(tween(240)),
+                        ) {
+                            AppleMusicInterludeDots(isPlaying = isPlaying)
+                        }
+                    }
+                }
+
                 itemsIndexed(
                     items = lyrics,
-                    key = { idx, item -> "${item.timeMs}_$idx" },
+                    key = { idx, item -> "lrc_${idx}_${item.timeMs}" },
                 ) { index, line ->
-                    val isCurrent = index == activeIndex
-                    val distance = kotlin.math.abs(index - activeIndex)
-                    val dimAlpha = when {
-                        isCurrent -> 1.0f
-                        distance == 1 -> 0.42f
-                        distance == 2 -> 0.24f
-                        else -> 0.14f
+                    val isActive = index == activeIndex
+                    val distance = if (activeIndex < 0) index + 1 else abs(index - activeIndex)
+                    val isPast = activeIndex >= 0 && index < activeIndex
+
+                    val targetScale = when {
+                        isActive -> 1.05f
+                        manualActive -> 0.96f
+                        distance == 1 -> 0.93f
+                        else -> 0.88f
+                    }
+                    val targetAlpha = when {
+                        isActive -> 1.0f
+                        manualActive -> 0.86f
+                        isPast && distance == 1 -> 0.36f
+                        distance == 1 -> 0.52f
+                        distance == 2 -> 0.32f
+                        else -> 0.20f
+                    }
+                    val targetBlurDp = when {
+                        isActive || manualActive || isUserDragged -> 0.dp
+                        distance == 1 -> 0.7.dp
+                        distance == 2 -> 2.0.dp
+                        else -> 3.2.dp
                     }
 
-                    val targetScale by animateFloatAsState(
-                        targetValue = if (isCurrent) 1.05f else 0.94f,
+                    val animScale by animateFloatAsState(
+                        targetValue = targetScale,
                         animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            dampingRatio = 0.74f,
                             stiffness = Spring.StiffnessLow,
                         ),
-                        label = "lyric_scale",
+                        label = "am_lrc_scale_$index",
+                    )
+                    val animAlpha by animateFloatAsState(
+                        targetValue = targetAlpha,
+                        animationSpec = tween(durationMillis = 300),
+                        label = "am_lrc_alpha_$index",
+                    )
+                    val animBlur by animateDpAsState(
+                        targetValue = targetBlurDp,
+                        animationSpec = tween(durationMillis = 280),
+                        label = "am_lrc_blur_$index",
                     )
 
-                    if (isCurrent) {
-                        val flowing = buildFlowingLyricText(
-                            line = line,
-                            positionMs = positionMs,
-                            glowColor = primaryColor,
-                        )
-                        Text(
-                            text = flowing,
-                            style = TextStyle(
-                                fontSize = 16.sp,
-                                lineHeight = 22.sp,
-                                textAlign = TextAlign.Center,
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    scaleX = targetScale
-                                    scaleY = targetScale
-                                }
-                                .pointerInput(line.timeMs, isPlaying) {
-                                    detectTapGestures(
-                                        onDoubleTap = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onTogglePlayPause()
-                                        },
-                                    )
-                                }
-                                .padding(vertical = 8.dp),
-                        )
+                    val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && animBlur > 0.1.dp) {
+                        Modifier.blur(animBlur)
                     } else {
-                        Text(
-                            text = line.text,
-                            color = Color(0xFFD8E4EE).copy(alpha = dimAlpha),
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    scaleX = targetScale
-                                    scaleY = targetScale
-                                }
-                                .pointerInput(line.timeMs, isPlaying) {
-                                    detectTapGestures(
-                                        onTap = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            manualActive = false
-                                            onSeekTo(line.timeMs)
-                                        },
-                                        onDoubleTap = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onTogglePlayPause()
-                                        },
-                                    )
-                                }
-                                .padding(vertical = 6.dp),
-                        )
+                        Modifier
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                scaleX = animScale
+                                scaleY = animScale
+                                alpha = animAlpha
+                            }
+                            .then(blurModifier)
+                            .pointerInput(line.timeMs) {
+                                detectTapGestures(
+                                    onTap = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        manualActive = false
+                                        onSeekTo(line.timeMs)
+                                    },
+                                    onDoubleTap = {
+                                        onTogglePlayPause()
+                                    },
+                                )
+                            }
+                            .padding(vertical = 2.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (isActive) {
+                            val flowing = buildAppleMusicLyricText(line = line, positionMs = positionMs)
+                            Text(
+                                text = flowing,
+                                style = TextStyle(
+                                    fontSize = 18.sp,
+                                    lineHeight = 23.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    textAlign = TextAlign.Start,
+                                    letterSpacing = 0.2.sp,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            Text(
+                                text = line.text,
+                                style = TextStyle(
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    lineHeight = 21.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Start,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }

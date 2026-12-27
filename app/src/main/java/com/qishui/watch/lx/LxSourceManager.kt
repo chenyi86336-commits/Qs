@@ -18,12 +18,6 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * 落雪多音源仓库与调度管理器（v8.1）：
- * - 支持多 .js 音源同时启用、置顶排序、按优先级故障转移
- * - 支持系统 SAF 多文件直选（免权限绕过 Android 11+ 分区存储）、免权限 Android/media 媒体导入夹、
- *   本地文件管理器单选/整目录一键批量去重导入、在线 URL 及扫码推源
- */
 object LxSourceManager {
     private const val PREF_NAME = "qishui_lx_prefs"
     private const val KEY_ROUTE_POLICY = "audio_route_policy"
@@ -55,18 +49,11 @@ object LxSourceManager {
         )
     }
 
-    /**
-     * 免权限专属数据目录：Android/data/com.qishui.watch/files/import_sources/
-     */
     fun getAppImportDir(context: Context): File {
         val base = context.getExternalFilesDir(null) ?: context.filesDir
         return File(base, "import_sources").apply { mkdirs() }
     }
 
-    /**
-     * 免权限媒体共享目录：/sdcard/Android/media/com.qishui.watch/lx_sources/
-     * （无需 MANAGE_EXTERNAL_STORAGE，手机/手表文件管理器最容易直达拷入 .js）
-     */
     @Suppress("DEPRECATION")
     fun getMediaImportDir(context: Context): File? {
         return runCatching {
@@ -178,9 +165,6 @@ object LxSourceManager {
         )
     }
 
-    /**
-     * 通过系统 SAF ContentUri 免权限导入单个 .js（绕过 Android 11+ Download 分区存储限制）
-     */
     fun importFromUri(context: Context, uri: Uri): LxImportOneResult {
         val displayName = resolveUriDisplayName(context, uri).ifBlank { "picked_source.js" }
         val text = runCatching {
@@ -203,9 +187,6 @@ object LxSourceManager {
         return importFromScript(text, fileNameHint = displayName)
     }
 
-    /**
-     * 通过系统 SAF 一次批量导入多个 .js
-     */
     fun importFromUris(context: Context, uris: List<Uri>): LxBatchImportResult {
         if (uris.isEmpty()) return LxBatchImportResult(summary = "未选择任何文件")
         var imported = 0
@@ -371,9 +352,22 @@ object LxSourceManager {
         meta: LxTrackMeta,
         preferredQualityKey: String = "high",
     ): LxResolvedAudio {
+        var found: LxResolvedAudio? = null
+        val lastErr = resolveMusicUrlValidated(meta, preferredQualityKey) { candidate ->
+            found = candidate
+            null
+        }
+        return found ?: LxResolvedAudio(ok = false, error = lastErr)
+    }
+
+    fun resolveMusicUrlValidated(
+        meta: LxTrackMeta,
+        preferredQualityKey: String = "high",
+        validator: (LxResolvedAudio) -> String?,
+    ): String {
         val enabled = _state.value.enabledSources()
         if (enabled.isEmpty()) {
-            return LxResolvedAudio(ok = false, error = "尚未导入或启用任何落雪音源")
+            return "尚未导入或启用任何落雪音源"
         }
 
         val qualityChain = buildQualityChain(preferredQualityKey)
@@ -406,9 +400,8 @@ object LxSourceManager {
                 )
                 val url = res.getOrNull()
                 if (!url.isNullOrBlank()) {
-                    markSourceStatus(source.id, "ready", "")
                     val ext = inferExtFromUrlAndQuality(url, q)
-                    return LxResolvedAudio(
+                    val candidate = LxResolvedAudio(
                         ok = true,
                         url = url,
                         headers = defaultHeadersForPlatform(meta.platform),
@@ -419,6 +412,14 @@ object LxSourceManager {
                         platform = meta.platform,
                         sourceName = source.name,
                     )
+                    val rejectReason = validator(candidate)
+                    if (rejectReason == null) {
+                        markSourceStatus(source.id, "ready", "")
+                        return ""
+                    } else {
+                        appendLog("[${source.name}/${meta.platform}/$q] 验流失败: $rejectReason")
+                        errors.add("${source.name}($q): $rejectReason")
+                    }
                 } else {
                     val errText = res.exceptionOrNull()?.message ?: "取链失败"
                     appendLog("[${source.name}/${meta.platform}/$q] $errText")
@@ -427,8 +428,7 @@ object LxSourceManager {
             }
         }
 
-        val summaryErr = errors.lastOrNull() ?: "当前启用音源不支持平台 ${meta.platform.uppercase()}"
-        return LxResolvedAudio(ok = false, error = summaryErr)
+        return errors.lastOrNull() ?: "当前启用音源不支持平台 ${meta.platform.uppercase()}"
     }
 
     private fun getOrCreateRuntime(record: LxSourceRecord): LxScriptRuntime? {

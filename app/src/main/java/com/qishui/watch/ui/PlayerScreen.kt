@@ -19,6 +19,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -76,6 +77,7 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.lx.LxSourceManager
+import com.qishui.watch.player.AudioFxController
 import com.qishui.watch.player.PlayMode
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.player.PlaybackState
@@ -163,7 +165,11 @@ fun PlayerScreen(
                 transitionKey = state.currentTrack?.id.orEmpty(),
                 transitionDirection = state.lastSkipDirection,
                 isPlaying = state.isPlaying,
-                brightness = if (pagerState.currentPage == 0) 0.24f else 0.80f,
+                brightness = when (pagerState.currentPage) {
+                    0 -> 0.34f
+                    2 -> 0.86f
+                    else -> 0.90f
+                },
             )
 
             HorizontalPager(
@@ -220,7 +226,7 @@ fun PlayerScreen(
                             .size(width = dotWidth, height = 3.5.dp)
                             .clip(CircleShape)
                             .background(
-                                if (active) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.28f)
+                                if (active) Color.White.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.28f)
                             ),
                     )
                 }
@@ -270,7 +276,7 @@ private fun WearRippleMainControlPage(
 
     LaunchedEffect(transientToast) {
         if (transientToast.isNotBlank()) {
-            delay(1600L)
+            delay(1700L)
             transientToast = ""
         }
     }
@@ -290,13 +296,24 @@ private fun WearRippleMainControlPage(
 
     val primaryColor = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
-    val iconTint = Color(0xFFF0F5FA)
+    val iconTint = Color(0xFFF6FAFF)
+    val shortSourceBadge = remember(state.audioInfo) {
+        val info = state.audioInfo ?: return@remember ""
+        val src = info.sourceLabel
+        when {
+            src.startsWith("落雪") -> src.removePrefix("落雪 · ").trim()
+            src == "本地离线" -> "离线"
+            info.isLossless -> "无损"
+            else -> ""
+        }
+    }
 
+    val hasError = state.errorMsg.isNotBlank() && transientToast.isBlank()
     val subtitleLine = when {
         transientToast.isNotBlank() -> transientToast
         state.errorMsg.isNotBlank() -> state.errorMsg
         state.roamingFetching && track == null -> "正在挑选漫游曲目..."
-        state.isPreparing -> "正在极速起播..."
+        state.isPreparing -> "正在验流起播..."
         state.isBuffering -> "正在缓冲..."
         showTimeSubtitle -> "${formatMillis(state.positionMs)} / ${if (state.durationMs > 0L) formatMillis(state.durationMs) else "--:--"}"
         else -> track?.artist?.ifBlank { "未知歌手" } ?: state.roamingScene.text
@@ -325,7 +342,7 @@ private fun WearRippleMainControlPage(
             }
             .focusRequester(focusRequester)
             .focusable()
-            .padding(top = 27.dp, bottom = 18.dp, start = 6.dp, end = 6.dp),
+            .padding(top = 27.dp, bottom = 17.dp, start = 8.dp, end = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -339,14 +356,14 @@ private fun WearRippleMainControlPage(
             label = "track_title_slide",
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp),
+                .padding(horizontal = 22.dp),
         ) { (_, displayTitle) ->
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = displayTitle,
                     color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
@@ -366,26 +383,63 @@ private fun WearRippleMainControlPage(
                         }
                         .basicMarquee(iterations = Int.MAX_VALUE),
                 )
-                Spacer(modifier = Modifier.height(1.dp))
-                Text(
-                    text = subtitleLine,
-                    color = when {
-                        state.errorMsg.isNotBlank() -> MaterialTheme.colorScheme.error
-                        transientToast.isNotBlank() || showTimeSubtitle -> primaryColor
-                        else -> Color(0xC2DCE6F2)
-                    },
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                Spacer(modifier = Modifier.height(2.dp))
+                if (hasError) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0x9E2B0D14))
+                            .border(0.7.dp, Color(0x70FF6B7A), RoundedCornerShape(50))
+                            .clickable { PlaybackManager.retryCurrent() }
+                            .padding(horizontal = 10.dp, vertical = 2.dp),
                     ) {
-                        showTimeSubtitle = !showTimeSubtitle
-                    },
-                )
+                        Text(
+                            text = subtitleLine,
+                            color = Color(0xFFFFB2BC),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
+                        )
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                        modifier = Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            showTimeSubtitle = !showTimeSubtitle
+                        },
+                    ) {
+                        Text(
+                            text = subtitleLine,
+                            color = if (transientToast.isNotBlank() || showTimeSubtitle) Color.White else Color(0xCCFFFFFF),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (shortSourceBadge.isNotBlank() && transientToast.isBlank() && !showTimeSubtitle) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0x2EFFFFFF))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = shortSourceBadge,
+                                    color = Color(0xEEFFFFFF),
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -402,14 +456,18 @@ private fun WearRippleMainControlPage(
                         prevNudgeX.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 500f))
                     }
                 },
-                modifier = Modifier.size(width = 48.dp, height = 40.dp),
+                shape = CircleShape,
+                containerColor = Color(0x22FFFFFF),
+                pressedColor = Color(0x45FFFFFF),
+                borderColor = Color(0x1CFFFFFF),
+                modifier = Modifier.size(44.dp),
             ) {
                 Box(modifier = Modifier.graphicsLayer { translationX = prevNudgeX.value }) {
-                    VectorPrevOutlineIcon(color = iconTint, size = 17.dp)
+                    VectorPrevOutlineIcon(color = iconTint, size = 18.dp)
                 }
             }
 
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
             WearRipplePetalPlayButton(
                 isPlaying = state.isPlaying,
@@ -425,10 +483,10 @@ private fun WearRippleMainControlPage(
                         PlaybackManager.togglePlayPause()
                     }
                 },
-                size = 92.dp,
+                size = 90.dp,
             )
 
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
             TactileGlassButton(
                 onClick = {
@@ -438,16 +496,20 @@ private fun WearRippleMainControlPage(
                         nextNudgeX.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 500f))
                     }
                 },
-                modifier = Modifier.size(width = 48.dp, height = 40.dp),
+                shape = CircleShape,
+                containerColor = Color(0x22FFFFFF),
+                pressedColor = Color(0x45FFFFFF),
+                borderColor = Color(0x1CFFFFFF),
+                modifier = Modifier.size(44.dp),
             ) {
                 Box(modifier = Modifier.graphicsLayer { translationX = nextNudgeX.value }) {
-                    VectorNextOutlineIcon(color = iconTint, size = 17.dp)
+                    VectorNextOutlineIcon(color = iconTint, size = 18.dp)
                 }
             }
         }
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -466,7 +528,7 @@ private fun WearRippleMainControlPage(
                     onClick = {
                         val currentTrack = track ?: return@TactileGlassButton
                         if (currentTrack.isLxTrack()) {
-                            transientToast = "落雪外部曲目支持左滑下载离线"
+                            transientToast = "左滑至第3屏可离线保存"
                             return@TactileGlassButton
                         }
                         val willLike = !isLiked
@@ -486,7 +548,11 @@ private fun WearRippleMainControlPage(
                             }
                         }
                     },
-                    modifier = Modifier.size(width = 40.dp, height = 34.dp),
+                    shape = CircleShape,
+                    containerColor = Color(0x24FFFFFF),
+                    pressedColor = Color(0x44FFFFFF),
+                    borderColor = Color(0x1CFFFFFF),
+                    modifier = Modifier.size(36.dp),
                 ) {
                     Box(
                         modifier = Modifier.graphicsLayer {
@@ -513,7 +579,11 @@ private fun WearRippleMainControlPage(
                         transientToast = PlaybackManager.state.value.playMode.label
                     }
                 },
-                modifier = Modifier.size(width = 40.dp, height = 34.dp),
+                shape = CircleShape,
+                containerColor = Color(0x24FFFFFF),
+                pressedColor = Color(0x44FFFFFF),
+                borderColor = Color(0x1CFFFFFF),
+                modifier = Modifier.size(36.dp),
             ) {
                 if (state.isRoaming) {
                     VectorRadioIcon(color = primaryColor, size = 16.dp)
@@ -531,7 +601,11 @@ private fun WearRippleMainControlPage(
 
             TactileGlassButton(
                 onClick = onOpenQueue,
-                modifier = Modifier.size(width = 40.dp, height = 34.dp),
+                shape = CircleShape,
+                containerColor = Color(0x24FFFFFF),
+                pressedColor = Color(0x44FFFFFF),
+                borderColor = Color(0x1CFFFFFF),
+                modifier = Modifier.size(36.dp),
             ) {
                 VectorMoreDotsIcon(color = iconTint, size = 16.dp)
             }
@@ -616,7 +690,7 @@ private fun WearRippleVolumePage(
             .focusable(),
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 4.5.dp.toPx()
+            val strokePx = 4.dp.toPx()
             val inset = 9.dp.toPx()
             val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
             drawArc(
@@ -651,18 +725,18 @@ private fun WearRippleVolumePage(
         ) {
             TactileGlassButton(
                 onClick = { adjustVolume(AudioManager.ADJUST_RAISE) },
-                containerColor = Color(0xFF1D222C),
-                pressedColor = Color(0xFF2B3342),
+                containerColor = Color(0x36FFFFFF),
+                pressedColor = Color(0x55FFFFFF),
                 modifier = Modifier.size(width = 58.dp, height = 40.dp),
             ) {
-                VectorVolumeIcon(color = Color(0xFFE2ECF7), loud = true, size = 20.dp)
+                VectorVolumeIcon(color = Color.White, loud = true, size = 20.dp)
             }
 
             TactileGlassButton(
                 onClick = { refreshAudioStatus() },
                 containerColor = primaryColor.copy(alpha = 0.92f),
                 pressedColor = primaryColor.copy(alpha = 0.78f),
-                borderColor = Color.White.copy(alpha = 0.25f),
+                borderColor = Color.White.copy(alpha = 0.30f),
                 modifier = Modifier
                     .fillMaxWidth(0.86f)
                     .height(44.dp),
@@ -687,11 +761,11 @@ private fun WearRippleVolumePage(
 
             TactileGlassButton(
                 onClick = { adjustVolume(AudioManager.ADJUST_LOWER) },
-                containerColor = Color(0xFF1D222C),
-                pressedColor = Color(0xFF2B3342),
+                containerColor = Color(0x28FFFFFF),
+                pressedColor = Color(0x48FFFFFF),
                 modifier = Modifier.size(width = 58.dp, height = 40.dp),
             ) {
-                VectorVolumeIcon(color = Color(0xFFB4C0CE), loud = false, size = 20.dp)
+                VectorVolumeIcon(color = Color(0xFFD6E2F0), loud = false, size = 20.dp)
             }
         }
     }
@@ -704,6 +778,7 @@ private fun WearRippleSongInfoPage(
     signerModeKey: String,
     onQualityChanged: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dlState by DownloadManager.state.collectAsState()
     val lxState by LxSourceManager.state.collectAsState()
@@ -722,6 +797,7 @@ private fun WearRippleSongInfoPage(
     val isDownloaded = track != null && track.id in dlState.downloadedIds
     val isDownloading = track != null && (track.id == dlState.activeTrackId || track.id in dlState.queuedIds)
     val canSwitchVersion = track != null && !track.isLxTrack() && lxState.enabledSources().isNotEmpty()
+    val isFloatPcm = remember(context) { AudioFxController.isFloatPcmEnabled(context) }
 
     val sampleRateHz = state.realSampleRateHz.takeIf { it > 0 } ?: 44_100
     val sampleRateLabel = if (sampleRateHz % 1000 == 0) "${sampleRateHz / 1000}" else "%.1f".format(sampleRateHz / 1000.0)
@@ -730,12 +806,11 @@ private fun WearRippleSongInfoPage(
     val displayKbps = realKbps.takeIf { it > 0 } ?: infoKbps.takeIf { it > 0 } ?: 320
     val qualityTier = info?.qualityTier(sampleRateHz) ?: "HQ"
     val sourceLabel = info?.sourceLabel?.ifBlank { "汽水官方" } ?: "准备中"
-    val decoderText = state.audioDecoderLabel.ifBlank {
-        when (info?.format?.lowercase()) {
-            "flac" -> "c2.android.flac.decoder"
-            "mp3" -> "c2.android.mp3.decoder"
-            else -> "c2.android.aac.decoder"
-        }
+    val outputModeLabel = if (isFloatPcm) "32-bit 浮点" else "纯净 PCM"
+    val decoderText = buildString {
+        append(state.audioDecoderLabel.ifBlank { info?.format?.uppercase()?.ifBlank { "PCM" } ?: "PCM" })
+        append(" · ")
+        append(outputModeLabel)
     }
     val currentQualityLabel = QUICK_QUALITY_CHOICES.firstOrNull { it.key == qualityKey }?.label ?: "极高 HQ"
 
@@ -748,7 +823,7 @@ private fun WearRippleSongInfoPage(
     ) {
         Text(
             text = dlHint.ifBlank { "来源: $sourceLabel" },
-            color = if (dlHint.isNotBlank() || sourceLabel.startsWith("落雪") || isDownloaded) primaryColor else Color(0xFFD6E2F0),
+            color = if (dlHint.isNotBlank() || sourceLabel.startsWith("落雪") || isDownloaded) primaryColor else Color(0xE8FFFFFF),
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -764,7 +839,7 @@ private fun WearRippleSongInfoPage(
                     .clip(RoundedCornerShape(50))
                     .background(
                         if (info?.isPreview == true) MaterialTheme.colorScheme.errorContainer
-                        else primaryColor.copy(alpha = 0.22f)
+                        else Color(0x30FFFFFF)
                     )
                     .padding(horizontal = 11.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -776,7 +851,7 @@ private fun WearRippleSongInfoPage(
                 )
                 Text(
                     text = qualityTier,
-                    color = if (info?.isPreview == true) MaterialTheme.colorScheme.error else primaryColor,
+                    color = if (info?.isPreview == true) MaterialTheme.colorScheme.error else Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold,
                 )
@@ -789,12 +864,12 @@ private fun WearRippleSongInfoPage(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(primaryColor.copy(alpha = 0.15f))
+                        .background(Color(0x24FFFFFF))
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
                     Text(
                         text = "$sampleRateLabel kHz",
-                        color = Color(0xFFDCE7F3),
+                        color = Color(0xE8FFFFFF),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -803,12 +878,12 @@ private fun WearRippleSongInfoPage(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(primaryColor.copy(alpha = 0.15f))
+                        .background(Color(0x24FFFFFF))
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
                     Text(
                         text = "$displayKbps kbps",
-                        color = Color(0xFFDCE7F3),
+                        color = Color(0xE8FFFFFF),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -828,10 +903,10 @@ private fun WearRippleSongInfoPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                VectorDecoderIcon(color = Color(0xFFAAB8C8), size = 12.dp)
+                VectorDecoderIcon(color = Color(0xCCFFFFFF), size = 12.dp)
                 Text(
                     text = decoderText,
-                    color = Color(0xFFD4E0EC),
+                    color = Color(0xEEFFFFFF),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -842,10 +917,10 @@ private fun WearRippleSongInfoPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                VectorDiscIcon(color = Color(0xFFAAB8C8), size = 11.dp)
+                VectorDiscIcon(color = Color(0xB8FFFFFF), size = 11.dp)
                 Text(
                     text = track?.album?.ifBlank { track.name } ?: "未知专辑",
-                    color = Color(0xFFBDCAD8),
+                    color = Color(0xCCFFFFFF),
                     fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -855,10 +930,10 @@ private fun WearRippleSongInfoPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                VectorPersonIcon(color = Color(0xFFAAB8C8), size = 11.dp)
+                VectorPersonIcon(color = Color(0xB8FFFFFF), size = 11.dp)
                 Text(
                     text = track?.artist?.ifBlank { "未知歌手" } ?: "未知歌手",
-                    color = Color(0xFFBDCAD8),
+                    color = Color(0xCCFFFFFF),
                     fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -878,26 +953,26 @@ private fun WearRippleSongInfoPage(
                     onClick = {
                         val cur = track ?: return@TactileGlassButton
                         if (isDownloaded) {
-                            dlHint = "已保存离线（可在离线库管理）"
+                            dlHint = "已保存离线"
                         } else if (!isDownloading) {
                             DownloadManager.enqueueTrack(cur) { msg -> dlHint = msg }
                         }
                     },
-                    containerColor = if (isDownloaded) primaryColor.copy(alpha = 0.24f) else Color(0x5218202C),
-                    borderColor = if (isDownloaded) primaryColor.copy(alpha = 0.65f) else Color(0x36FFFFFF),
+                    containerColor = if (isDownloaded) primaryColor.copy(alpha = 0.28f) else Color(0x30FFFFFF),
+                    borderColor = if (isDownloaded) primaryColor.copy(alpha = 0.65f) else Color(0x28FFFFFF),
                     modifier = Modifier.height(27.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 10.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp),
                     ) {
                         if (isDownloading) {
                             QishuiLoadingRing(size = 11.dp, strokeWidth = 1.8.dp, color = primaryColor)
-                            Text(text = "下载中", color = primaryColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            Text(text = "下载中", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                         } else if (isDownloaded) {
                             VectorCheckIcon(color = primaryColor, size = 11.dp)
-                            Text(text = "已离线", color = primaryColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            Text(text = "已离线", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                         } else {
                             VectorDownloadIcon(color = Color.White, size = 11.dp)
                             Text(text = "下载", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
@@ -907,21 +982,34 @@ private fun WearRippleSongInfoPage(
 
                 if (canSwitchVersion) {
                     TactileGlassButton(
-                        onClick = {
-                            PlaybackManager.switchLxCandidate { msg -> dlHint = msg }
-                        },
-                        containerColor = Color(0x5218202C),
-                        borderColor = primaryColor.copy(alpha = 0.45f),
+                        onClick = { PlaybackManager.switchLxCandidate { msg -> dlHint = msg } },
+                        containerColor = Color(0x2EFFFFFF),
+                        borderColor = Color(0x28FFFFFF),
                         modifier = Modifier.height(27.dp),
                     ) {
                         Text(
                             text = "换版本",
-                            color = primaryColor,
+                            color = Color.White,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp),
                         )
                     }
+                }
+
+                TactileGlassButton(
+                    onClick = { PlaybackManager.clearCurrentCacheAndReplay { msg -> dlHint = msg } },
+                    containerColor = Color(0x28FFFFFF),
+                    borderColor = Color(0x24FFFFFF),
+                    modifier = Modifier.height(27.dp),
+                ) {
+                    Text(
+                        text = "清缓存重播",
+                        color = Color(0xEEFFFFFF),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    )
                 }
             }
 
@@ -941,6 +1029,7 @@ private fun WearRippleSongInfoPage(
                             onQualityChanged(next)
                         }
                     },
+                    containerColor = Color(0x28FFFFFF),
                     modifier = Modifier.height(23.dp),
                 ) {
                     Text(
@@ -954,10 +1043,11 @@ private fun WearRippleSongInfoPage(
 
                 TactileGlassButton(
                     onClick = { PlaybackManager.cycleEqPreset() },
+                    containerColor = Color(0x28FFFFFF),
                     modifier = Modifier.height(23.dp),
                 ) {
                     Text(
-                        text = "EQ: ${state.eqPreset.shortLabel}",
+                        text = "音色: ${state.eqPreset.shortLabel}",
                         color = primaryColor,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
