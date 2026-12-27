@@ -1,12 +1,20 @@
+mod lyrics;
+mod signer;
 mod state;
+
+use std::fs;
+use std::path::PathBuf;
 
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jint, jstring, JNI_TRUE};
 use jni::JNIEnv;
 use libresoda::model::{Playlist, QRLoginStatus, Song};
 use libresoda::soda::playlist::fetch_playlist_detail_paged;
+use libresoda::soda::quality::is_lossless;
 use libresoda::soda::user_playlist::fetch_pc_me;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use crate::lyrics::{parse_lrc_lines, LyricLineDto};
 
 #[derive(Serialize)]
 struct HandshakeResult {
@@ -26,6 +34,8 @@ struct InitResult {
     arch: &'static str,
     pointer_bits: usize,
     engine_version: &'static str,
+    quality: String,
+    signer_mode: String,
     error: String,
 }
 
@@ -110,6 +120,52 @@ struct TracksPayload {
     error: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedTrackMeta {
+    file_name: String,
+    format: String,
+    quality: String,
+    bitrate: i64,
+    duration_sec: f64,
+    size: i64,
+    is_preview: bool,
+    is_lossless: bool,
+    note: String,
+}
+
+#[derive(Serialize)]
+struct PrepareAudioPayload {
+    ok: bool,
+    track_id: String,
+    file_path: String,
+    format: String,
+    quality: String,
+    bitrate: i64,
+    duration_sec: f64,
+    size: i64,
+    is_preview: bool,
+    is_lossless: bool,
+    note: String,
+    from_cache: bool,
+    error: String,
+}
+
+#[derive(Serialize)]
+struct LyricsPayload {
+    ok: bool,
+    track_id: String,
+    lines: Vec<LyricLineDto>,
+    error: String,
+}
+
+#[derive(Serialize)]
+struct CacheStatsPayload {
+    ok: bool,
+    file_count: usize,
+    total_bytes: u64,
+    error: String,
+}
+
 fn to_jstring<'local>(env: &mut JNIEnv<'local>, value: impl Serialize) -> jstring {
     let json = serde_json::to_string(&value)
         .unwrap_or_else(|_| r#"{"ok":false,"error":"JSON序列化失败"}"#.to_string());
@@ -161,6 +217,20 @@ fn status_str(status: QRLoginStatus) -> &'static str {
     }
 }
 
+fn sanitize_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect()
+}
+
+fn sanitize_ext(format: &str) -> String {
+    let lower = format.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "m4a" | "mp4" | "aac" | "flac" | "mp3" | "ogg" | "wav" => lower,
+        _ => String::from("m4a"),
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeHandshake<'local>(
     mut env: JNIEnv<'local>,
@@ -174,7 +244,7 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeHandshake
         pointer_bits: usize::BITS as usize,
         engine_version: env!("CARGO_PKG_VERSION"),
         data_dir: dir_str,
-        message: "32-bit libresoda 内核就绪",
+        message: "32-bit libresoda 播歌引擎就绪",
     };
     to_jstring(&mut env, payload)
 }
@@ -187,15 +257,24 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeInitEngin
 ) -> jstring {
     let dir = read_jstring(&mut env, &data_dir);
     let payload = match state::init_engine(&dir) {
-        Ok(engine) => InitResult {
-            ok: true,
-            logged_in: !engine.soda.cookie().trim().is_empty(),
-            has_device: engine.soda.qr_device().is_some(),
-            arch: std::env::consts::ARCH,
-            pointer_bits: usize::BITS as usize,
-            engine_version: env!("CARGO_PKG_VERSION"),
-            error: String::new(),
-        },
+        Ok(engine) => {
+            let prefs = engine
+                .prefs
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            InitResult {
+                ok: true,
+                logged_in: !engine.soda.cookie().trim().is_empty(),
+                has_device: engine.soda.qr_device().is_some(),
+                arch: std::env::consts::ARCH,
+                pointer_bits: usize::BITS as usize,
+                engine_version: env!("CARGO_PKG_VERSION"),
+                quality: prefs.quality,
+                signer_mode: prefs.signer_mode,
+                error: String::new(),
+            }
+        }
         Err(err) => InitResult {
             ok: false,
             logged_in: false,
@@ -203,6 +282,8 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeInitEngin
             arch: std::env::consts::ARCH,
             pointer_bits: usize::BITS as usize,
             engine_version: env!("CARGO_PKG_VERSION"),
+            quality: String::from("auto"),
+            signer_mode: String::from("dual"),
             error: err,
         },
     };
@@ -397,6 +478,9 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeLogout<'l
             if let Ok(mut cache) = engine.playlist_cache.lock() {
                 cache.clear();
             }
+            if let Ok(mut lrc_cache) = engine.lyrics_cache.lock() {
+                lrc_cache.clear();
+            }
             SimpleResult {
                 ok: true,
                 error: String::new(),
@@ -527,7 +611,6 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetPlayli
 
                     if let Ok(ref list) = fetched {
                         if let Ok(mut map) = engine.playlist_cache.lock() {
-                            // 仅缓存最近 4 个歌单，控制 32 位内存占用
                             if map.len() >= 4 && !map.contains_key(&pid) {
                                 map.clear();
                             }
@@ -579,5 +662,379 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetPlayli
         },
     };
 
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativePrepareTrackAudio<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    track_id: JString<'local>,
+) -> jstring {
+    let tid = read_jstring(&mut env, &track_id);
+    let safe_id = sanitize_token(&tid);
+
+    if safe_id.is_empty() {
+        let err_payload = PrepareAudioPayload {
+            ok: false,
+            track_id: tid,
+            file_path: String::new(),
+            format: String::new(),
+            quality: String::new(),
+            bitrate: 0,
+            duration_sec: 0.0,
+            size: 0,
+            is_preview: false,
+            is_lossless: false,
+            note: String::new(),
+            from_cache: false,
+            error: String::from("无效曲目 ID"),
+        };
+        return to_jstring(&mut env, err_payload);
+    }
+
+    let payload = match state::get_engine() {
+        Ok(engine) => {
+            let prefs = engine
+                .prefs
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let cache_key = format!("{}_{}", safe_id, sanitize_token(&prefs.quality));
+            let meta_path = engine
+                .audio_cache_dir
+                .join(format!("{cache_key}.meta.json"));
+
+            // 1. 命中完整本地缓存直接秒播（试听缓存不复用，避免切回签名后仍播试听）
+            if let Ok(raw_meta) = fs::read_to_string(&meta_path) {
+                if let Ok(meta) = serde_json::from_str::<CachedTrackMeta>(&raw_meta) {
+                    let cached_file = engine.audio_cache_dir.join(&meta.file_name);
+                    if !meta.is_preview
+                        && cached_file.is_file()
+                        && fs::metadata(&cached_file)
+                            .map(|m| m.len() > 8192)
+                            .unwrap_or(false)
+                    {
+                        return to_jstring(
+                            &mut env,
+                            PrepareAudioPayload {
+                                ok: true,
+                                track_id: tid,
+                                file_path: cached_file.to_string_lossy().to_string(),
+                                format: meta.format,
+                                quality: meta.quality,
+                                bitrate: meta.bitrate,
+                                duration_sec: meta.duration_sec,
+                                size: meta.size,
+                                is_preview: meta.is_preview,
+                                is_lossless: meta.is_lossless,
+                                note: meta.note,
+                                from_cache: true,
+                                error: String::new(),
+                            },
+                        );
+                    }
+                }
+            }
+
+            // 2. 控制 40MB 缓存上限，释放最旧曲目
+            let _ = fs::create_dir_all(&engine.audio_cache_dir);
+            state::trim_audio_cache_if_needed(&engine.audio_cache_dir, &cache_key);
+
+            // 3. 调 libresoda 下载并自动完成 spade / CENC 本地解密
+            let song = Song {
+                id: tid.clone(),
+                ..Default::default()
+            };
+            let temp_path: PathBuf = engine
+                .audio_cache_dir
+                .join(format!("{cache_key}.downloading"));
+            let _ = fs::remove_file(&temp_path);
+
+            match engine.soda.download_with_info(&song, &temp_path) {
+                Ok(info) => {
+                    let ext = sanitize_ext(&info.format);
+                    let final_name = format!("{cache_key}.{ext}");
+                    let final_path = engine.audio_cache_dir.join(&final_name);
+                    let _ = fs::remove_file(&final_path);
+
+                    let move_res = fs::rename(&temp_path, &final_path).or_else(|_| {
+                        fs::copy(&temp_path, &final_path).map(|_| {
+                            let _ = fs::remove_file(&temp_path);
+                        })
+                    });
+
+                    match move_res {
+                        Ok(()) => {
+                            let actual_size = fs::metadata(&final_path)
+                                .map(|m| m.len() as i64)
+                                .unwrap_or(info.size);
+                            let lossless = is_lossless(&info);
+                            let note_text = if !info.note.trim().is_empty() {
+                                info.note.clone()
+                            } else if info.is_preview {
+                                String::from("当前为试听片段（签名波动或需会员权限）")
+                            } else {
+                                String::new()
+                            };
+
+                            let meta = CachedTrackMeta {
+                                file_name: final_name,
+                                format: ext.clone(),
+                                quality: info.quality.clone(),
+                                bitrate: info.bitrate,
+                                duration_sec: info.duration,
+                                size: actual_size,
+                                is_preview: info.is_preview,
+                                is_lossless: lossless,
+                                note: note_text.clone(),
+                            };
+                            if let Ok(meta_json) = serde_json::to_string(&meta) {
+                                let _ = fs::write(&meta_path, meta_json);
+                            }
+
+                            PrepareAudioPayload {
+                                ok: true,
+                                track_id: tid,
+                                file_path: final_path.to_string_lossy().to_string(),
+                                format: ext,
+                                quality: info.quality,
+                                bitrate: info.bitrate,
+                                duration_sec: info.duration,
+                                size: actual_size,
+                                is_preview: info.is_preview,
+                                is_lossless: lossless,
+                                note: note_text,
+                                from_cache: false,
+                                error: String::new(),
+                            }
+                        }
+                        Err(io_err) => {
+                            let _ = fs::remove_file(&temp_path);
+                            PrepareAudioPayload {
+                                ok: false,
+                                track_id: tid,
+                                file_path: String::new(),
+                                format: String::new(),
+                                quality: String::new(),
+                                bitrate: 0,
+                                duration_sec: 0.0,
+                                size: 0,
+                                is_preview: false,
+                                is_lossless: false,
+                                note: String::new(),
+                                from_cache: false,
+                                error: format!("保存解密音频失败: {io_err}"),
+                            }
+                        }
+                    }
+                }
+                Err(dl_err) => {
+                    let _ = fs::remove_file(&temp_path);
+                    PrepareAudioPayload {
+                        ok: false,
+                        track_id: tid,
+                        file_path: String::new(),
+                        format: String::new(),
+                        quality: String::new(),
+                        bitrate: 0,
+                        duration_sec: 0.0,
+                        size: 0,
+                        is_preview: false,
+                        is_lossless: false,
+                        note: String::new(),
+                        from_cache: false,
+                        error: format!("获取或解密音频失败: {dl_err}"),
+                    }
+                }
+            }
+        }
+        Err(err) => PrepareAudioPayload {
+            ok: false,
+            track_id: tid,
+            file_path: String::new(),
+            format: String::new(),
+            quality: String::new(),
+            bitrate: 0,
+            duration_sec: 0.0,
+            size: 0,
+            is_preview: false,
+            is_lossless: false,
+            note: String::new(),
+            from_cache: false,
+            error: err,
+        },
+    };
+
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLyrics<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    track_id: JString<'local>,
+) -> jstring {
+    let tid = read_jstring(&mut env, &track_id);
+    if tid.trim().is_empty() {
+        return to_jstring(
+            &mut env,
+            LyricsPayload {
+                ok: false,
+                track_id: tid,
+                lines: Vec::new(),
+                error: String::from("曲目 ID 为空"),
+            },
+        );
+    }
+
+    let payload = match state::get_engine() {
+        Ok(engine) => {
+            if let Ok(cache) = engine.lyrics_cache.lock() {
+                if let Some((_, cached)) = cache.iter().find(|(id, _)| id == &tid) {
+                    return to_jstring(
+                        &mut env,
+                        LyricsPayload {
+                            ok: true,
+                            track_id: tid,
+                            lines: cached.clone(),
+                            error: String::new(),
+                        },
+                    );
+                }
+            }
+
+            let song = Song {
+                id: tid.clone(),
+                ..Default::default()
+            };
+            match engine.soda.get_lyrics(&song) {
+                Ok(raw_lrc) => {
+                    let parsed = parse_lrc_lines(&raw_lrc);
+                    if let Ok(mut cache) = engine.lyrics_cache.lock() {
+                        if cache.len() >= 10 {
+                            cache.remove(0);
+                        }
+                        cache.push((tid.clone(), parsed.clone()));
+                    }
+                    LyricsPayload {
+                        ok: true,
+                        track_id: tid,
+                        lines: parsed,
+                        error: String::new(),
+                    }
+                }
+                Err(err) => LyricsPayload {
+                    ok: false,
+                    track_id: tid,
+                    lines: Vec::new(),
+                    error: format!("获取歌词失败: {err}"),
+                },
+            }
+        }
+        Err(err) => LyricsPayload {
+            ok: false,
+            track_id: tid,
+            lines: Vec::new(),
+            error: err,
+        },
+    };
+
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeSetPreferences<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    quality: JString<'local>,
+    signer_mode: JString<'local>,
+) -> jstring {
+    let q = read_jstring(&mut env, &quality);
+    let sm = read_jstring(&mut env, &signer_mode);
+
+    let payload = match state::get_engine() {
+        Ok(engine) => {
+            let updated = state::EnginePrefs {
+                quality: if q.trim().is_empty() {
+                    String::from("auto")
+                } else {
+                    q
+                },
+                signer_mode: if sm.trim().is_empty() {
+                    String::from("dual")
+                } else {
+                    sm
+                },
+            };
+            state::apply_prefs_to_soda(&engine.soda, &updated);
+            if let Ok(mut guard) = engine.prefs.lock() {
+                *guard = updated.clone();
+            }
+            match state::save_prefs(&engine.data_dir, &updated) {
+                Ok(()) => SimpleResult {
+                    ok: true,
+                    error: String::new(),
+                },
+                Err(e) => SimpleResult { ok: false, error: e },
+            }
+        }
+        Err(err) => SimpleResult {
+            ok: false,
+            error: err,
+        },
+    };
+
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetCacheStats<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    let payload = match state::get_engine() {
+        Ok(engine) => {
+            let (count, bytes) = state::audio_cache_stats(&engine.audio_cache_dir);
+            CacheStatsPayload {
+                ok: true,
+                file_count: count,
+                total_bytes: bytes,
+                error: String::new(),
+            }
+        }
+        Err(err) => CacheStatsPayload {
+            ok: false,
+            file_count: 0,
+            total_bytes: 0,
+            error: err,
+        },
+    };
+    to_jstring(&mut env, payload)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeClearAudioCache<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    let payload = match state::get_engine() {
+        Ok(engine) => {
+            let _ = state::clear_audio_cache(&engine.audio_cache_dir);
+            let (count, bytes) = state::audio_cache_stats(&engine.audio_cache_dir);
+            CacheStatsPayload {
+                ok: true,
+                file_count: count,
+                total_bytes: bytes,
+                error: String::new(),
+            }
+        }
+        Err(err) => CacheStatsPayload {
+            ok: false,
+            file_count: 0,
+            total_bytes: 0,
+            error: err,
+        },
+    };
     to_jstring(&mut env, payload)
 }

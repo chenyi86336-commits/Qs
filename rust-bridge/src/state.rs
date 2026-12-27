@@ -1,25 +1,57 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use libresoda::model::Song;
 use libresoda::soda::qr_login::QrDevice;
+use libresoda::soda::signature::{AppCredentials, NoopSignature};
 use libresoda::Soda;
 use serde::{Deserialize, Serialize};
 
+use crate::lyrics::LyricLineDto;
+use crate::signer;
+
 const SESSION_FILE: &str = "qishui_session.json";
 const DEVICE_FILE: &str = "qishui_device.json";
+const PREFS_FILE: &str = "qishui_prefs.json";
+const AUDIO_CACHE_DIR: &str = "audio_cache";
+
+// 音频缓存硬上限：40MB，超限时清理至 28MB 以下，防止撑爆手表存储
+pub const MAX_AUDIO_CACHE_BYTES: u64 = 40 * 1024 * 1024;
+pub const TARGET_AUDIO_CACHE_BYTES: u64 = 28 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PersistedSession {
     cookie: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EnginePrefs {
+    /// "auto" | "lossless" | "high" | "standard"
+    pub quality: String,
+    /// "dual" | "primary" | "community" | "off"
+    pub signer_mode: String,
+}
+
+impl Default for EnginePrefs {
+    fn default() -> Self {
+        Self {
+            quality: String::from("auto"),
+            signer_mode: String::from("dual"),
+        }
+    }
+}
+
 pub struct EngineState {
     pub data_dir: PathBuf,
+    pub audio_cache_dir: PathBuf,
     pub soda: Soda,
+    pub prefs: Mutex<EnginePrefs>,
     pub playlist_cache: Mutex<HashMap<String, Vec<Song>>>,
+    pub lyrics_cache: Mutex<Vec<(String, Vec<LyricLineDto>)>>,
 }
 
 static ENGINE: OnceLock<EngineState> = OnceLock::new();
@@ -30,21 +62,34 @@ pub fn init_engine(data_dir: &str) -> Result<&'static EngineState, String> {
     }
 
     let dir = PathBuf::from(data_dir);
+    let cache_dir = dir.join(AUDIO_CACHE_DIR);
     if !dir.as_os_str().is_empty() {
         let _ = fs::create_dir_all(&dir);
+        let _ = fs::create_dir_all(&cache_dir);
     }
 
     let saved_cookie = load_cookie(&dir).unwrap_or_default();
+    let prefs = load_prefs(&dir);
+    let device = load_or_create_device(&dir);
+
     let soda = Soda::new(saved_cookie);
     soda.enable_http_login();
+    let _ = soda.set_qr_device(device.clone());
+    soda.set_app_credentials(AppCredentials {
+        device_id: device.device_id.clone(),
+        iid: device.install_id.clone(),
+        ..Default::default()
+    });
 
-    let device = load_or_create_device(&dir);
-    let _ = soda.set_qr_device(device);
+    apply_prefs_to_soda(&soda, &prefs);
 
     let state = EngineState {
         data_dir: dir,
+        audio_cache_dir: cache_dir,
         soda,
+        prefs: Mutex::new(prefs),
         playlist_cache: Mutex::new(HashMap::new()),
+        lyrics_cache: Mutex::new(Vec::new()),
     };
 
     let _ = ENGINE.set(state);
@@ -57,6 +102,39 @@ pub fn get_engine() -> Result<&'static EngineState, String> {
     ENGINE
         .get()
         .ok_or_else(|| String::from("引擎尚未初始化，请先调用 initEngine"))
+}
+
+pub fn apply_prefs_to_soda(soda: &Soda, prefs: &EnginePrefs) {
+    let quality_str = match prefs.quality.as_str() {
+        "auto" => "",
+        other => other,
+    };
+    soda.set_quality_preference(quality_str);
+
+    match signer::build_provider(&prefs.signer_mode) {
+        Some(provider) => soda.set_signature_provider(provider),
+        None => soda.set_signature_provider(Arc::new(NoopSignature)),
+    }
+}
+
+pub fn save_prefs(data_dir: &Path, prefs: &EnginePrefs) -> Result<(), String> {
+    if data_dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let _ = fs::create_dir_all(data_dir);
+    let path = data_dir.join(PREFS_FILE);
+    let text = serde_json::to_string(prefs).map_err(|e| format!("序列化偏好失败: {e}"))?;
+    fs::write(&path, text).map_err(|e| format!("写入偏好失败: {e}"))
+}
+
+fn load_prefs(data_dir: &Path) -> EnginePrefs {
+    let path = data_dir.join(PREFS_FILE);
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(parsed) = serde_json::from_str::<EnginePrefs>(&raw) {
+            return parsed;
+        }
+    }
+    EnginePrefs::default()
 }
 
 pub fn save_cookie(data_dir: &Path, cookie: &str) -> Result<(), String> {
@@ -110,4 +188,84 @@ fn load_or_create_device(data_dir: &Path) -> QrDevice {
         }
     }
     generated
+}
+
+pub fn audio_cache_stats(cache_dir: &Path) -> (usize, u64) {
+    let mut file_count: usize = 0;
+    let mut total_bytes: u64 = 0;
+    if let Ok(entries) = fs::read_dir(cache_dir) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    file_count += 1;
+                    total_bytes = total_bytes.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    (file_count, total_bytes)
+}
+
+pub fn clear_audio_cache(cache_dir: &Path) -> (usize, u64) {
+    let mut removed_count: usize = 0;
+    let mut freed_bytes: u64 = 0;
+    if let Ok(entries) = fs::read_dir(cache_dir) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    let len = meta.len();
+                    if fs::remove_file(entry.path()).is_ok() {
+                        removed_count += 1;
+                        freed_bytes = freed_bytes.saturating_add(len);
+                    }
+                }
+            }
+        }
+    }
+    (removed_count, freed_bytes)
+}
+
+pub fn trim_audio_cache_if_needed(cache_dir: &Path, keep_prefix: &str) {
+    let mut files: Vec<(PathBuf, u64, u64)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    if let Ok(entries) = fs::read_dir(cache_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    let len = meta.len();
+                    total_bytes = total_bytes.saturating_add(len);
+                    let mtime = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    files.push((path, len, mtime));
+                }
+            }
+        }
+    }
+
+    if total_bytes <= MAX_AUDIO_CACHE_BYTES {
+        return;
+    }
+
+    files.sort_by_key(|item| item.2);
+    for (path, len, _) in files {
+        if total_bytes <= TARGET_AUDIO_CACHE_BYTES {
+            break;
+        }
+        let fname = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if !keep_prefix.is_empty() && fname.starts_with(keep_prefix) {
+            continue;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
 }

@@ -3,3 +3,6 @@
 -keepclasseswithmembernames class * {
     native <methods>;
 }
+
+# 保护后台媒体播放服务
+-keep class com.qishui.watch.player.QishuiMediaService { *; }

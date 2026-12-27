@@ -16,6 +16,8 @@ data class EngineInitResult(
     val arch: String,
     val pointerBits: Int,
     val engineVersion: String,
+    val quality: String = "auto",
+    val signerMode: String = "dual",
     val error: String = "",
 )
 
@@ -94,3 +96,54 @@ data class TracksPage(
     val tracks: List<TrackItem> = emptyList(),
     val error: String = "",
 )
+
+data class PreparedAudio(
+    val ok: Boolean,
+    val trackId: String = "",
+    val filePath: String = "",
+    val format: String = "",
+    val quality: String = "",
+    val bitrate: Long = 0L,
+    val durationSec: Double = 0.0,
+    val size: Long = 0L,
+    val isPreview: Boolean = false,
+    val isLossless: Boolean = false,
+    val note: String = "",
+    val fromCache: Boolean = false,
+    val error: String = "",
+) {
+    fun qualityBadgeLabel(): String {
+        return when {
+            isPreview -> "试听"
+            isLossless -> "无损"
+            bitrate >= 256_000L || quality.contains("high", ignoreCase = true) || quality.contains("hq", ignoreCase = true) -> "极高"
+            bitrate > 0L -> "${(bitrate / 1000L).coerceAtLeast(64)}k"
+            format.isNotBlank() -> format.uppercase()
+            else -> "标准"
+        }
+    }
+}
+
+data class LyricLine(
+    val timeMs: Long,
+    val text: String,
+)
+
+data class LyricsResult(
+    val ok: Boolean,
+    val trackId: String = "",
+    val lines: List<LyricLine> = emptyList(),
+    val error: String = "",
+)
+
+data class CacheStats(
+    val ok: Boolean,
+    val fileCount: Int = 0,
+    val totalBytes: Long = 0L,
+    val error: String = "",
+) {
+    fun formattedSize(): String {
+        val mb = totalBytes / (1024.0 * 1024.0)
+        return if (mb >= 1.0) "%.1f MB".format(mb) else "${totalBytes / 1024L} KB"
+    }
+}

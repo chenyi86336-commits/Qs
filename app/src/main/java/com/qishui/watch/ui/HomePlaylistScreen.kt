@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +48,7 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.AccountInfo
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.PlaylistItem
+import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.ui.components.AccentBadge
 import com.qishui.watch.ui.components.CoverThumbnail
 import com.qishui.watch.ui.components.QishuiLoadingRing
@@ -62,6 +64,7 @@ fun HomePlaylistScreen(
     account: AccountInfo?,
     currentPreset: ThemePreset,
     onSelectPlaylist: (PlaylistItem) -> Unit,
+    onOpenPlayer: () -> Unit,
     onOpenThemePicker: () -> Unit,
     onOpenSettings: () -> Unit,
     onNeedRelogin: () -> Unit,
@@ -71,6 +74,7 @@ fun HomePlaylistScreen(
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
     val scope = rememberCoroutineScope()
+    val playbackState by PlaybackManager.state.collectAsState()
 
     var playlists by remember { mutableStateOf<List<PlaylistItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -121,11 +125,14 @@ fun HomePlaylistScreen(
         loadInitial()
     }
 
-    // 当启用封面动态取色时，自动提取第一个带封面的歌单色作为首页动态氛围色
+    // 未在播歌时，用首个带封面的歌单色驱动动态主题
     val firstCoverUrl = playlists.firstOrNull { it.cover.isNotBlank() }?.cover.orEmpty()
     val firstCoverBitmap = rememberCoverBitmap(firstCoverUrl)
-    LaunchedEffect(firstCoverBitmap, currentPreset) {
-        if (currentPreset == ThemePreset.DYNAMIC_COVER && firstCoverBitmap != null) {
+    LaunchedEffect(firstCoverBitmap, currentPreset, playbackState.currentTrack) {
+        if (currentPreset == ThemePreset.DYNAMIC_COVER &&
+            playbackState.currentTrack == null &&
+            firstCoverBitmap != null
+        ) {
             val seed = withContext(Dispatchers.Default) {
                 DynamicColorExtractor.extractSeedFromBitmap(firstCoverBitmap)
             }
@@ -193,6 +200,50 @@ fun HomePlaylistScreen(
                                 if (account.isVip) {
                                     AccentBadge(label = "VIP")
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 正在播放快捷入口卡片
+            playbackState.currentTrack?.let { playingTrack ->
+                item {
+                    Card(
+                        onClick = onOpenPlayer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, transformationSpec),
+                        transformation = SurfaceTransformation(transformationSpec),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            AccentBadge(
+                                label = if (playbackState.isPlaying) "播放中" else "已暂停",
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = playingTrack.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = playingTrack.artist,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -357,7 +408,6 @@ fun HomePlaylistScreen(
                 }
             }
 
-            // 底部快捷入口：外观配色（动态取色）与账号设置
             item {
                 Card(
                     onClick = onOpenThemePicker,
@@ -408,7 +458,7 @@ fun HomePlaylistScreen(
                     transformation = SurfaceTransformation(transformationSpec),
                     colors = ButtonDefaults.filledTonalButtonColors(),
                 ) {
-                    Text("账号与内核设置")
+                    Text("播放、音质与账号设置")
                 }
             }
         }

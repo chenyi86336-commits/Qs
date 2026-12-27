@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,12 +31,31 @@ import androidx.wear.compose.material3.TitleCard
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.AccountInfo
+import com.qishui.watch.bridge.CacheStats
 import com.qishui.watch.bridge.EngineInitResult
 import com.qishui.watch.bridge.NativeBridge
+import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.ui.theme.ThemePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private data class QualityOption(val key: String, val label: String)
+private data class SignerOption(val key: String, val label: String)
+
+private val QUALITY_OPTIONS = listOf(
+    QualityOption("auto", "自动最高"),
+    QualityOption("high", "极高 (HQ)"),
+    QualityOption("lossless", "无损 (FLAC)"),
+    QualityOption("standard", "标准省流"),
+)
+
+private val SIGNER_OPTIONS = listOf(
+    SignerOption("dual", "双公共节点（自动切换）"),
+    SignerOption("primary", "默认主节点"),
+    SignerOption("community", "社区备用节点"),
+    SignerOption("off", "关闭签名（仅基础）"),
+)
 
 @Composable
 fun SettingsScreen(
@@ -43,6 +63,9 @@ fun SettingsScreen(
     engineInfo: EngineInitResult?,
     signShort: String,
     currentPreset: ThemePreset,
+    qualityKey: String,
+    signerModeKey: String,
+    onPreferencesChanged: (String, String) -> Unit,
     onOpenThemePicker: () -> Unit,
     onLoggedOut: () -> Unit,
     onBack: () -> Unit,
@@ -50,7 +73,17 @@ fun SettingsScreen(
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
     val scope = rememberCoroutineScope()
+
     var confirmLogout by remember { mutableStateOf(false) }
+    var cacheStats by remember { mutableStateOf<CacheStats?>(null) }
+    var clearingCache by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        cacheStats = withContext(Dispatchers.IO) { NativeBridge.getCacheStats() }
+    }
+
+    val currentQualityLabel = QUALITY_OPTIONS.firstOrNull { it.key == qualityKey }?.label ?: "自动最高"
+    val currentSignerLabel = SIGNER_OPTIONS.firstOrNull { it.key == signerModeKey }?.label ?: "双公共节点（自动切换）"
 
     ScreenScaffold(
         scrollState = listState,
@@ -90,7 +123,7 @@ fun SettingsScreen(
                     transformation = SurfaceTransformation(transformationSpec),
                 ) {
                     Text(
-                        text = "账号与设置",
+                        text = "播放与账号设置",
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold,
                     )
@@ -108,13 +141,7 @@ fun SettingsScreen(
 
                 TitleCard(
                     onClick = {},
-                    title = {
-                        Text(
-                            text = "汽水账号",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
+                    title = { Text("汽水账号", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .transformedHeight(this, transformationSpec),
@@ -125,10 +152,51 @@ fun SettingsScreen(
                         titleColor = MaterialTheme.colorScheme.onSurface,
                     ),
                 ) {
-                    Text(
-                        text = acctText,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Text(text = acctText, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            item {
+                Button(
+                    onClick = {
+                        val idx = QUALITY_OPTIONS.indexOfFirst { it.key == qualityKey }.coerceAtLeast(0)
+                        val next = QUALITY_OPTIONS[(idx + 1) % QUALITY_OPTIONS.size].key
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                NativeBridge.setPreferences(next, signerModeKey)
+                            }
+                            onPreferencesChanged(next, signerModeKey)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .transformedHeight(this, transformationSpec),
+                    transformation = SurfaceTransformation(transformationSpec),
+                    colors = ButtonDefaults.filledTonalButtonColors(),
+                ) {
+                    Text("默认音质: $currentQualityLabel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            item {
+                Button(
+                    onClick = {
+                        val idx = SIGNER_OPTIONS.indexOfFirst { it.key == signerModeKey }.coerceAtLeast(0)
+                        val next = SIGNER_OPTIONS[(idx + 1) % SIGNER_OPTIONS.size].key
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                NativeBridge.setPreferences(qualityKey, next)
+                            }
+                            onPreferencesChanged(qualityKey, next)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .transformedHeight(this, transformationSpec),
+                    transformation = SurfaceTransformation(transformationSpec),
+                    colors = ButtonDefaults.filledTonalButtonColors(),
+                ) {
+                    Text("VIP 签名: $currentSignerLabel", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -146,21 +214,44 @@ fun SettingsScreen(
             }
 
             item {
+                val statsLabel = cacheStats?.let {
+                    "${it.formattedSize()} (${it.fileCount} 文件)"
+                } ?: "计算中..."
+                Button(
+                    onClick = {
+                        if (!clearingCache) {
+                            scope.launch {
+                                clearingCache = true
+                                cacheStats = withContext(Dispatchers.IO) { NativeBridge.clearAudioCache() }
+                                clearingCache = false
+                            }
+                        }
+                    },
+                    enabled = !clearingCache,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .transformedHeight(this, transformationSpec),
+                    transformation = SurfaceTransformation(transformationSpec),
+                    colors = ButtonDefaults.filledTonalButtonColors(),
+                ) {
+                    Text(
+                        text = if (clearingCache) "清理中..." else "清理缓存: $statsLabel",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            item {
                 val kernelText = listOf(
-                    "内核: libresoda v${engineInfo?.engineVersion ?: "0.2.0"}",
+                    "内核: libresoda v${engineInfo?.engineVersion ?: "0.3.0"}",
                     "架构: ${engineInfo?.arch ?: "arm"} (${engineInfo?.pointerBits ?: 32}-bit)",
                     "签名: $signShort",
                 ).joinToString(separator = "\n")
 
                 TitleCard(
                     onClick = {},
-                    title = {
-                        Text(
-                            text = "内核与签名",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
+                    title = { Text("内核与签名", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .transformedHeight(this, transformationSpec),
@@ -171,10 +262,7 @@ fun SettingsScreen(
                         titleColor = MaterialTheme.colorScheme.secondary,
                     ),
                 ) {
-                    Text(
-                        text = kernelText,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Text(text = kernelText, style = MaterialTheme.typography.bodySmall)
                 }
             }
 
@@ -185,6 +273,7 @@ fun SettingsScreen(
                             confirmLogout = true
                         } else {
                             scope.launch {
+                                PlaybackManager.stopAndReset()
                                 withContext(Dispatchers.IO) { NativeBridge.logout() }
                                 onLoggedOut()
                             }

@@ -1,5 +1,6 @@
 package com.qishui.watch
 
+import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -22,7 +23,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.MaterialTheme
@@ -41,15 +45,19 @@ import com.qishui.watch.bridge.AccountInfo
 import com.qishui.watch.bridge.EngineInitResult
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.PlaylistItem
+import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.ui.HomePlaylistScreen
+import com.qishui.watch.ui.PlayerScreen
 import com.qishui.watch.ui.QrLoginScreen
 import com.qishui.watch.ui.SettingsScreen
 import com.qishui.watch.ui.ThemePickerScreen
 import com.qishui.watch.ui.TrackListScreen
 import com.qishui.watch.ui.components.QishuiLoadingRing
+import com.qishui.watch.ui.theme.DynamicColorExtractor
 import com.qishui.watch.ui.theme.QishuiWatchTheme
 import com.qishui.watch.ui.theme.ThemePreset
 import com.qishui.watch.ui.theme.ThemeStore
+import com.qishui.watch.ui.util.CoverImageCache
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -60,6 +68,7 @@ private sealed interface AppRoute {
     data object QrLogin : AppRoute
     data object Home : AppRoute
     data class PlaylistDetail(val playlist: PlaylistItem) : AppRoute
+    data object Player : AppRoute
     data object ThemePicker : AppRoute
     data object Settings : AppRoute
 }
@@ -67,6 +76,18 @@ private sealed interface AppRoute {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Android 13+ 请求通知权限，使 One UI Watch 媒体控制卡片完整显示
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+            }
+        }
+
+        PlaybackManager.ensureConnected(this)
+
         val dataDir = filesDir.absolutePath
         val signShort = readSigningSha256Prefix(this)
         val initialPreset = ThemeStore.loadPreset(this)
@@ -74,6 +95,21 @@ class MainActivity : ComponentActivity() {
         setContent {
             var currentPreset by remember { mutableStateOf(initialPreset) }
             var coverSeedColor by remember { mutableStateOf<Color?>(null) }
+
+            // 切歌时若启用「封面动态取色」，自动提取当前播放曲目封面主色驱动全局变色
+            val playbackState by PlaybackManager.state.collectAsState()
+            val playingCover = playbackState.currentTrack?.cover.orEmpty()
+            LaunchedEffect(playingCover, currentPreset) {
+                if (currentPreset == ThemePreset.DYNAMIC_COVER && playingCover.isNotBlank()) {
+                    val bmp = CoverImageCache.loadBitmap(playingCover, 72)
+                    if (bmp != null) {
+                        val seed = withContext(Dispatchers.Default) {
+                            DynamicColorExtractor.extractSeedFromBitmap(bmp)
+                        }
+                        coverSeedColor = seed
+                    }
+                }
+            }
 
             QishuiWatchTheme(
                 preset = currentPreset,
@@ -106,9 +142,12 @@ private fun QishuiWatchApp(
 ) {
     var route by remember { mutableStateOf<AppRoute>(AppRoute.Boot) }
     var previousRoute by remember { mutableStateOf<AppRoute>(AppRoute.Home) }
+    var playerReturnRoute by remember { mutableStateOf<AppRoute>(AppRoute.Home) }
     var engineInfo by remember { mutableStateOf<EngineInitResult?>(null) }
     var account by remember { mutableStateOf<AccountInfo?>(null) }
-    var bootAttempt by remember { mutableStateOf(0) }
+    var qualityKey by remember { mutableStateOf("auto") }
+    var signerModeKey by remember { mutableStateOf("dual") }
+    var bootAttempt by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(bootAttempt) {
         route = AppRoute.Boot
@@ -120,6 +159,9 @@ private fun QishuiWatchApp(
             route = AppRoute.BootError(initRes.error.ifBlank { "32 位引擎初始化失败" })
             return@LaunchedEffect
         }
+        qualityKey = initRes.quality
+        signerModeKey = initRes.signerMode
+
         if (initRes.loggedIn) {
             val acct = withContext(Dispatchers.IO) { NativeBridge.getAccountInfo() }
             if (acct.ok && acct.loggedIn) {
@@ -134,12 +176,14 @@ private fun QishuiWatchApp(
     }
 
     val canNavigateBack = route is AppRoute.PlaylistDetail ||
+        route is AppRoute.Player ||
         route is AppRoute.Settings ||
         route is AppRoute.ThemePicker
 
     BackHandler(enabled = canNavigateBack) {
         route = when (route) {
             is AppRoute.ThemePicker -> previousRoute
+            is AppRoute.Player -> playerReturnRoute
             else -> AppRoute.Home
         }
     }
@@ -174,7 +218,7 @@ private fun QishuiWatchApp(
                             )
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = "正在初始化内核...",
+                                text = "正在初始化播歌内核...",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -227,6 +271,10 @@ private fun QishuiWatchApp(
                         onSelectPlaylist = { pl ->
                             route = AppRoute.PlaylistDetail(pl)
                         },
+                        onOpenPlayer = {
+                            playerReturnRoute = AppRoute.Home
+                            route = AppRoute.Player
+                        },
                         onOpenThemePicker = {
                             previousRoute = AppRoute.Home
                             route = AppRoute.ThemePicker
@@ -249,7 +297,22 @@ private fun QishuiWatchApp(
                         playlist = target.playlist,
                         currentPreset = currentPreset,
                         onCoverColorExtracted = onCoverColorExtracted,
+                        onPlayTrack = { trackList, index ->
+                            PlaybackManager.playQueue(trackList, index)
+                            playerReturnRoute = target
+                            route = AppRoute.Player
+                        },
+                        onOpenPlayer = {
+                            playerReturnRoute = target
+                            route = AppRoute.Player
+                        },
                         onBack = { route = AppRoute.Home },
+                    )
+                }
+
+                AppRoute.Player -> {
+                    PlayerScreen(
+                        onBack = { route = playerReturnRoute },
                     )
                 }
 
@@ -267,6 +330,12 @@ private fun QishuiWatchApp(
                         engineInfo = engineInfo,
                         signShort = signShort,
                         currentPreset = currentPreset,
+                        qualityKey = qualityKey,
+                        signerModeKey = signerModeKey,
+                        onPreferencesChanged = { newQ, newS ->
+                            qualityKey = newQ
+                            signerModeKey = newS
+                        },
                         onOpenThemePicker = {
                             previousRoute = AppRoute.Settings
                             route = AppRoute.ThemePicker

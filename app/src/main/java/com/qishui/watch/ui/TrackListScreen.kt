@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -44,12 +45,12 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.PlaylistItem
 import com.qishui.watch.bridge.TrackItem
+import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.ui.components.AccentBadge
 import com.qishui.watch.ui.components.QishuiLoadingRing
 import com.qishui.watch.ui.components.formatDuration
 import com.qishui.watch.ui.theme.DynamicColorExtractor
 import com.qishui.watch.ui.theme.ThemePreset
-import com.qishui.watch.ui.util.CoverImageCache
 import com.qishui.watch.ui.util.rememberCoverBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -60,11 +61,14 @@ fun TrackListScreen(
     playlist: PlaylistItem,
     currentPreset: ThemePreset,
     onCoverColorExtracted: (Color) -> Unit,
+    onPlayTrack: (List<TrackItem>, Int) -> Unit,
+    onOpenPlayer: () -> Unit,
     onBack: () -> Unit,
 ) {
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
     val scope = rememberCoroutineScope()
+    val playbackState by PlaybackManager.state.collectAsState()
 
     var tracks by remember(playlist.id) { mutableStateOf<List<TrackItem>>(emptyList()) }
     var totalCount by remember(playlist.id) { mutableIntStateOf(playlist.trackCount.toInt()) }
@@ -72,9 +76,8 @@ fun TrackListScreen(
     var loading by remember(playlist.id) { mutableStateOf(true) }
     var loadingMore by remember(playlist.id) { mutableStateOf(false) }
     var errorMsg by remember(playlist.id) { mutableStateOf("") }
-    var selectedTrackHint by remember(playlist.id) { mutableStateOf("") }
 
-    // 进入歌单时若开启封面动态取色，立刻提取本歌单封面主色驱动全屏变色
+    // 进歌单时若开启封面动态取色，先以本歌单封面驱动色系
     val playlistCoverBmp = rememberCoverBitmap(playlist.cover)
     LaunchedEffect(playlistCoverBmp, currentPreset) {
         if (currentPreset == ThemePreset.DYNAMIC_COVER && playlistCoverBmp != null) {
@@ -127,7 +130,13 @@ fun TrackListScreen(
         ),
         edgeButton = {
             EdgeButton(
-                onClick = onBack,
+                onClick = {
+                    if (tracks.isNotEmpty()) {
+                        onPlayTrack(tracks, 0)
+                    } else {
+                        onBack()
+                    }
+                },
                 buttonSize = EdgeButtonSize.Small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -135,7 +144,7 @@ fun TrackListScreen(
                 ),
             ) {
                 Text(
-                    text = "返回歌单",
+                    text = if (tracks.isNotEmpty()) "播放全部" else "返回歌单",
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -171,23 +180,19 @@ fun TrackListScreen(
                 }
             }
 
-            if (selectedTrackHint.isNotBlank()) {
+            if (playbackState.currentTrack != null) {
                 item {
-                    Card(
-                        onClick = { selectedTrackHint = "" },
+                    Button(
+                        onClick = onOpenPlayer,
                         modifier = Modifier
                             .fillMaxWidth()
                             .transformedHeight(this, transformationSpec),
                         transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
+                        colors = ButtonDefaults.filledTonalButtonColors(),
                     ) {
                         Text(
-                            text = selectedTrackHint,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2,
+                            text = "正在播放: ${playbackState.currentTrack?.name.orEmpty()}",
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -245,28 +250,24 @@ fun TrackListScreen(
                     items = tracks,
                     key = { index, t -> "${t.id}_$index" },
                 ) { index, track ->
+                    val isCurrentTrack = playbackState.currentTrack?.id == track.id
                     Card(
-                        onClick = {
-                            selectedTrackHint = "已选中「${track.name}」（阶段 3 接入本地解密播歌）"
-                            if (currentPreset == ThemePreset.DYNAMIC_COVER && track.cover.isNotBlank()) {
-                                scope.launch {
-                                    val bmp = CoverImageCache.loadBitmap(track.cover, 72)
-                                    if (bmp != null) {
-                                        val seed = withContext(Dispatchers.Default) {
-                                            DynamicColorExtractor.extractSeedFromBitmap(bmp)
-                                        }
-                                        onCoverColorExtracted(seed)
-                                    }
-                                }
-                            }
-                        },
+                        onClick = { onPlayTrack(tracks, index) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .transformedHeight(this, transformationSpec),
                         transformation = SurfaceTransformation(transformationSpec),
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            containerColor = if (isCurrentTrack) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                            contentColor = if (isCurrentTrack) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
                         ),
                     ) {
                         Row(
@@ -274,7 +275,7 @@ fun TrackListScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "${index + 1}",
+                                text = if (isCurrentTrack) "♪" else "${index + 1}",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
@@ -288,9 +289,11 @@ fun TrackListScreen(
                                     Text(
                                         text = track.name,
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Medium,
+                                        fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.Medium,
                                         color = if (track.isInvalid) {
                                             MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else if (isCurrentTrack) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
                                         } else {
                                             MaterialTheme.colorScheme.onSurface
                                         },
@@ -308,7 +311,11 @@ fun TrackListScreen(
                                 Text(
                                     text = sub,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (isCurrentTrack) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )

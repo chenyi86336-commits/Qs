@@ -43,16 +43,24 @@ object NativeBridge {
         forceRefresh: Boolean,
     ): String
 
+    @JvmStatic
+    private external fun nativePrepareTrackAudio(trackId: String): String
+
+    @JvmStatic
+    private external fun nativeGetLyrics(trackId: String): String
+
+    @JvmStatic
+    private external fun nativeSetPreferences(quality: String, signerMode: String): String
+
+    @JvmStatic
+    private external fun nativeGetCacheStats(): String
+
+    @JvmStatic
+    private external fun nativeClearAudioCache(): String
+
     fun handshake(dataDir: String): HandshakeInfo {
         loadError?.let { err ->
-            return HandshakeInfo(
-                ok = false,
-                arch = "unknown",
-                pointerBits = 0,
-                engineVersion = "-",
-                dataDirReady = false,
-                message = "SO 加载失败: $err",
-            )
+            return HandshakeInfo(false, "unknown", 0, "-", false, "SO 加载失败: $err")
         }
         return runCatching {
             val json = JSONObject(nativeHandshake(dataDir))
@@ -65,28 +73,13 @@ object NativeBridge {
                 message = json.optString("message", "未知状态"),
             )
         }.getOrElse { t ->
-            HandshakeInfo(
-                ok = false,
-                arch = "unknown",
-                pointerBits = 0,
-                engineVersion = "-",
-                dataDirReady = false,
-                message = "JNI 异常: ${t.message}",
-            )
+            HandshakeInfo(false, "unknown", 0, "-", false, "JNI 异常: ${t.message}")
         }
     }
 
     fun initEngine(dataDir: String): EngineInitResult {
         loadError?.let { err ->
-            return EngineInitResult(
-                ok = false,
-                loggedIn = false,
-                hasDevice = false,
-                arch = "unknown",
-                pointerBits = 0,
-                engineVersion = "-",
-                error = "SO 加载失败: $err",
-            )
+            return EngineInitResult(false, false, false, "unknown", 0, "-", error = "SO 加载失败: $err")
         }
         return runCatching {
             val json = JSONObject(nativeInitEngine(dataDir))
@@ -97,18 +90,12 @@ object NativeBridge {
                 arch = json.optString("arch", "unknown"),
                 pointerBits = json.optInt("pointer_bits", 0),
                 engineVersion = json.optString("engine_version", "-"),
+                quality = json.optString("quality", "auto"),
+                signerMode = json.optString("signer_mode", "dual"),
                 error = json.optString("error", ""),
             )
         }.getOrElse { t ->
-            EngineInitResult(
-                ok = false,
-                loggedIn = false,
-                hasDevice = false,
-                arch = "unknown",
-                pointerBits = 0,
-                engineVersion = "-",
-                error = "初始化异常: ${t.message}",
-            )
+            EngineInitResult(false, false, false, "unknown", 0, "-", error = "初始化异常: ${t.message}")
         }
     }
 
@@ -175,8 +162,7 @@ object NativeBridge {
     fun logout(): Boolean {
         if (loadError != null) return false
         return runCatching {
-            val json = JSONObject(nativeLogout())
-            json.optBoolean("ok", false)
+            JSONObject(nativeLogout()).optBoolean("ok", false)
         }.getOrDefault(false)
     }
 
@@ -249,6 +235,96 @@ object NativeBridge {
             )
         }.getOrElse { t ->
             TracksPage(ok = false, error = "读取曲目异常: ${t.message}")
+        }
+    }
+
+    fun prepareTrackAudio(trackId: String): PreparedAudio {
+        loadError?.let { return PreparedAudio(ok = false, trackId = trackId, error = "SO 未加载: $it") }
+        return runCatching {
+            val json = JSONObject(nativePrepareTrackAudio(trackId))
+            PreparedAudio(
+                ok = json.optBoolean("ok", false),
+                trackId = json.optString("track_id", trackId),
+                filePath = json.optString("file_path", ""),
+                format = json.optString("format", ""),
+                quality = json.optString("quality", ""),
+                bitrate = json.optLong("bitrate", 0L),
+                durationSec = json.optDouble("duration_sec", 0.0),
+                size = json.optLong("size", 0L),
+                isPreview = json.optBoolean("is_preview", false),
+                isLossless = json.optBoolean("is_lossless", false),
+                note = json.optString("note", ""),
+                fromCache = json.optBoolean("from_cache", false),
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            PreparedAudio(ok = false, trackId = trackId, error = "音频准备异常: ${t.message}")
+        }
+    }
+
+    fun getLyrics(trackId: String): LyricsResult {
+        loadError?.let { return LyricsResult(ok = false, trackId = trackId, error = "SO 未加载: $it") }
+        return runCatching {
+            val json = JSONObject(nativeGetLyrics(trackId))
+            val arr = json.optJSONArray("lines") ?: JSONArray()
+            val list = ArrayList<LyricLine>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val text = obj.optString("text", "").trim()
+                if (text.isNotEmpty()) {
+                    list.add(
+                        LyricLine(
+                            timeMs = obj.optLong("time_ms", 0L),
+                            text = text,
+                        )
+                    )
+                }
+            }
+            LyricsResult(
+                ok = json.optBoolean("ok", false),
+                trackId = json.optString("track_id", trackId),
+                lines = list,
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            LyricsResult(ok = false, trackId = trackId, error = "歌词解析异常: ${t.message}")
+        }
+    }
+
+    fun setPreferences(quality: String, signerMode: String): Boolean {
+        if (loadError != null) return false
+        return runCatching {
+            JSONObject(nativeSetPreferences(quality, signerMode)).optBoolean("ok", false)
+        }.getOrDefault(false)
+    }
+
+    fun getCacheStats(): CacheStats {
+        loadError?.let { return CacheStats(ok = false, error = "SO 未加载: $it") }
+        return runCatching {
+            val json = JSONObject(nativeGetCacheStats())
+            CacheStats(
+                ok = json.optBoolean("ok", false),
+                fileCount = json.optInt("file_count", 0),
+                totalBytes = json.optLong("total_bytes", 0L),
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            CacheStats(ok = false, error = "缓存读取异常: ${t.message}")
+        }
+    }
+
+    fun clearAudioCache(): CacheStats {
+        loadError?.let { return CacheStats(ok = false, error = "SO 未加载: $it") }
+        return runCatching {
+            val json = JSONObject(nativeClearAudioCache())
+            CacheStats(
+                ok = json.optBoolean("ok", false),
+                fileCount = json.optInt("file_count", 0),
+                totalBytes = json.optLong("total_bytes", 0L),
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            CacheStats(ok = false, error = "缓存清理异常: ${t.message}")
         }
     }
 }
