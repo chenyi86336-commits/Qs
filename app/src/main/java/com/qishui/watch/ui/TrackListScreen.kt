@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -25,7 +26,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
@@ -46,9 +46,13 @@ import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.PlaylistItem
 import com.qishui.watch.bridge.TrackItem
 import com.qishui.watch.player.PlaybackManager
+import com.qishui.watch.state.CachedPlaylistTracks
+import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.ui.components.AccentBadge
+import com.qishui.watch.ui.components.CoverThumbnail
+import com.qishui.watch.ui.components.NowPlayingMiniCard
 import com.qishui.watch.ui.components.QishuiLoadingRing
-import com.qishui.watch.ui.components.formatDuration
+import com.qishui.watch.ui.components.formatTrackDuration
 import com.qishui.watch.ui.theme.DynamicColorExtractor
 import com.qishui.watch.ui.theme.ThemePreset
 import com.qishui.watch.ui.util.rememberCoverBitmap
@@ -65,22 +69,40 @@ fun TrackListScreen(
     onOpenPlayer: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val listState = rememberTransformingLazyColumnState()
+    val cached = remember(playlist.id) { LibraryStateStore.getPlaylistTracks(playlist.id) }
+    val listState = rememberTransformingLazyColumnState(
+        initialAnchorItemIndex = cached.scrollIndex,
+        initialAnchorItemScrollOffset = cached.scrollOffset,
+    )
     val transformationSpec = rememberTransformationSpec()
     val scope = rememberCoroutineScope()
     val playbackState by PlaybackManager.state.collectAsState()
 
-    var tracks by remember(playlist.id) { mutableStateOf<List<TrackItem>>(emptyList()) }
-    var totalCount by remember(playlist.id) { mutableIntStateOf(playlist.trackCount.toInt()) }
-    var hasMore by remember(playlist.id) { mutableStateOf(false) }
-    var loading by remember(playlist.id) { mutableStateOf(true) }
+    var tracks by remember(playlist.id) { mutableStateOf(cached.tracks) }
+    var totalCount by remember(playlist.id) {
+        mutableIntStateOf(if (cached.loaded) cached.total else playlist.trackCount.toInt())
+    }
+    var hasMore by remember(playlist.id) { mutableStateOf(cached.hasMore) }
+    var loading by remember(playlist.id) { mutableStateOf(!cached.loaded) }
     var loadingMore by remember(playlist.id) { mutableStateOf(false) }
     var errorMsg by remember(playlist.id) { mutableStateOf("") }
 
-    // 进歌单时若开启封面动态取色，先以本歌单封面驱动色系
+    DisposableEffect(playlist.id, listState) {
+        onDispose {
+            LibraryStateStore.savePlaylistScroll(
+                playlistId = playlist.id,
+                index = listState.anchorItemIndex,
+                offset = listState.anchorItemScrollOffset,
+            )
+        }
+    }
+
     val playlistCoverBmp = rememberCoverBitmap(playlist.cover)
-    LaunchedEffect(playlistCoverBmp, currentPreset) {
-        if (currentPreset == ThemePreset.DYNAMIC_COVER && playlistCoverBmp != null) {
+    LaunchedEffect(playlistCoverBmp, currentPreset, playbackState.currentTrack) {
+        if (currentPreset == ThemePreset.DYNAMIC_COVER &&
+            playbackState.currentTrack == null &&
+            playlistCoverBmp != null
+        ) {
             val seed = withContext(Dispatchers.Default) {
                 DynamicColorExtractor.extractSeedFromBitmap(playlistCoverBmp)
             }
@@ -107,9 +129,21 @@ fun TrackListScreen(
             loading = false
             loadingMore = false
             if (page.ok) {
+                val updatedList = if (offset == 0) page.tracks else tracks + page.tracks
+                tracks = updatedList
                 totalCount = page.total
                 hasMore = page.hasMore
-                tracks = if (offset == 0) page.tracks else tracks + page.tracks
+                LibraryStateStore.updatePlaylistTracks(
+                    playlist.id,
+                    CachedPlaylistTracks(
+                        tracks = updatedList,
+                        total = page.total,
+                        hasMore = page.hasMore,
+                        loaded = true,
+                        scrollIndex = listState.anchorItemIndex,
+                        scrollOffset = listState.anchorItemScrollOffset,
+                    ),
+                )
             } else {
                 errorMsg = page.error.ifBlank { "拉取歌曲列表失败" }
             }
@@ -117,7 +151,9 @@ fun TrackListScreen(
     }
 
     LaunchedEffect(playlist.id) {
-        loadPage(offset = 0, forceRefresh = false)
+        if (!cached.loaded) {
+            loadPage(offset = 0, forceRefresh = false)
+        }
     }
 
     ScreenScaffold(
@@ -180,22 +216,15 @@ fun TrackListScreen(
                 }
             }
 
-            if (playbackState.currentTrack != null) {
+            playbackState.currentTrack?.let { playingTrack ->
                 item {
-                    Button(
-                        onClick = onOpenPlayer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = ButtonDefaults.filledTonalButtonColors(),
-                    ) {
-                        Text(
-                            text = "正在播放: ${playbackState.currentTrack?.name.orEmpty()}",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    NowPlayingMiniCard(
+                        track = playingTrack,
+                        isPlaying = playbackState.isPlaying,
+                        isPreparing = playbackState.isPreparing,
+                        onOpenPlayer = onOpenPlayer,
+                        onTogglePlayPause = { PlaybackManager.togglePlayPause() },
+                    )
                 }
             }
 
@@ -251,6 +280,7 @@ fun TrackListScreen(
                     key = { index, t -> "${t.id}_$index" },
                 ) { index, track ->
                     val isCurrentTrack = playbackState.currentTrack?.id == track.id
+                    val trackCoverBmp = rememberCoverBitmap(track.cover, maxSizePx = 72)
                     Card(
                         onClick = { onPlayTrack(tracks, index) },
                         modifier = Modifier
@@ -274,13 +304,14 @@ fun TrackListScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = if (isCurrentTrack) "♪" else "${index + 1}",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.width(22.dp),
+                            CoverThumbnail(
+                                bitmap = trackCoverBmp,
+                                fallbackText = "${index + 1}",
+                                size = 34.dp,
+                                cornerRadius = 8.dp,
+                                isPlayingOverlay = isCurrentTrack && playbackState.isPlaying,
                             )
+                            Spacer(modifier = Modifier.width(9.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -306,7 +337,7 @@ fun TrackListScreen(
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(2.dp))
-                                val dur = formatDuration(track.durationMs)
+                                val dur = formatTrackDuration(track.durationMs)
                                 val sub = if (dur.isNotBlank()) "${track.artist} · $dur" else track.artist
                                 Text(
                                     text = sub,
@@ -337,6 +368,19 @@ fun TrackListScreen(
                         ) {
                             Text(if (loadingMore) "正在加载..." else "加载更多 (${tracks.size}/$totalCount)")
                         }
+                    }
+                }
+
+                item {
+                    Button(
+                        onClick = { loadPage(0, true) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, transformationSpec),
+                        transformation = SurfaceTransformation(transformationSpec),
+                        colors = ButtonDefaults.filledTonalButtonColors(),
+                    ) {
+                        Text("强制刷新本歌单")
                     }
                 }
             }

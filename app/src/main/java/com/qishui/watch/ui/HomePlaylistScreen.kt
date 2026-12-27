@@ -1,6 +1,7 @@
 package com.qishui.watch.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,13 +11,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,8 +54,10 @@ import com.qishui.watch.bridge.AccountInfo
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.PlaylistItem
 import com.qishui.watch.player.PlaybackManager
+import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.ui.components.AccentBadge
 import com.qishui.watch.ui.components.CoverThumbnail
+import com.qishui.watch.ui.components.NowPlayingMiniCard
 import com.qishui.watch.ui.components.QishuiLoadingRing
 import com.qishui.watch.ui.theme.DynamicColorExtractor
 import com.qishui.watch.ui.theme.ThemePreset
@@ -65,45 +72,93 @@ fun HomePlaylistScreen(
     currentPreset: ThemePreset,
     onSelectPlaylist: (PlaylistItem) -> Unit,
     onOpenPlayer: () -> Unit,
+    onOpenSearch: () -> Unit,
     onOpenThemePicker: () -> Unit,
     onOpenSettings: () -> Unit,
     onNeedRelogin: () -> Unit,
     onCoverColorExtracted: (Color) -> Unit,
     onAccountUpdated: (AccountInfo) -> Unit,
 ) {
-    val listState = rememberTransformingLazyColumnState()
+    val listState = rememberTransformingLazyColumnState(
+        initialAnchorItemIndex = LibraryStateStore.homeScrollIndex,
+        initialAnchorItemScrollOffset = LibraryStateStore.homeScrollOffset,
+    )
     val transformationSpec = rememberTransformationSpec()
     val scope = rememberCoroutineScope()
     val playbackState by PlaybackManager.state.collectAsState()
 
-    var playlists by remember { mutableStateOf<List<PlaylistItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var loadingMore by remember { mutableStateOf(false) }
-    var hasMore by remember { mutableStateOf(false) }
-    var nextCursor by remember { mutableStateOf("") }
-    var errorMsg by remember { mutableStateOf("") }
+    var activeTab by remember { mutableIntStateOf(0) }
 
-    fun loadInitial() {
+    var playlists by remember { mutableStateOf(LibraryStateStore.myPlaylists) }
+    var loadingMy by remember { mutableStateOf(!LibraryStateStore.myPlaylistsLoaded) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(LibraryStateStore.myPlaylistsHasMore) }
+    var nextCursor by remember { mutableStateOf(LibraryStateStore.myPlaylistsNextCursor) }
+    var errorMy by remember { mutableStateOf("") }
+
+    var recommendList by remember { mutableStateOf(LibraryStateStore.recommendPlaylists) }
+    var loadingRec by remember { mutableStateOf(false) }
+    var errorRec by remember { mutableStateOf("") }
+
+    DisposableEffect(listState) {
+        onDispose {
+            LibraryStateStore.homeScrollIndex = listState.anchorItemIndex
+            LibraryStateStore.homeScrollOffset = listState.anchorItemScrollOffset
+        }
+    }
+
+    fun loadMyPlaylists(force: Boolean) {
+        if (!force && LibraryStateStore.myPlaylistsLoaded && LibraryStateStore.myPlaylists.isNotEmpty()) {
+            playlists = LibraryStateStore.myPlaylists
+            hasMore = LibraryStateStore.myPlaylistsHasMore
+            nextCursor = LibraryStateStore.myPlaylistsNextCursor
+            loadingMy = false
+            return
+        }
         scope.launch {
-            loading = true
-            errorMsg = ""
+            loadingMy = true
+            errorMy = ""
             val acct = withContext(Dispatchers.IO) { NativeBridge.getAccountInfo() }
             if (acct.ok && acct.loggedIn) {
                 onAccountUpdated(acct)
             }
             val page = withContext(Dispatchers.IO) { NativeBridge.getMyPlaylists("", 30) }
-            loading = false
+            loadingMy = false
             if (page.ok) {
                 playlists = page.playlists
                 hasMore = page.hasMore
                 nextCursor = page.nextCursor
+                LibraryStateStore.myPlaylists = page.playlists
+                LibraryStateStore.myPlaylistsHasMore = page.hasMore
+                LibraryStateStore.myPlaylistsNextCursor = page.nextCursor
+                LibraryStateStore.myPlaylistsLoaded = true
             } else {
-                errorMsg = page.error.ifBlank { "拉取歌单失败" }
+                errorMy = page.error.ifBlank { "拉取歌单失败" }
             }
         }
     }
 
-    fun loadMore() {
+    fun loadRecommendPlaylists(force: Boolean) {
+        if (!force && LibraryStateStore.recommendLoaded && LibraryStateStore.recommendPlaylists.isNotEmpty()) {
+            recommendList = LibraryStateStore.recommendPlaylists
+            return
+        }
+        scope.launch {
+            loadingRec = true
+            errorRec = ""
+            val page = withContext(Dispatchers.IO) { NativeBridge.getRecommendPlaylists() }
+            loadingRec = false
+            if (page.ok) {
+                recommendList = page.playlists
+                LibraryStateStore.recommendPlaylists = page.playlists
+                LibraryStateStore.recommendLoaded = true
+            } else {
+                errorRec = page.error.ifBlank { "拉取推荐歌单失败" }
+            }
+        }
+    }
+
+    fun loadMoreMy() {
         if (loadingMore || !hasMore || nextCursor.isBlank()) return
         scope.launch {
             loadingMore = true
@@ -112,20 +167,31 @@ fun HomePlaylistScreen(
             if (page.ok) {
                 val existingIds = playlists.map { it.id }.toHashSet()
                 val appended = page.playlists.filter { it.id.isNotBlank() && it.id !in existingIds }
-                playlists = playlists + appended
+                val merged = playlists + appended
+                playlists = merged
                 hasMore = page.hasMore
                 nextCursor = page.nextCursor
+                LibraryStateStore.myPlaylists = merged
+                LibraryStateStore.myPlaylistsHasMore = page.hasMore
+                LibraryStateStore.myPlaylistsNextCursor = page.nextCursor
             } else {
-                errorMsg = page.error.ifBlank { "加载更多失败" }
+                errorMy = page.error.ifBlank { "加载更多失败" }
             }
         }
     }
 
     LaunchedEffect(Unit) {
-        loadInitial()
+        if (!LibraryStateStore.myPlaylistsLoaded) {
+            loadMyPlaylists(force = false)
+        }
     }
 
-    // 未在播歌时，用首个带封面的歌单色驱动动态主题
+    LaunchedEffect(activeTab) {
+        if (activeTab == 1 && !LibraryStateStore.recommendLoaded) {
+            loadRecommendPlaylists(force = false)
+        }
+    }
+
     val firstCoverUrl = playlists.firstOrNull { it.cover.isNotBlank() }?.cover.orEmpty()
     val firstCoverBitmap = rememberCoverBitmap(firstCoverUrl)
     LaunchedEffect(firstCoverBitmap, currentPreset, playbackState.currentTrack) {
@@ -140,6 +206,10 @@ fun HomePlaylistScreen(
         }
     }
 
+    val shownPlaylists = if (activeTab == 0) playlists else recommendList
+    val isLoading = if (activeTab == 0) loadingMy else loadingRec
+    val activeError = if (activeTab == 0) errorMy else errorRec
+
     ScreenScaffold(
         scrollState = listState,
         contentPadding = PaddingValues(
@@ -150,7 +220,9 @@ fun HomePlaylistScreen(
         ),
         edgeButton = {
             EdgeButton(
-                onClick = { loadInitial() },
+                onClick = {
+                    if (activeTab == 0) loadMyPlaylists(force = true) else loadRecommendPlaylists(force = true)
+                },
                 buttonSize = EdgeButtonSize.Small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -158,7 +230,7 @@ fun HomePlaylistScreen(
                 ),
             ) {
                 Text(
-                    text = "刷新歌单",
+                    text = if (activeTab == 0) "刷新歌单" else "刷新推荐",
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -179,7 +251,7 @@ fun HomePlaylistScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "我的歌单",
+                            text = "汽水音乐",
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
                         )
@@ -206,51 +278,43 @@ fun HomePlaylistScreen(
                 }
             }
 
-            // 正在播放快捷入口卡片
-            playbackState.currentTrack?.let { playingTrack ->
-                item {
-                    Card(
-                        onClick = onOpenPlayer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            AccentBadge(
-                                label = if (playbackState.isPlaying) "播放中" else "已暂停",
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = playingTrack.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = playingTrack.artist,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                ) {
+                    HomeTabPill(
+                        label = "我的",
+                        selected = activeTab == 0,
+                        onClick = { activeTab = 0 },
+                    )
+                    HomeTabPill(
+                        label = "推荐",
+                        selected = activeTab == 1,
+                        onClick = { activeTab = 1 },
+                    )
+                    HomeTabPill(
+                        label = "搜歌",
+                        selected = false,
+                        onClick = onOpenSearch,
+                    )
                 }
             }
 
-            if (loading) {
+            // 旗舰迷你播放卡片：带封面 + 跳动音柱 + 独立播停按钮
+            playbackState.currentTrack?.let { playingTrack ->
+                item {
+                    NowPlayingMiniCard(
+                        track = playingTrack,
+                        isPlaying = playbackState.isPlaying,
+                        isPreparing = playbackState.isPreparing,
+                        onOpenPlayer = onOpenPlayer,
+                        onTogglePlayPause = { PlaybackManager.togglePlayPause() },
+                    )
+                }
+            }
+
+            if (isLoading) {
                 item {
                     Box(
                         modifier = Modifier
@@ -262,17 +326,19 @@ fun HomePlaylistScreen(
                             QishuiLoadingRing(size = 26.dp)
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "正在同步汽水歌单...",
+                                text = if (activeTab == 0) "正在同步汽水歌单..." else "正在获取推荐歌单...",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
                 }
-            } else if (errorMsg.isNotBlank() && playlists.isEmpty()) {
+            } else if (activeError.isNotBlank() && shownPlaylists.isEmpty()) {
                 item {
                     Card(
-                        onClick = { loadInitial() },
+                        onClick = {
+                            if (activeTab == 0) loadMyPlaylists(true) else loadRecommendPlaylists(true)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .transformedHeight(this, transformationSpec),
@@ -283,35 +349,39 @@ fun HomePlaylistScreen(
                         ),
                     ) {
                         Text(
-                            text = "歌单加载失败",
+                            text = "加载失败（点此重试）",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Spacer(modifier = Modifier.height(3.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = errorMsg,
+                            text = activeError,
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                item {
-                    Button(
-                        onClick = onNeedRelogin,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = ButtonDefaults.filledTonalButtonColors(),
-                    ) {
-                        Text("重新扫码登录")
+                if (activeTab == 0) {
+                    item {
+                        Button(
+                            onClick = onNeedRelogin,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec),
+                            colors = ButtonDefaults.filledTonalButtonColors(),
+                        ) {
+                            Text("重新扫码登录")
+                        }
                     }
                 }
-            } else if (playlists.isEmpty()) {
+            } else if (shownPlaylists.isEmpty()) {
                 item {
                     Card(
-                        onClick = { loadInitial() },
+                        onClick = {
+                            if (activeTab == 0) loadMyPlaylists(true) else loadRecommendPlaylists(true)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .transformedHeight(this, transformationSpec),
@@ -321,13 +391,13 @@ fun HomePlaylistScreen(
                         ),
                     ) {
                         Text(
-                            text = "暂未发现个人歌单",
+                            text = if (activeTab == 0) "暂未发现个人歌单" else "暂无推荐歌单",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "点下方「刷新歌单」重试，或在手机端汽水收藏歌单。",
+                            text = "点下方刷新按钮重试。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -335,8 +405,8 @@ fun HomePlaylistScreen(
                 }
             } else {
                 items(
-                    items = playlists,
-                    key = { it.id.ifBlank { it.name } },
+                    items = shownPlaylists,
+                    key = { "${activeTab}_${it.id.ifBlank { it.name }}" },
                 ) { playlist ->
                     val coverBmp = rememberCoverBitmap(playlist.cover)
                     Card(
@@ -391,10 +461,10 @@ fun HomePlaylistScreen(
                     }
                 }
 
-                if (hasMore) {
+                if (activeTab == 0 && hasMore) {
                     item {
                         Button(
-                            onClick = { loadMore() },
+                            onClick = { loadMoreMy() },
                             enabled = !loadingMore,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -458,9 +528,35 @@ fun HomePlaylistScreen(
                     transformation = SurfaceTransformation(transformationSpec),
                     colors = ButtonDefaults.filledTonalButtonColors(),
                 ) {
-                    Text("播放、音质与账号设置")
+                    Text("音质、音效与账号设置")
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HomeTabPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
     }
 }

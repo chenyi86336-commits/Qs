@@ -36,6 +36,12 @@ object NativeBridge {
     private external fun nativeGetMyPlaylists(cursor: String, count: Int): String
 
     @JvmStatic
+    private external fun nativeGetRecommendPlaylists(): String
+
+    @JvmStatic
+    private external fun nativeSearchTracks(keyword: String): String
+
+    @JvmStatic
     private external fun nativeGetPlaylistTracks(
         playlistId: String,
         offset: Int,
@@ -45,6 +51,9 @@ object NativeBridge {
 
     @JvmStatic
     private external fun nativePrepareTrackAudio(trackId: String): String
+
+    @JvmStatic
+    private external fun nativePrefetchTrack(trackId: String): String
 
     @JvmStatic
     private external fun nativeGetLyrics(trackId: String): String
@@ -90,7 +99,7 @@ object NativeBridge {
                 arch = json.optString("arch", "unknown"),
                 pointerBits = json.optInt("pointer_bits", 0),
                 engineVersion = json.optString("engine_version", "-"),
-                quality = json.optString("quality", "auto"),
+                quality = json.optString("quality", "high"),
                 signerMode = json.optString("signer_mode", "dual"),
                 error = json.optString("error", ""),
             )
@@ -168,34 +177,17 @@ object NativeBridge {
 
     fun getMyPlaylists(cursor: String = "", count: Int = 30): PlaylistsPage {
         loadError?.let { return PlaylistsPage(ok = false, error = "SO 未加载: $it") }
-        return runCatching {
-            val json = JSONObject(nativeGetMyPlaylists(cursor, count))
-            val arr = json.optJSONArray("playlists") ?: JSONArray()
-            val list = ArrayList<PlaylistItem>(arr.length())
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                list.add(
-                    PlaylistItem(
-                        id = obj.optString("id", ""),
-                        name = obj.optString("name", "未命名歌单"),
-                        cover = obj.optString("cover", ""),
-                        trackCount = obj.optLong("track_count", 0L),
-                        playCount = obj.optLong("play_count", 0L),
-                        creator = obj.optString("creator", ""),
-                        description = obj.optString("description", ""),
-                    )
-                )
-            }
-            PlaylistsPage(
-                ok = json.optBoolean("ok", false),
-                playlists = list,
-                hasMore = json.optBoolean("has_more", false),
-                nextCursor = json.optString("next_cursor", ""),
-                error = json.optString("error", ""),
-            )
-        }.getOrElse { t ->
-            PlaylistsPage(ok = false, error = "读取歌单异常: ${t.message}")
-        }
+        return parsePlaylistsJson(runCatching { nativeGetMyPlaylists(cursor, count) }.getOrNull(), "读取歌单异常")
+    }
+
+    fun getRecommendPlaylists(): PlaylistsPage {
+        loadError?.let { return PlaylistsPage(ok = false, error = "SO 未加载: $it") }
+        return parsePlaylistsJson(runCatching { nativeGetRecommendPlaylists() }.getOrNull(), "读取推荐歌单异常")
+    }
+
+    fun searchTracks(keyword: String): TracksPage {
+        loadError?.let { return TracksPage(ok = false, error = "SO 未加载: $it") }
+        return parseTracksJson(runCatching { nativeSearchTracks(keyword) }.getOrNull(), "search", 0, "搜索异常")
     }
 
     fun getPlaylistTracks(
@@ -205,37 +197,12 @@ object NativeBridge {
         forceRefresh: Boolean = false,
     ): TracksPage {
         loadError?.let { return TracksPage(ok = false, error = "SO 未加载: $it") }
-        return runCatching {
-            val json = JSONObject(nativeGetPlaylistTracks(playlistId, offset, limit, forceRefresh))
-            val arr = json.optJSONArray("tracks") ?: JSONArray()
-            val list = ArrayList<TrackItem>(arr.length())
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                list.add(
-                    TrackItem(
-                        id = obj.optString("id", ""),
-                        name = obj.optString("name", "未知曲目"),
-                        artist = obj.optString("artist", "未知歌手"),
-                        album = obj.optString("album", ""),
-                        durationMs = obj.optLong("duration_ms", 0L),
-                        cover = obj.optString("cover", ""),
-                        isVip = obj.optBoolean("is_vip", false),
-                        isInvalid = obj.optBoolean("is_invalid", false),
-                    )
-                )
-            }
-            TracksPage(
-                ok = json.optBoolean("ok", false),
-                playlistId = json.optString("playlist_id", playlistId),
-                total = json.optInt("total", list.size),
-                offset = json.optInt("offset", offset),
-                hasMore = json.optBoolean("has_more", false),
-                tracks = list,
-                error = json.optString("error", ""),
-            )
-        }.getOrElse { t ->
-            TracksPage(ok = false, error = "读取曲目异常: ${t.message}")
-        }
+        return parseTracksJson(
+            runCatching { nativeGetPlaylistTracks(playlistId, offset, limit, forceRefresh) }.getOrNull(),
+            playlistId,
+            offset,
+            "读取曲目异常",
+        )
     }
 
     fun prepareTrackAudio(trackId: String): PreparedAudio {
@@ -245,7 +212,7 @@ object NativeBridge {
             PreparedAudio(
                 ok = json.optBoolean("ok", false),
                 trackId = json.optString("track_id", trackId),
-                filePath = json.optString("file_path", ""),
+                playUri = json.optString("play_uri", ""),
                 format = json.optString("format", ""),
                 quality = json.optString("quality", ""),
                 bitrate = json.optLong("bitrate", 0L),
@@ -262,6 +229,13 @@ object NativeBridge {
         }
     }
 
+    fun prefetchTrack(trackId: String): Boolean {
+        if (loadError != null || trackId.isBlank()) return false
+        return runCatching {
+            JSONObject(nativePrefetchTrack(trackId)).optBoolean("ok", false)
+        }.getOrDefault(false)
+    }
+
     fun getLyrics(trackId: String): LyricsResult {
         loadError?.let { return LyricsResult(ok = false, trackId = trackId, error = "SO 未加载: $it") }
         return runCatching {
@@ -271,14 +245,35 @@ object NativeBridge {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val text = obj.optString("text", "").trim()
-                if (text.isNotEmpty()) {
-                    list.add(
-                        LyricLine(
-                            timeMs = obj.optLong("time_ms", 0L),
-                            text = text,
-                        )
-                    )
+                if (text.isEmpty()) continue
+                val wordsArr = obj.optJSONArray("words")
+                val words = if (wordsArr != null && wordsArr.length() > 0) {
+                    ArrayList<LyricWord>(wordsArr.length()).apply {
+                        for (j in 0 until wordsArr.length()) {
+                            val wObj = wordsArr.optJSONObject(j) ?: continue
+                            val wText = wObj.optString("text", "")
+                            if (wText.isNotEmpty()) {
+                                add(
+                                    LyricWord(
+                                        startMs = wObj.optLong("start_ms", 0L),
+                                        durationMs = wObj.optLong("duration_ms", 120L).coerceAtLeast(40L),
+                                        text = wText,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    emptyList()
                 }
+                list.add(
+                    LyricLine(
+                        timeMs = obj.optLong("time_ms", 0L),
+                        durationMs = obj.optLong("duration_ms", 3000L).coerceAtLeast(400L),
+                        text = text,
+                        words = words,
+                    )
+                )
             }
             LyricsResult(
                 ok = json.optBoolean("ok", false),
@@ -325,6 +320,78 @@ object NativeBridge {
             )
         }.getOrElse { t ->
             CacheStats(ok = false, error = "缓存清理异常: ${t.message}")
+        }
+    }
+
+    private fun parsePlaylistsJson(raw: String?, fallbackErr: String): PlaylistsPage {
+        if (raw.isNullOrBlank()) return PlaylistsPage(ok = false, error = fallbackErr)
+        return runCatching {
+            val json = JSONObject(raw)
+            val arr = json.optJSONArray("playlists") ?: JSONArray()
+            val list = ArrayList<PlaylistItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(
+                    PlaylistItem(
+                        id = obj.optString("id", ""),
+                        name = obj.optString("name", "未命名歌单"),
+                        cover = obj.optString("cover", ""),
+                        trackCount = obj.optLong("track_count", 0L),
+                        playCount = obj.optLong("play_count", 0L),
+                        creator = obj.optString("creator", ""),
+                        description = obj.optString("description", ""),
+                    )
+                )
+            }
+            PlaylistsPage(
+                ok = json.optBoolean("ok", false),
+                playlists = list,
+                hasMore = json.optBoolean("has_more", false),
+                nextCursor = json.optString("next_cursor", ""),
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            PlaylistsPage(ok = false, error = "$fallbackErr: ${t.message}")
+        }
+    }
+
+    private fun parseTracksJson(
+        raw: String?,
+        playlistId: String,
+        offset: Int,
+        fallbackErr: String,
+    ): TracksPage {
+        if (raw.isNullOrBlank()) return TracksPage(ok = false, playlistId = playlistId, error = fallbackErr)
+        return runCatching {
+            val json = JSONObject(raw)
+            val arr = json.optJSONArray("tracks") ?: JSONArray()
+            val list = ArrayList<TrackItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(
+                    TrackItem(
+                        id = obj.optString("id", ""),
+                        name = obj.optString("name", "未知曲目"),
+                        artist = obj.optString("artist", "未知歌手"),
+                        album = obj.optString("album", ""),
+                        durationMs = obj.optLong("duration_ms", 0L),
+                        cover = obj.optString("cover", ""),
+                        isVip = obj.optBoolean("is_vip", false),
+                        isInvalid = obj.optBoolean("is_invalid", false),
+                    )
+                )
+            }
+            TracksPage(
+                ok = json.optBoolean("ok", false),
+                playlistId = json.optString("playlist_id", playlistId),
+                total = json.optInt("total", list.size),
+                offset = json.optInt("offset", offset),
+                hasMore = json.optBoolean("has_more", false),
+                tracks = list,
+                error = json.optString("error", ""),
+            )
+        }.getOrElse { t ->
+            TracksPage(ok = false, playlistId = playlistId, error = "$fallbackErr: ${t.message}")
         }
     }
 }

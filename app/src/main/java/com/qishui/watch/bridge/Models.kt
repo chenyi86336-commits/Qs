@@ -16,7 +16,7 @@ data class EngineInitResult(
     val arch: String,
     val pointerBits: Int,
     val engineVersion: String,
-    val quality: String = "auto",
+    val quality: String = "high",
     val signerMode: String = "dual",
     val error: String = "",
 )
@@ -100,7 +100,7 @@ data class TracksPage(
 data class PreparedAudio(
     val ok: Boolean,
     val trackId: String = "",
-    val filePath: String = "",
+    val playUri: String = "",
     val format: String = "",
     val quality: String = "",
     val bitrate: Long = 0L,
@@ -116,7 +116,7 @@ data class PreparedAudio(
         return when {
             isPreview -> "试听"
             isLossless -> "无损"
-            bitrate >= 256_000L || quality.contains("high", ignoreCase = true) || quality.contains("hq", ignoreCase = true) -> "极高"
+            bitrate >= 256_000L || quality.contains("high", ignoreCase = true) || quality.contains("hq", ignoreCase = true) -> "HQ"
             bitrate > 0L -> "${(bitrate / 1000L).coerceAtLeast(64)}k"
             format.isNotBlank() -> format.uppercase()
             else -> "标准"
@@ -124,9 +124,17 @@ data class PreparedAudio(
     }
 }
 
+data class LyricWord(
+    val startMs: Long,
+    val durationMs: Long,
+    val text: String,
+)
+
 data class LyricLine(
     val timeMs: Long,
+    val durationMs: Long,
     val text: String,
+    val words: List<LyricWord> = emptyList(),
 )
 
 data class LyricsResult(

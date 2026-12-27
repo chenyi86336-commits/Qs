@@ -12,8 +12,8 @@ android {
         applicationId = "com.qishui.watch"
         minSdk = 30
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.3.0-phase3"
+        versionCode = 6
+        versionName = "0.4.1-openripple"
 
         // 强制仅打包 32 位 armeabi-v7a，杜绝 64 位库混入导致安装/运行失败
         ndk {
@@ -89,7 +89,7 @@ dependencies {
     implementation("androidx.wear.compose:compose-foundation:1.6.0")
     implementation("androidx.wear.compose:compose-material3:1.6.0")
 
-    // Media3 ExoPlayer + MediaSessionService（纯 JVM，零额外 .so，支持息屏后台保活与 One UI 媒体控件）
+    // Media3 ExoPlayer + MediaSessionService（纯 JVM，32-bit Float 输出 + DSP 硬件卸载）
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")

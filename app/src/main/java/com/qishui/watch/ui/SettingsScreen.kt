@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +36,7 @@ import com.qishui.watch.bridge.CacheStats
 import com.qishui.watch.bridge.EngineInitResult
 import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.player.PlaybackManager
+import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.ui.theme.ThemePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -44,9 +46,9 @@ private data class QualityOption(val key: String, val label: String)
 private data class SignerOption(val key: String, val label: String)
 
 private val QUALITY_OPTIONS = listOf(
+    QualityOption("high", "极高 HQ（推荐快播）"),
     QualityOption("auto", "自动最高"),
-    QualityOption("high", "极高 (HQ)"),
-    QualityOption("lossless", "无损 (FLAC)"),
+    QualityOption("lossless", "无损 FLAC"),
     QualityOption("standard", "标准省流"),
 )
 
@@ -73,6 +75,7 @@ fun SettingsScreen(
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
     val scope = rememberCoroutineScope()
+    val playbackState by PlaybackManager.state.collectAsState()
 
     var confirmLogout by remember { mutableStateOf(false) }
     var cacheStats by remember { mutableStateOf<CacheStats?>(null) }
@@ -82,8 +85,8 @@ fun SettingsScreen(
         cacheStats = withContext(Dispatchers.IO) { NativeBridge.getCacheStats() }
     }
 
-    val currentQualityLabel = QUALITY_OPTIONS.firstOrNull { it.key == qualityKey }?.label ?: "自动最高"
-    val currentSignerLabel = SIGNER_OPTIONS.firstOrNull { it.key == signerModeKey }?.label ?: "双公共节点（自动切换）"
+    val currentQualityLabel = QUALITY_OPTIONS.firstOrNull { it.key == qualityKey }?.label ?: "极高 HQ"
+    val currentSignerLabel = SIGNER_OPTIONS.firstOrNull { it.key == signerModeKey }?.label ?: "双公共节点"
 
     ScreenScaffold(
         scrollState = listState,
@@ -123,7 +126,7 @@ fun SettingsScreen(
                     transformation = SurfaceTransformation(transformationSpec),
                 ) {
                     Text(
-                        text = "播放与账号设置",
+                        text = "音质与账号设置",
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold,
                     )
@@ -175,6 +178,19 @@ fun SettingsScreen(
                     colors = ButtonDefaults.filledTonalButtonColors(),
                 ) {
                     Text("默认音质: $currentQualityLabel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            item {
+                Button(
+                    onClick = { PlaybackManager.cycleEqPreset() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .transformedHeight(this, transformationSpec),
+                    transformation = SurfaceTransformation(transformationSpec),
+                    colors = ButtonDefaults.filledTonalButtonColors(),
+                ) {
+                    Text("音效 EQ: ${playbackState.eqPreset.label}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -244,7 +260,7 @@ fun SettingsScreen(
 
             item {
                 val kernelText = listOf(
-                    "内核: libresoda v${engineInfo?.engineVersion ?: "0.3.0"}",
+                    "内核: libresoda v${engineInfo?.engineVersion ?: "0.4.0"} (流式+Float)",
                     "架构: ${engineInfo?.arch ?: "arm"} (${engineInfo?.pointerBits ?: 32}-bit)",
                     "签名: $signShort",
                 ).joinToString(separator = "\n")
@@ -274,6 +290,7 @@ fun SettingsScreen(
                         } else {
                             scope.launch {
                                 PlaybackManager.stopAndReset()
+                                LibraryStateStore.clearAll()
                                 withContext(Dispatchers.IO) { NativeBridge.logout() }
                                 onLoggedOut()
                             }

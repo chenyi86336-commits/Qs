@@ -18,9 +18,8 @@ const DEVICE_FILE: &str = "qishui_device.json";
 const PREFS_FILE: &str = "qishui_prefs.json";
 const AUDIO_CACHE_DIR: &str = "audio_cache";
 
-// 音频缓存硬上限：40MB，超限时清理至 28MB 以下，防止撑爆手表存储
-pub const MAX_AUDIO_CACHE_BYTES: u64 = 40 * 1024 * 1024;
-pub const TARGET_AUDIO_CACHE_BYTES: u64 = 28 * 1024 * 1024;
+pub const MAX_AUDIO_CACHE_BYTES: u64 = 48 * 1024 * 1024;
+pub const TARGET_AUDIO_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PersistedSession {
@@ -30,7 +29,7 @@ struct PersistedSession {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnginePrefs {
-    /// "auto" | "lossless" | "high" | "standard"
+    /// 默认 "high"（极高 HQ，4~6MB，1~2 秒快播）；可选 "auto" / "lossless" / "standard"
     pub quality: String,
     /// "dual" | "primary" | "community" | "off"
     pub signer_mode: String,
@@ -39,7 +38,7 @@ pub struct EnginePrefs {
 impl Default for EnginePrefs {
     fn default() -> Self {
         Self {
-            quality: String::from("auto"),
+            quality: String::from("high"),
             signer_mode: String::from("dual"),
         }
     }

@@ -1,20 +1,27 @@
 package com.qishui.watch.player
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.qishui.watch.MainActivity
 
 class QishuiMediaService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+    private var underlyingPlayer: ExoPlayer? = null
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -24,13 +31,53 @@ class QishuiMediaService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val exoPlayer = ExoPlayer.Builder(this)
+        // 极速起播缓冲策略：600ms 起播门槛，配合 Rust 流式解密代理实现 1~2 秒出声
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                1500,  // minBufferMs
+                20000, // maxBufferMs
+                600,   // bufferForPlaybackMs
+                1200,  // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
+
+        // 高精度 32-bit Float PCM 输出（设备支持时启用）
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(true)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
+            }
+        }
+
+        val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
-        // 拦截手表原生媒体控制与蓝牙耳机切歌指令，交由 PlaybackManager 统一调度队列与解密
+        underlyingPlayer = exoPlayer
+        applyAudioOffloadMode(exoPlayer, enableOffload = AudioFxController.getPreset() == EqPreset.FLAT)
+
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                AudioFxController.applyPreset(audioSessionId, AudioFxController.getPreset())
+            }
+        })
+
+        PlaybackManager.bindServiceCallbacks(
+            onEqChanged = { preset ->
+                applyAudioOffloadMode(exoPlayer, enableOffload = preset == EqPreset.FLAT)
+                AudioFxController.applyPreset(exoPlayer.audioSessionId, preset)
+            },
+        )
+
         val wrappedPlayer = object : ForwardingPlayer(exoPlayer) {
             override fun getAvailableCommands(): Player.Commands {
                 return super.getAvailableCommands().buildUpon()
@@ -54,7 +101,6 @@ class QishuiMediaService : MediaSessionService() {
             }
 
             override fun hasNextMediaItem(): Boolean = true
-
             override fun hasPreviousMediaItem(): Boolean = true
 
             override fun seekToNext() {
@@ -92,6 +138,24 @@ class QishuiMediaService : MediaSessionService() {
             .build()
     }
 
+    @OptIn(UnstableApi::class)
+    private fun applyAudioOffloadMode(player: ExoPlayer, enableOffload: Boolean) {
+        runCatching {
+            val mode = if (enableOffload) {
+                TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+            } else {
+                TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+            }
+            val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                .setAudioOffloadMode(mode)
+                .setIsGaplessSupportRequired(false)
+                .build()
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setAudioOffloadPreferences(offloadPrefs)
+                .build()
+        }
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return mediaSession
     }
@@ -104,11 +168,14 @@ class QishuiMediaService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        PlaybackManager.clearServiceCallbacks()
+        AudioFxController.release()
         mediaSession?.run {
             player.release()
             release()
         }
         mediaSession = null
+        underlyingPlayer = null
         super.onDestroy()
     }
 }

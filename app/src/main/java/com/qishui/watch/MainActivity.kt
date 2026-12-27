@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -49,6 +50,8 @@ import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.ui.HomePlaylistScreen
 import com.qishui.watch.ui.PlayerScreen
 import com.qishui.watch.ui.QrLoginScreen
+import com.qishui.watch.ui.QueueScreen
+import com.qishui.watch.ui.SearchScreen
 import com.qishui.watch.ui.SettingsScreen
 import com.qishui.watch.ui.ThemePickerScreen
 import com.qishui.watch.ui.TrackListScreen
@@ -62,22 +65,27 @@ import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private sealed interface AppRoute {
-    data object Boot : AppRoute
-    data class BootError(val message: String) : AppRoute
-    data object QrLogin : AppRoute
-    data object Home : AppRoute
-    data class PlaylistDetail(val playlist: PlaylistItem) : AppRoute
-    data object Player : AppRoute
-    data object ThemePicker : AppRoute
-    data object Settings : AppRoute
+private sealed interface BaseRoute {
+    data object Boot : BaseRoute
+    data class BootError(val message: String) : BaseRoute
+    data object QrLogin : BaseRoute
+    data object Home : BaseRoute
+    data class PlaylistDetail(val playlist: PlaylistItem) : BaseRoute
+    data object Search : BaseRoute
+    data object ThemePicker : BaseRoute
+    data object Settings : BaseRoute
+}
+
+private enum class OverlayMode {
+    NONE,
+    PLAYER,
+    QUEUE,
 }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Android 13+ 请求通知权限，使 One UI Watch 媒体控制卡片完整显示
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
@@ -96,7 +104,6 @@ class MainActivity : ComponentActivity() {
             var currentPreset by remember { mutableStateOf(initialPreset) }
             var coverSeedColor by remember { mutableStateOf<Color?>(null) }
 
-            // 切歌时若启用「封面动态取色」，自动提取当前播放曲目封面主色驱动全局变色
             val playbackState by PlaybackManager.state.collectAsState()
             val playingCover = playbackState.currentTrack?.cover.orEmpty()
             LaunchedEffect(playingCover, currentPreset) {
@@ -140,23 +147,24 @@ private fun QishuiWatchApp(
     onSelectPreset: (ThemePreset) -> Unit,
     onCoverColorExtracted: (Color) -> Unit,
 ) {
-    var route by remember { mutableStateOf<AppRoute>(AppRoute.Boot) }
-    var previousRoute by remember { mutableStateOf<AppRoute>(AppRoute.Home) }
-    var playerReturnRoute by remember { mutableStateOf<AppRoute>(AppRoute.Home) }
+    var baseRoute by remember { mutableStateOf<BaseRoute>(BaseRoute.Boot) }
+    var previousBaseRoute by remember { mutableStateOf<BaseRoute>(BaseRoute.Home) }
+    var overlayMode by remember { mutableStateOf(OverlayMode.NONE) }
+
     var engineInfo by remember { mutableStateOf<EngineInitResult?>(null) }
     var account by remember { mutableStateOf<AccountInfo?>(null) }
-    var qualityKey by remember { mutableStateOf("auto") }
+    var qualityKey by remember { mutableStateOf("high") }
     var signerModeKey by remember { mutableStateOf("dual") }
     var bootAttempt by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(bootAttempt) {
-        route = AppRoute.Boot
+        baseRoute = BaseRoute.Boot
         val initRes = withContext(Dispatchers.IO) {
             NativeBridge.initEngine(dataDir)
         }
         engineInfo = initRes
         if (!initRes.ok) {
-            route = AppRoute.BootError(initRes.error.ifBlank { "32 位引擎初始化失败" })
+            baseRoute = BaseRoute.BootError(initRes.error.ifBlank { "32 位引擎初始化失败" })
             return@LaunchedEffect
         }
         qualityKey = initRes.quality
@@ -166,187 +174,223 @@ private fun QishuiWatchApp(
             val acct = withContext(Dispatchers.IO) { NativeBridge.getAccountInfo() }
             if (acct.ok && acct.loggedIn) {
                 account = acct
-                route = AppRoute.Home
+                baseRoute = BaseRoute.Home
             } else {
-                route = AppRoute.QrLogin
+                baseRoute = BaseRoute.QrLogin
             }
         } else {
-            route = AppRoute.QrLogin
+            baseRoute = BaseRoute.QrLogin
         }
     }
 
-    val canNavigateBack = route is AppRoute.PlaylistDetail ||
-        route is AppRoute.Player ||
-        route is AppRoute.Settings ||
-        route is AppRoute.ThemePicker
+    BackHandler(enabled = overlayMode != OverlayMode.NONE) {
+        overlayMode = when (overlayMode) {
+            OverlayMode.QUEUE -> OverlayMode.PLAYER
+            OverlayMode.PLAYER -> OverlayMode.NONE
+            OverlayMode.NONE -> OverlayMode.NONE
+        }
+    }
 
-    BackHandler(enabled = canNavigateBack) {
-        route = when (route) {
-            is AppRoute.ThemePicker -> previousRoute
-            is AppRoute.Player -> playerReturnRoute
-            else -> AppRoute.Home
+    val canBaseNavigateBack = overlayMode == OverlayMode.NONE && (
+        baseRoute is BaseRoute.PlaylistDetail ||
+            baseRoute is BaseRoute.Search ||
+            baseRoute is BaseRoute.Settings ||
+            baseRoute is BaseRoute.ThemePicker
+        )
+    BackHandler(enabled = canBaseNavigateBack) {
+        baseRoute = when (baseRoute) {
+            is BaseRoute.ThemePicker -> previousBaseRoute
+            else -> BaseRoute.Home
         }
     }
 
     AppScaffold {
-        AnimatedContent(
-            targetState = route,
-            transitionSpec = {
-                fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(160))
-            },
-            label = "app_route_transition",
-        ) { target ->
-            when (target) {
-                AppRoute.Boot -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
+        Box(modifier = Modifier.fillMaxSize()) {
+            AnimatedContent(
+                targetState = baseRoute,
+                transitionSpec = {
+                    fadeIn(animationSpec = tween(200)) togetherWith fadeOut(animationSpec = tween(140))
+                },
+                label = "base_route_transition",
+            ) { target ->
+                when (target) {
+                    BaseRoute.Boot -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            QishuiLoadingRing(size = 32.dp)
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "汽水手表",
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = "正在初始化播歌内核...",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-
-                is AppRoute.BootError -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black)
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "内核启动失败",
-                                color = MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = target.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            Button(onClick = { bootAttempt += 1 }) {
-                                Text("重试")
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                QishuiLoadingRing(size = 32.dp)
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = "汽水手表",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = "正在启动流式内核...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }
-                }
 
-                AppRoute.QrLogin -> {
-                    QrLoginScreen(
-                        onLoginSuccess = {
-                            route = AppRoute.Home
-                        },
-                    )
-                }
+                    is BaseRoute.BootError -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black)
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "内核启动失败",
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = target.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Button(onClick = { bootAttempt += 1 }) {
+                                    Text("重试")
+                                }
+                            }
+                        }
+                    }
 
-                AppRoute.Home -> {
-                    HomePlaylistScreen(
-                        account = account,
-                        currentPreset = currentPreset,
-                        onSelectPlaylist = { pl ->
-                            route = AppRoute.PlaylistDetail(pl)
-                        },
-                        onOpenPlayer = {
-                            playerReturnRoute = AppRoute.Home
-                            route = AppRoute.Player
-                        },
-                        onOpenThemePicker = {
-                            previousRoute = AppRoute.Home
-                            route = AppRoute.ThemePicker
-                        },
-                        onOpenSettings = {
-                            route = AppRoute.Settings
-                        },
-                        onNeedRelogin = {
-                            route = AppRoute.QrLogin
-                        },
-                        onCoverColorExtracted = onCoverColorExtracted,
-                        onAccountUpdated = { acct ->
-                            account = acct
-                        },
-                    )
-                }
+                    BaseRoute.QrLogin -> {
+                        QrLoginScreen(
+                            onLoginSuccess = {
+                                baseRoute = BaseRoute.Home
+                            },
+                        )
+                    }
 
-                is AppRoute.PlaylistDetail -> {
-                    TrackListScreen(
-                        playlist = target.playlist,
-                        currentPreset = currentPreset,
-                        onCoverColorExtracted = onCoverColorExtracted,
-                        onPlayTrack = { trackList, index ->
-                            PlaybackManager.playQueue(trackList, index)
-                            playerReturnRoute = target
-                            route = AppRoute.Player
-                        },
-                        onOpenPlayer = {
-                            playerReturnRoute = target
-                            route = AppRoute.Player
-                        },
-                        onBack = { route = AppRoute.Home },
-                    )
-                }
+                    BaseRoute.Home -> {
+                        HomePlaylistScreen(
+                            account = account,
+                            currentPreset = currentPreset,
+                            onSelectPlaylist = { pl ->
+                                baseRoute = BaseRoute.PlaylistDetail(pl)
+                            },
+                            onOpenPlayer = {
+                                overlayMode = OverlayMode.PLAYER
+                            },
+                            onOpenSearch = {
+                                baseRoute = BaseRoute.Search
+                            },
+                            onOpenThemePicker = {
+                                previousBaseRoute = BaseRoute.Home
+                                baseRoute = BaseRoute.ThemePicker
+                            },
+                            onOpenSettings = {
+                                baseRoute = BaseRoute.Settings
+                            },
+                            onNeedRelogin = {
+                                baseRoute = BaseRoute.QrLogin
+                            },
+                            onCoverColorExtracted = onCoverColorExtracted,
+                            onAccountUpdated = { acct ->
+                                account = acct
+                            },
+                        )
+                    }
 
-                AppRoute.Player -> {
-                    PlayerScreen(
-                        onBack = { route = playerReturnRoute },
-                    )
-                }
+                    is BaseRoute.PlaylistDetail -> {
+                        TrackListScreen(
+                            playlist = target.playlist,
+                            currentPreset = currentPreset,
+                            onCoverColorExtracted = onCoverColorExtracted,
+                            onPlayTrack = { trackList, index ->
+                                PlaybackManager.playQueue(trackList, index)
+                                overlayMode = OverlayMode.PLAYER
+                            },
+                            onOpenPlayer = {
+                                overlayMode = OverlayMode.PLAYER
+                            },
+                            onBack = { baseRoute = BaseRoute.Home },
+                        )
+                    }
 
-                AppRoute.ThemePicker -> {
-                    ThemePickerScreen(
-                        selectedPreset = currentPreset,
-                        onSelectPreset = onSelectPreset,
-                        onBack = { route = previousRoute },
-                    )
-                }
+                    BaseRoute.Search -> {
+                        SearchScreen(
+                            onPlayTrack = { trackList, index ->
+                                PlaybackManager.playQueue(trackList, index)
+                                overlayMode = OverlayMode.PLAYER
+                            },
+                            onBack = { baseRoute = BaseRoute.Home },
+                        )
+                    }
 
-                AppRoute.Settings -> {
-                    SettingsScreen(
-                        account = account,
-                        engineInfo = engineInfo,
-                        signShort = signShort,
-                        currentPreset = currentPreset,
-                        qualityKey = qualityKey,
-                        signerModeKey = signerModeKey,
-                        onPreferencesChanged = { newQ, newS ->
-                            qualityKey = newQ
-                            signerModeKey = newS
-                        },
-                        onOpenThemePicker = {
-                            previousRoute = AppRoute.Settings
-                            route = AppRoute.ThemePicker
-                        },
-                        onLoggedOut = {
-                            account = null
-                            route = AppRoute.QrLogin
-                        },
-                        onBack = { route = AppRoute.Home },
-                    )
+                    BaseRoute.ThemePicker -> {
+                        ThemePickerScreen(
+                            selectedPreset = currentPreset,
+                            onSelectPreset = onSelectPreset,
+                            onBack = { baseRoute = previousBaseRoute },
+                        )
+                    }
+
+                    BaseRoute.Settings -> {
+                        SettingsScreen(
+                            account = account,
+                            engineInfo = engineInfo,
+                            signShort = signShort,
+                            currentPreset = currentPreset,
+                            qualityKey = qualityKey,
+                            signerModeKey = signerModeKey,
+                            onPreferencesChanged = { newQ, newS ->
+                                qualityKey = newQ
+                                signerModeKey = newS
+                            },
+                            onOpenThemePicker = {
+                                previousBaseRoute = BaseRoute.Settings
+                                baseRoute = BaseRoute.ThemePicker
+                            },
+                            onLoggedOut = {
+                                account = null
+                                overlayMode = OverlayMode.NONE
+                                baseRoute = BaseRoute.QrLogin
+                            },
+                            onBack = { baseRoute = BaseRoute.Home },
+                        )
+                    }
                 }
+            }
+
+            AnimatedVisibility(
+                visible = overlayMode == OverlayMode.PLAYER,
+                enter = fadeIn(animationSpec = tween(200)),
+                exit = fadeOut(animationSpec = tween(160)),
+            ) {
+                PlayerScreen(
+                    onOpenQueue = { overlayMode = OverlayMode.QUEUE },
+                    onBack = { overlayMode = OverlayMode.NONE },
+                )
+            }
+
+            AnimatedVisibility(
+                visible = overlayMode == OverlayMode.QUEUE,
+                enter = fadeIn(animationSpec = tween(180)),
+                exit = fadeOut(animationSpec = tween(140)),
+            ) {
+                QueueScreen(
+                    onBack = { overlayMode = OverlayMode.PLAYER },
+                )
             }
         }
     }
