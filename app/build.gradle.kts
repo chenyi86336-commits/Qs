@@ -12,8 +12,8 @@ android {
         applicationId = "com.qishui.watch"
         minSdk = 30
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.1.1-md3"
+        versionCode = 3
+        versionName = "0.2.0-phase2"
 
         // 强制仅打包 32 位 armeabi-v7a，杜绝 64 位库混入导致安装/运行失败
         ndk {
@@ -50,7 +50,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // 使用永久固定签名（与 v2 一致），直接覆盖升级免卸载
+            // 使用永久固定签名（SHA-256 前缀 9E0895216A7D），直接覆盖升级免卸载
             signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -81,9 +81,13 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Compose UI + Foundation + Wear OS Material 3 Expressive (MD3 1.6.0)
+    // Compose UI + Foundation + Animation + Wear OS Material 3 Expressive (MD3 1.6.0)
     implementation("androidx.compose.ui:ui:1.7.5")
     implementation("androidx.compose.foundation:foundation:1.7.5")
+    implementation("androidx.compose.animation:animation:1.7.5")
     implementation("androidx.wear.compose:compose-foundation:1.6.0")
     implementation("androidx.wear.compose:compose-material3:1.6.0")
+
+    // 纯 Java 原生二维码生成库（无 WebView，无额外 .so）
+    implementation("com.google.zxing:core:3.5.3")
 }

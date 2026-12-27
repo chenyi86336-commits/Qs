@@ -1,6 +1,6 @@
 [package]
 name = "qishui_bridge"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 
 [lib]
@@ -10,12 +10,11 @@ crate-type = ["cdylib"]
 jni = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# 阶段 2 取消下方注释以接入汽水音乐核心库：
-# libresoda = { git = "https://github.com/sodahub-org/libresoda.git" }
+libresoda = { git = "https://github.com/sodahub-org/libresoda.git", branch = "main" }
 
 [profile.release]
 opt-level = "z"
-lto = true
+lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
