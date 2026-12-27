@@ -46,6 +46,11 @@ object LibraryStateStore {
         return likedPlaylistId
     }
 
+    fun isLikedPlaylist(playlistId: String, playlistName: String): Boolean {
+        if (likedPlaylistId.isNotBlank() && playlistId == likedPlaylistId) return true
+        return playlistName.contains("我喜欢") || playlistName.contains("喜欢的音乐")
+    }
+
     fun getPlaylistTracks(playlistId: String): CachedPlaylistTracks {
         return playlistTracksMap[playlistId] ?: CachedPlaylistTracks()
     }

@@ -151,18 +151,29 @@ data class PreparedAudio(
     val size: Long = 0L,
     val isPreview: Boolean = false,
     val isLossless: Boolean = false,
+    val isDirect: Boolean = false,
     val note: String = "",
     val fromCache: Boolean = false,
     val error: String = "",
 ) {
-    fun qualityBadgeLabel(): String {
+    fun bitrateKbps(): Int {
+        if (bitrate <= 0L) return 0
+        return if (bitrate > 10_000L) (bitrate / 1000L).toInt() else bitrate.toInt()
+    }
+
+    /**
+     * 对齐 WearRipple 音质等级判定：HR / Lossless / HQ (>=256k) / SQ (128..255k) / LQ (<128k)
+     */
+    fun qualityTier(sampleRateHz: Int = 0): String {
+        val kbps = bitrateKbps()
         return when {
             isPreview -> "试听"
-            isLossless -> "无损"
-            bitrate >= 256_000L || quality.contains("high", ignoreCase = true) || quality.contains("hq", ignoreCase = true) -> "HQ"
-            bitrate > 0L -> "${(bitrate / 1000L).coerceAtLeast(64)}k"
-            format.isNotBlank() -> format.uppercase()
-            else -> "标准"
+            isLossless && (sampleRateHz >= 88_200 || kbps > 1411) -> "HR"
+            isLossless -> "Lossless"
+            kbps >= 256 || quality.contains("high", ignoreCase = true) || quality.contains("hq", ignoreCase = true) -> "HQ"
+            kbps in 128..255 -> "SQ"
+            kbps > 0 -> "LQ"
+            else -> "HQ"
         }
     }
 }

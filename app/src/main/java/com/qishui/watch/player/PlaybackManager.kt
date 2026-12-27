@@ -4,10 +4,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -50,6 +52,11 @@ data class PlaybackState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val audioInfo: PreparedAudio? = null,
+    val realSampleRateHz: Int = 0,
+    val realBitrateBps: Int = 0,
+    val audioDecoderLabel: String = "",
+    /** 供 6 色 AGSL 流体背景执行切歌水墨波浪冲刷：+1f 下一首(右向左)，-1f 上一首(左向右)，0f 渐变 */
+    val lastSkipDirection: Float = 0f,
     val lyrics: List<LyricLine> = emptyList(),
     val lyricsLoading: Boolean = false,
     val errorMsg: String = "",
@@ -88,12 +95,19 @@ object PlaybackManager {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _state.update { it.copy(isPlaying = isPlaying) }
+            val ctrl = controller
+            val activeId = _state.value.currentTrack?.id
+            if (activeId != null && ctrl?.currentMediaItem?.mediaId == activeId) {
+                _state.update { it.copy(isPlaying = isPlaying) }
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val ctrl = controller
-            val dur = ctrl?.duration?.takeIf { it > 0L } ?: _state.value.durationMs
+            val activeId = _state.value.currentTrack?.id
+            if (activeId == null || ctrl?.currentMediaItem?.mediaId != activeId) return
+
+            val dur = ctrl.duration.takeIf { it > 0L } ?: _state.value.durationMs
             _state.update {
                 it.copy(
                     isBuffering = playbackState == Player.STATE_BUFFERING,
@@ -102,6 +116,34 @@ object PlaybackManager {
             }
             if (playbackState == Player.STATE_ENDED) {
                 skipNext(autoAdvance = true)
+            }
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            val ctrl = controller ?: return
+            val activeId = _state.value.currentTrack?.id ?: return
+            if (ctrl.currentMediaItem?.mediaId != activeId) return
+
+            for (group in tracks.groups) {
+                if (group.type == C.TRACK_TYPE_AUDIO && group.isSelected) {
+                    for (i in 0 until group.length) {
+                        if (group.isTrackSelected(i)) {
+                            val fmt = group.getTrackFormat(i)
+                            val sr = fmt.sampleRate.takeIf { it > 0 } ?: 0
+                            val br = fmt.bitrate.takeIf { it > 0 } ?: 0
+                            val mime = fmt.sampleMimeType.orEmpty()
+                            val decoderName = inferDecoderName(mime)
+                            _state.update {
+                                it.copy(
+                                    realSampleRateHz = sr,
+                                    realBitrateBps = br,
+                                    audioDecoderLabel = decoderName,
+                                )
+                            }
+                            return
+                        }
+                    }
+                }
             }
         }
 
@@ -114,6 +156,18 @@ object PlaybackManager {
                     errorMsg = "播放解码失败: ${error.errorCodeName}",
                 )
             }
+        }
+    }
+
+    private fun inferDecoderName(mime: String): String {
+        return when {
+            mime.contains("flac", ignoreCase = true) -> "c2.android.flac.decoder（软件解码）"
+            mime.contains("mp4a", ignoreCase = true) || mime.contains("aac", ignoreCase = true) -> "c2.android.aac.decoder（软件解码）"
+            mime.contains("mpeg", ignoreCase = true) || mime.contains("mp3", ignoreCase = true) -> "c2.android.mp3.decoder（软件解码）"
+            mime.contains("opus", ignoreCase = true) -> "c2.android.opus.decoder（软件解码）"
+            mime.contains("vorbis", ignoreCase = true) -> "c2.android.vorbis.decoder（软件解码）"
+            mime.isNotBlank() -> mime
+            else -> "Media3 AudioSink"
         }
     }
 
@@ -157,20 +211,19 @@ object PlaybackManager {
                 currentIndex = safeIndex,
                 isRoaming = false,
                 roamingFetching = false,
+                lastSkipDirection = 0f,
                 errorMsg = "",
             )
         }
         loadAndPlayCurrent()
     }
 
-    /**
-     * 启动汽水「私人漫游」无线电台（支持指定官方场景，自动无限续拉队列）
-     */
     fun startRoaming(scene: FeedScene = LibraryStateStore.selectedRoamingScene) {
         LibraryStateStore.selectedRoamingScene = scene
         roamingJob?.cancel()
         prepareJob?.cancel()
         lyricsJob?.cancel()
+        controller?.pause()
 
         _state.update {
             it.copy(
@@ -178,6 +231,9 @@ object PlaybackManager {
                 roamingScene = scene,
                 roamingFetching = true,
                 isPreparing = true,
+                isPlaying = false,
+                positionMs = 0L,
+                lastSkipDirection = 1f,
                 errorMsg = "",
             )
         }
@@ -224,8 +280,9 @@ object PlaybackManager {
             }
             return
         }
+        val dir = if (index > _state.value.currentIndex) 1f else -1f
         recordCurrentAsPlayed()
-        _state.update { it.copy(currentIndex = index, errorMsg = "") }
+        _state.update { it.copy(currentIndex = index, lastSkipDirection = dir, errorMsg = "") }
         loadAndPlayCurrent()
         maybeAppendRoamingQueue()
     }
@@ -244,7 +301,8 @@ object PlaybackManager {
         if (ctrl.isPlaying) {
             ctrl.pause()
         } else {
-            if (ctrl.playbackState == Player.STATE_IDLE && _state.value.currentTrack != null) {
+            val currentId = _state.value.currentTrack?.id
+            if (currentId != null && (ctrl.playbackState == Player.STATE_IDLE || ctrl.currentMediaItem?.mediaId != currentId)) {
                 loadAndPlayCurrent()
             } else {
                 if (ctrl.playbackState == Player.STATE_ENDED) {
@@ -269,18 +327,19 @@ object PlaybackManager {
 
         if (current.isRoaming) {
             if (current.currentIndex + 1 < size) {
-                _state.update { it.copy(currentIndex = current.currentIndex + 1, errorMsg = "") }
+                _state.update {
+                    it.copy(currentIndex = current.currentIndex + 1, lastSkipDirection = 1f, errorMsg = "")
+                }
                 loadAndPlayCurrent()
                 maybeAppendRoamingQueue()
             } else {
-                // 已在漫游队尾：直接拉取下一批新歌无缝续播
                 startRoaming(current.roamingScene)
             }
             return
         }
 
         val nextIdx = computeNextIndex(current, autoAdvance)
-        _state.update { it.copy(currentIndex = nextIdx, errorMsg = "") }
+        _state.update { it.copy(currentIndex = nextIdx, lastSkipDirection = 1f, errorMsg = "") }
         loadAndPlayCurrent()
     }
 
@@ -290,7 +349,7 @@ object PlaybackManager {
         if (size == 0) return
 
         val prevIdx = if (current.currentIndex <= 0) size - 1 else current.currentIndex - 1
-        _state.update { it.copy(currentIndex = prevIdx, errorMsg = "") }
+        _state.update { it.copy(currentIndex = prevIdx, lastSkipDirection = -1f, errorMsg = "") }
         loadAndPlayCurrent()
     }
 
@@ -313,6 +372,8 @@ object PlaybackManager {
 
     fun seekTo(positionMs: Long) {
         val ctrl = controller ?: return
+        val currentId = _state.value.currentTrack?.id ?: return
+        if (ctrl.currentMediaItem?.mediaId != currentId) return
         val maxDur = ctrl.duration.takeIf { it > 0L } ?: _state.value.durationMs
         val target = if (maxDur > 0L) positionMs.coerceIn(0L, maxDur) else positionMs.coerceAtLeast(0L)
         ctrl.seekTo(target)
@@ -321,9 +382,14 @@ object PlaybackManager {
 
     fun syncPosition() {
         val ctrl = controller ?: return
+        val currentTrackId = _state.value.currentTrack?.id.orEmpty()
+        // v6 防串台：未切到新曲目 mediaId 前禁止回写上一首进度
+        if (currentTrackId.isBlank() || ctrl.currentMediaItem?.mediaId != currentTrackId) {
+            return
+        }
+
         val pos = ctrl.currentPosition.coerceAtLeast(0L)
         val dur = ctrl.duration.takeIf { it > 0L } ?: _state.value.durationMs
-        val currentTrackId = _state.value.currentTrack?.id.orEmpty()
 
         _state.update {
             it.copy(
@@ -333,7 +399,7 @@ object PlaybackManager {
             )
         }
 
-        if (ctrl.isPlaying && pos >= 15_000L && currentTrackId.isNotBlank() && prefetchedForTrackId != currentTrackId) {
+        if (ctrl.isPlaying && pos >= 15_000L && prefetchedForTrackId != currentTrackId) {
             prefetchedForTrackId = currentTrackId
             triggerNextTrackPrefetch()
         }
@@ -457,35 +523,29 @@ object PlaybackManager {
         lyricsJob?.cancel()
         prefetchedForTrackId = ""
 
+        // v6 防串台：切歌瞬间立刻暂停旧曲，清空旧时间、旧音质、旧解码器信息
+        controller?.pause()
+
         val initialDurationMs = if (track.durationMs > 0L) track.durationMs else 0L
 
         _state.update {
             it.copy(
+                isPlaying = false,
                 isPreparing = true,
                 isBuffering = false,
                 positionMs = 0L,
                 durationMs = initialDurationMs,
                 audioInfo = null,
+                realSampleRateHz = 0,
+                realBitrateBps = 0,
+                audioDecoderLabel = "",
                 lyrics = emptyList(),
                 lyricsLoading = true,
                 errorMsg = "",
             )
         }
 
-        lyricsJob = scope.launch {
-            val lrcRes = withContext(Dispatchers.IO) {
-                NativeBridge.getLyrics(track.id)
-            }
-            if (_state.value.currentTrack?.id == track.id) {
-                _state.update {
-                    it.copy(
-                        lyrics = if (lrcRes.ok) lrcRes.lines else emptyList(),
-                        lyricsLoading = false,
-                    )
-                }
-            }
-        }
-
+        // 先启动音频取流（高优先级独占带宽），歌词紧随其后并行拉取
         prepareJob = scope.launch {
             val prepared = withContext(Dispatchers.IO) {
                 NativeBridge.prepareTrackAudio(track.id)
@@ -543,6 +603,20 @@ object PlaybackManager {
                 startMediaItemOnController(ctrl, mediaItem)
             } else {
                 pendingMediaItem = mediaItem
+            }
+        }
+
+        lyricsJob = scope.launch {
+            val lrcRes = withContext(Dispatchers.IO) {
+                NativeBridge.getLyrics(track.id)
+            }
+            if (_state.value.currentTrack?.id == track.id) {
+                _state.update {
+                    it.copy(
+                        lyrics = if (lrcRes.ok) lrcRes.lines else emptyList(),
+                        lyricsLoading = false,
+                    )
+                }
             }
         }
     }

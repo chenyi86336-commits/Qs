@@ -16,8 +16,10 @@ use crate::signer;
 const SESSION_FILE: &str = "qishui_session.json";
 const DEVICE_FILE: &str = "qishui_device.json";
 const PREFS_FILE: &str = "qishui_prefs.json";
+const LIKED_IDS_FILE: &str = "liked_ids.json";
 const AUDIO_CACHE_DIR: &str = "audio_cache";
 
+pub const CURRENT_PREFS_SCHEMA: u32 = 2;
 pub const MAX_AUDIO_CACHE_BYTES: u64 = 48 * 1024 * 1024;
 pub const TARGET_AUDIO_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -29,7 +31,9 @@ struct PersistedSession {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnginePrefs {
-    /// 默认 "high"（极高 HQ，4~6MB，1~2 秒快播）；可选 "auto" / "lossless" / "standard"
+    /// v6 新增：schema_version < 2 时一次性把旧版 "auto"(硬下无损) 迁移为 "high"(HQ 3-5MB)
+    pub schema_version: u32,
+    /// "high" | "standard" | "lossless" | "auto"
     pub quality: String,
     /// "dual" | "primary" | "community" | "off"
     pub signer_mode: String,
@@ -38,6 +42,7 @@ pub struct EnginePrefs {
 impl Default for EnginePrefs {
     fn default() -> Self {
         Self {
+            schema_version: CURRENT_PREFS_SCHEMA,
             quality: String::from("high"),
             signer_mode: String::from("dual"),
         }
@@ -68,7 +73,7 @@ pub fn init_engine(data_dir: &str) -> Result<&'static EngineState, String> {
     }
 
     let saved_cookie = load_cookie(&dir).unwrap_or_default();
-    let prefs = load_prefs(&dir);
+    let prefs = load_and_migrate_prefs(&dir);
     let device = load_or_create_device(&dir);
 
     let soda = Soda::new(saved_cookie);
@@ -126,14 +131,52 @@ pub fn save_prefs(data_dir: &Path, prefs: &EnginePrefs) -> Result<(), String> {
     fs::write(&path, text).map_err(|e| format!("写入偏好失败: {e}"))
 }
 
-fn load_prefs(data_dir: &Path) -> EnginePrefs {
+fn load_and_migrate_prefs(data_dir: &Path) -> EnginePrefs {
     let path = data_dir.join(PREFS_FILE);
     if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(parsed) = serde_json::from_str::<EnginePrefs>(&raw) {
+        if let Ok(mut parsed) = serde_json::from_str::<EnginePrefs>(&raw) {
+            if parsed.schema_version < CURRENT_PREFS_SCHEMA {
+                let q = parsed.quality.trim();
+                if q.is_empty() || q == "auto" {
+                    parsed.quality = String::from("high");
+                }
+                parsed.schema_version = CURRENT_PREFS_SCHEMA;
+                let _ = save_prefs(data_dir, &parsed);
+            }
             return parsed;
         }
     }
-    EnginePrefs::default()
+    let defaults = EnginePrefs::default();
+    let _ = save_prefs(data_dir, &defaults);
+    defaults
+}
+
+pub fn load_local_liked_ids(data_dir: &Path) -> Vec<String> {
+    let path = data_dir.join(LIKED_IDS_FILE);
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
+            return list;
+        }
+    }
+    Vec::new()
+}
+
+pub fn save_local_liked_ids(data_dir: &Path, ids: &[String]) {
+    if data_dir.as_os_str().is_empty() {
+        return;
+    }
+    let _ = fs::create_dir_all(data_dir);
+    let path = data_dir.join(LIKED_IDS_FILE);
+    if let Ok(text) = serde_json::to_string(ids) {
+        let _ = fs::write(&path, text);
+    }
+}
+
+pub fn clear_local_liked_ids(data_dir: &Path) {
+    if data_dir.as_os_str().is_empty() {
+        return;
+    }
+    let _ = fs::remove_file(data_dir.join(LIKED_IDS_FILE));
 }
 
 pub fn save_cookie(data_dir: &Path, cookie: &str) -> Result<(), String> {

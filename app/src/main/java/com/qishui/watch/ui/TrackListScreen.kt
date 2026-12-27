@@ -48,6 +48,7 @@ import com.qishui.watch.bridge.TrackItem
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.CachedPlaylistTracks
 import com.qishui.watch.state.LibraryStateStore
+import com.qishui.watch.state.LikedTrackStore
 import com.qishui.watch.ui.components.AccentBadge
 import com.qishui.watch.ui.components.CoverThumbnail
 import com.qishui.watch.ui.components.NowPlayingMiniCard
@@ -64,7 +65,7 @@ import kotlinx.coroutines.withContext
 fun TrackListScreen(
     playlist: PlaylistItem,
     currentPreset: ThemePreset,
-    onCoverColorExtracted: (Color) -> Unit,
+    onCoverColorExtracted: (Color, List<Color>) -> Unit,
     onPlayTrack: (List<TrackItem>, Int) -> Unit,
     onOpenPlayer: () -> Unit,
     onBack: () -> Unit,
@@ -103,10 +104,11 @@ fun TrackListScreen(
             playbackState.currentTrack == null &&
             playlistCoverBmp != null
         ) {
-            val seed = withContext(Dispatchers.Default) {
-                DynamicColorExtractor.extractSeedFromBitmap(playlistCoverBmp)
+            val (seed, pal) = withContext(Dispatchers.Default) {
+                val p = DynamicColorExtractor.extractSixColorPalette(playlistCoverBmp, ThemePreset.MINT_SODA.previewPrimary)
+                DynamicColorExtractor.normalizeAmoledAccent(p.first()) to p
             }
-            onCoverColorExtracted(seed)
+            onCoverColorExtracted(seed, pal)
         }
     }
 
@@ -144,6 +146,10 @@ fun TrackListScreen(
                         scrollOffset = listState.anchorItemScrollOffset,
                     ),
                 )
+                // 自然浏览「我喜欢的音乐」时零额外网络成本增量记录红心表
+                if (LibraryStateStore.isLikedPlaylist(playlist.id, playlist.name)) {
+                    LikedTrackStore.recordKnownLikedTracks(page.tracks)
+                }
             } else {
                 errorMsg = page.error.ifBlank { "拉取歌曲列表失败" }
             }
@@ -153,6 +159,8 @@ fun TrackListScreen(
     LaunchedEffect(playlist.id) {
         if (!cached.loaded) {
             loadPage(offset = 0, forceRefresh = false)
+        } else if (LibraryStateStore.isLikedPlaylist(playlist.id, playlist.name) && cached.tracks.isNotEmpty()) {
+            LikedTrackStore.recordKnownLikedTracks(cached.tracks)
         }
     }
 

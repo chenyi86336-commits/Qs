@@ -115,10 +115,7 @@ fun SearchScreen(
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
             ) {
-                Text(
-                    text = "返回",
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Text(text = "返回", fontWeight = FontWeight.SemiBold)
             }
         },
     ) { contentPadding ->

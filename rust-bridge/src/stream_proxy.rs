@@ -95,7 +95,9 @@ impl Write for ProgressFileWriter {
         let n = self.file.write(buf)?;
         self.written = self.written.saturating_add(n as u64);
         self.unflushed = self.unflushed.saturating_add(n as u64);
-        if self.unflushed >= 16_384 {
+        // 前 32KB 每 4KB 立刻刷盘唤醒 ExoPlayer，迅速拿到音频头建轨出声
+        let threshold = if self.written < 32_768 { 4_096 } else { 16_384 };
+        if self.unflushed >= threshold {
             let _ = self.file.flush();
             self.unflushed = 0;
             self.session.notify_bytes(self.written);
@@ -238,8 +240,13 @@ fn run_progressive_download(
         }
     };
 
-    let resp = match ureq::get(&info.url)
-        .timeout(Duration::from_secs(60))
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(6))
+        .timeout_read(Duration::from_secs(20))
+        .build();
+
+    let resp = match agent
+        .get(&info.url)
         .set("User-Agent", "Mozilla/5.0 (Linux; Android 14; WearOS)")
         .call()
     {
@@ -382,8 +389,8 @@ fn handle_http_client(
             Err(_) => return,
         };
         let mut waited_loops = 0u32;
-        while guard.bytes_written == 0 && !guard.finished && waited_loops < 120 {
-            match session.condvar.wait_timeout(guard, Duration::from_millis(250)) {
+        while guard.bytes_written == 0 && !guard.finished && waited_loops < 80 {
+            match session.condvar.wait_timeout(guard, Duration::from_millis(200)) {
                 Ok((g, _)) => guard = g,
                 Err(_) => return,
             }
@@ -473,7 +480,7 @@ fn handle_http_client(
                 Err(_) => return,
             };
             while pos >= guard.bytes_written && !guard.finished {
-                match session.condvar.wait_timeout(guard, Duration::from_millis(300)) {
+                match session.condvar.wait_timeout(guard, Duration::from_millis(200)) {
                     Ok((g, _)) => guard = g,
                     Err(_) => return,
                 }

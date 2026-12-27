@@ -53,7 +53,10 @@ object NativeBridge {
     ): String
 
     @JvmStatic
-    private external fun nativeGetLikedTrackIds(likedPlaylistId: String): String
+    private external fun nativeGetLikedTrackIds(syncRemote: Boolean): String
+
+    @JvmStatic
+    private external fun nativeMergeLocalLikedIds(idsJson: String): String
 
     @JvmStatic
     private external fun nativeSetTrackLiked(trackId: String, liked: Boolean): String
@@ -229,10 +232,10 @@ object NativeBridge {
         )
     }
 
-    fun getLikedTrackIds(likedPlaylistId: String = ""): TrackIdsResult {
+    fun getLikedTrackIds(syncRemote: Boolean = false): TrackIdsResult {
         loadError?.let { return TrackIdsResult(ok = false, error = "SO 未加载: $it") }
         return runCatching {
-            val json = JSONObject(nativeGetLikedTrackIds(likedPlaylistId))
+            val json = JSONObject(nativeGetLikedTrackIds(syncRemote))
             val arr = json.optJSONArray("ids") ?: JSONArray()
             val set = HashSet<String>(arr.length())
             for (i in 0 until arr.length()) {
@@ -246,6 +249,19 @@ object NativeBridge {
             )
         }.getOrElse { t ->
             TrackIdsResult(ok = false, error = "读取喜欢列表异常: ${t.message}")
+        }
+    }
+
+    fun mergeLocalLikedIds(ids: Collection<String>) {
+        if (loadError != null || ids.isEmpty()) return
+        runCatching {
+            val arr = JSONArray()
+            for (id in ids) {
+                if (id.isNotBlank()) arr.put(id.trim())
+            }
+            if (arr.length() > 0) {
+                nativeMergeLocalLikedIds(arr.toString())
+            }
         }
     }
 
@@ -332,6 +348,7 @@ object NativeBridge {
                 size = json.optLong("size", 0L),
                 isPreview = json.optBoolean("is_preview", false),
                 isLossless = json.optBoolean("is_lossless", false),
+                isDirect = json.optBoolean("is_direct", false),
                 note = json.optString("note", ""),
                 fromCache = json.optBoolean("from_cache", false),
                 error = json.optString("error", ""),

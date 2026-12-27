@@ -106,18 +106,27 @@ class MainActivity : ComponentActivity() {
         setContent {
             var currentPreset by remember { mutableStateOf(initialPreset) }
             var coverSeedColor by remember { mutableStateOf<Color?>(null) }
+            var coverFluidPalette by remember {
+                mutableStateOf(DynamicColorExtractor.buildSixColorsFromSeed(ThemePreset.MINT_SODA.previewPrimary))
+            }
 
             val playbackState by PlaybackManager.state.collectAsState()
             val playingCover = playbackState.currentTrack?.cover.orEmpty()
             LaunchedEffect(playingCover, currentPreset) {
-                if (currentPreset == ThemePreset.DYNAMIC_COVER && playingCover.isNotBlank()) {
+                if (playingCover.isNotBlank()) {
                     val bmp = CoverImageCache.loadBitmap(playingCover, 72)
                     if (bmp != null) {
-                        val seed = withContext(Dispatchers.Default) {
-                            DynamicColorExtractor.extractSeedFromBitmap(bmp)
+                        val (seed, sixPalette) = withContext(Dispatchers.Default) {
+                            val pal = DynamicColorExtractor.extractSixColorPalette(bmp, currentPreset.previewPrimary)
+                            DynamicColorExtractor.normalizeAmoledAccent(pal.first()) to pal
                         }
-                        coverSeedColor = seed
+                        coverFluidPalette = sixPalette
+                        if (currentPreset == ThemePreset.DYNAMIC_COVER) {
+                            coverSeedColor = seed
+                        }
                     }
+                } else {
+                    coverFluidPalette = DynamicColorExtractor.buildSixColorsFromSeed(currentPreset.previewPrimary)
                 }
             }
 
@@ -129,12 +138,17 @@ class MainActivity : ComponentActivity() {
                     dataDir = dataDir,
                     signShort = signShort,
                     currentPreset = currentPreset,
+                    fluidPalette = coverFluidPalette,
                     onSelectPreset = { newPreset ->
                         currentPreset = newPreset
                         ThemeStore.savePreset(this@MainActivity, newPreset)
+                        if (newPreset != ThemePreset.DYNAMIC_COVER) {
+                            coverFluidPalette = DynamicColorExtractor.buildSixColorsFromSeed(newPreset.previewPrimary)
+                        }
                     },
-                    onCoverColorExtracted = { color ->
+                    onCoverColorExtracted = { color, palette ->
                         coverSeedColor = color
+                        coverFluidPalette = palette
                     },
                 )
             }
@@ -147,8 +161,9 @@ private fun QishuiWatchApp(
     dataDir: String,
     signShort: String,
     currentPreset: ThemePreset,
+    fluidPalette: List<Color>,
     onSelectPreset: (ThemePreset) -> Unit,
-    onCoverColorExtracted: (Color) -> Unit,
+    onCoverColorExtracted: (Color, List<Color>) -> Unit,
 ) {
     var baseRoute by remember { mutableStateOf<BaseRoute>(BaseRoute.Boot) }
     var previousBaseRoute by remember { mutableStateOf<BaseRoute>(BaseRoute.Home) }
@@ -241,7 +256,7 @@ private fun QishuiWatchApp(
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
-                                    text = "正在启动流式内核...",
+                                    text = "正在启动极速内核...",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -394,6 +409,10 @@ private fun QishuiWatchApp(
                 exit = fadeOut(animationSpec = tween(160)),
             ) {
                 PlayerScreen(
+                    fluidPalette = fluidPalette,
+                    qualityKey = qualityKey,
+                    signerModeKey = signerModeKey,
+                    onQualityChanged = { newQ -> qualityKey = newQ },
                     onOpenQueue = { overlayMode = OverlayMode.QUEUE },
                     onOpenRoamingScenes = {
                         sceneReturnOverlay = OverlayMode.PLAYER

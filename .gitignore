@@ -1,19 +1,12 @@
-# Gradle & Android
 .gradle/
-build/
-app/build/
-dist/
+.idea/
 local.properties
 *.iml
-.idea/
-.cxx/
-
-# Generated Rust native libraries (built in CI)
-app/src/main/jniLibs/
-
-# Rust build output
+app/build/
+build/
 rust-bridge/target/
-
-# OS files
+app/src/main/jniLibs/
+*.apk
+*.aab
+*.zip
 .DS_Store
-Thumbs.db

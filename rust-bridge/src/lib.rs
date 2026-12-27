@@ -155,6 +155,7 @@ struct PrepareAudioPayload {
     size: i64,
     is_preview: bool,
     is_lossless: bool,
+    is_direct: bool,
     note: String,
     from_cache: bool,
     error: String,
@@ -251,7 +252,16 @@ fn sanitize_ext(format: &str) -> String {
     }
 }
 
-fn prepare_audio_internal(tid: &str) -> PrepareAudioPayload {
+fn normalize_https_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("https://{rest}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn prepare_audio_internal(tid: &str, allow_direct_play: bool) -> PrepareAudioPayload {
     let safe_id = sanitize_token(tid);
     if safe_id.is_empty() {
         return PrepareAudioPayload {
@@ -265,6 +275,7 @@ fn prepare_audio_internal(tid: &str) -> PrepareAudioPayload {
             size: 0,
             is_preview: false,
             is_lossless: false,
+            is_direct: false,
             note: String::new(),
             from_cache: false,
             error: String::from("无效曲目 ID"),
@@ -285,6 +296,7 @@ fn prepare_audio_internal(tid: &str) -> PrepareAudioPayload {
                 size: 0,
                 is_preview: false,
                 is_lossless: false,
+                is_direct: false,
                 note: String::new(),
                 from_cache: false,
                 error: err,
@@ -298,6 +310,7 @@ fn prepare_audio_internal(tid: &str) -> PrepareAudioPayload {
         .audio_cache_dir
         .join(format!("{cache_key}.meta.json"));
 
+    // 1. 本地已有完整解密缓存直接秒播
     if let Ok(raw_meta) = fs::read_to_string(&meta_path) {
         if let Ok(meta) = serde_json::from_str::<CachedTrackMeta>(&raw_meta) {
             let cached_file = engine.audio_cache_dir.join(&meta.file_name);
@@ -318,6 +331,7 @@ fn prepare_audio_internal(tid: &str) -> PrepareAudioPayload {
                     size: meta.size,
                     is_preview: meta.is_preview,
                     is_lossless: meta.is_lossless,
+                    is_direct: false,
                     note: meta.note,
                     from_cache: true,
                     error: String::new(),
@@ -348,6 +362,7 @@ fn prepare_audio_internal(tid: &str) -> PrepareAudioPayload {
                 size: 0,
                 is_preview: false,
                 is_lossless: false,
+                is_direct: false,
                 note: String::new(),
                 from_cache: false,
                 error: format!("解析音频流失败: {err}"),
@@ -365,6 +380,30 @@ fn prepare_audio_internal(tid: &str) -> PrepareAudioPayload {
         String::new()
     };
 
+    // 2. v6 提速改造：明文音频流（play_auth 为空）直接交由 ExoPlayer 原生 HTTPS 边下边播，免本地代理写盘中转
+    if allow_direct_play
+        && info.play_auth.trim().is_empty()
+        && info.url.trim().starts_with("http")
+    {
+        return PrepareAudioPayload {
+            ok: true,
+            track_id: tid.to_string(),
+            play_uri: normalize_https_url(&info.url),
+            format: ext,
+            quality: info.quality,
+            bitrate: info.bitrate,
+            duration_sec: info.duration,
+            size: info.size,
+            is_preview: info.is_preview,
+            is_lossless: lossless,
+            is_direct: true,
+            note: note_text,
+            from_cache: false,
+            error: String::new(),
+        };
+    }
+
+    // 3. 加密流走本地 127.0.0.1 4KB 首包快醒渐进解密代理
     match start_or_reuse_stream(
         cache_key,
         ext.clone(),
@@ -382,6 +421,7 @@ fn prepare_audio_internal(tid: &str) -> PrepareAudioPayload {
             size: info.size,
             is_preview: info.is_preview,
             is_lossless: lossless,
+            is_direct: false,
             note: note_text,
             from_cache: false,
             error: String::new(),
@@ -397,6 +437,7 @@ fn prepare_audio_internal(tid: &str) -> PrepareAudioPayload {
             size: 0,
             is_preview: false,
             is_lossless: false,
+            is_direct: false,
             note: String::new(),
             from_cache: false,
             error: err,
@@ -417,7 +458,7 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeHandshake
         pointer_bits: usize::BITS as usize,
         engine_version: env!("CARGO_PKG_VERSION"),
         data_dir: dir_str,
-        message: "32-bit libresoda v5 引擎就绪",
+        message: "32-bit libresoda v6 极速引擎就绪",
     };
     to_jstring(&mut env, payload)
 }
@@ -644,6 +685,7 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeLogout<'l
         Ok(engine) => {
             engine.soda.set_cookie("");
             state::clear_cookie(&engine.data_dir);
+            state::clear_local_liked_ids(&engine.data_dir);
             if let Ok(mut cache) = engine.playlist_cache.lock() {
                 cache.clear();
             }
@@ -960,35 +1002,34 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetPlayli
     to_jstring(&mut env, payload)
 }
 
+/// v6 极速改造：砍掉启动期 503 首全量扫描！
+/// 仅读取本地持久化 liked_ids.json + 单次轻量拉取最近 50 条收藏记录合并落盘。
 #[no_mangle]
 pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLikedTrackIds<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
-    liked_playlist_id: JString<'local>,
+    sync_remote: jboolean,
 ) -> jstring {
-    let pid = read_jstring(&mut env, &liked_playlist_id);
+    let do_remote = sync_remote == JNI_TRUE;
     let payload = match state::get_engine() {
         Ok(engine) => {
-            let mut id_set: HashSet<String> = HashSet::new();
+            let mut id_set: HashSet<String> = state::load_local_liked_ids(&engine.data_dir)
+                .into_iter()
+                .filter(|s| !s.trim().is_empty())
+                .collect();
 
-            if let Ok(items) = collected_items(&engine.soda, "", 50, &["track"]) {
-                for item in items {
-                    let id = item.id();
-                    if !id.trim().is_empty() {
-                        id_set.insert(id.trim().to_string());
-                    }
-                }
-            }
-
-            if !pid.trim().is_empty() {
-                let songs_res = fetch_playlist_detail_paged(&engine.soda, pid.trim())
-                    .map(|(_, songs)| songs)
-                    .or_else(|_| engine.soda.get_playlist_songs(pid.trim()));
-                if let Ok(songs) = songs_res {
-                    for s in songs.iter().take(500) {
-                        if !s.id.trim().is_empty() {
-                            id_set.insert(s.id.trim().to_string());
+            if do_remote {
+                if let Ok(items) = collected_items(&engine.soda, "", 50, &["track"]) {
+                    let mut changed = false;
+                    for item in items {
+                        let id = item.id().trim().to_string();
+                        if !id.is_empty() && id_set.insert(id) {
+                            changed = true;
                         }
+                    }
+                    if changed {
+                        let vec_ids: Vec<String> = id_set.iter().cloned().collect();
+                        state::save_local_liked_ids(&engine.data_dir, &vec_ids);
                     }
                 }
             }
@@ -1006,6 +1047,44 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeGetLikedT
         },
     };
 
+    to_jstring(&mut env, payload)
+}
+
+/// 增量持久化已知红心曲目 ID（在用户自然浏览「我喜欢的音乐」时零额外网络成本补齐本地表）
+#[no_mangle]
+pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeMergeLocalLikedIds<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    ids_json: JString<'local>,
+) -> jstring {
+    let raw = read_jstring(&mut env, &ids_json);
+    let incoming: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+    let payload = match state::get_engine() {
+        Ok(engine) => {
+            let mut id_set: HashSet<String> = state::load_local_liked_ids(&engine.data_dir)
+                .into_iter()
+                .collect();
+            let mut changed = false;
+            for id in incoming {
+                let t = id.trim().to_string();
+                if !t.is_empty() && id_set.insert(t) {
+                    changed = true;
+                }
+            }
+            if changed {
+                let merged: Vec<String> = id_set.into_iter().collect();
+                state::save_local_liked_ids(&engine.data_dir, &merged);
+            }
+            SimpleResult {
+                ok: true,
+                error: String::new(),
+            }
+        }
+        Err(err) => SimpleResult {
+            ok: false,
+            error: err,
+        },
+    };
     to_jstring(&mut env, payload)
 }
 
@@ -1030,17 +1109,30 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeSetTrackL
 
     let payload = match state::get_engine() {
         Ok(engine) => {
-            let media_ref = [MediaRef::track(tid.trim())];
+            let clean_id = tid.trim().to_string();
+            let media_ref = [MediaRef::track(&clean_id)];
             let res = if want_like {
                 collect_media(&engine.soda, &media_ref)
             } else {
                 uncollect_media(&engine.soda, &media_ref)
             };
             match res {
-                Ok(_) => SimpleResult {
-                    ok: true,
-                    error: String::new(),
-                },
+                Ok(_) => {
+                    let mut id_set: HashSet<String> = state::load_local_liked_ids(&engine.data_dir)
+                        .into_iter()
+                        .collect();
+                    if want_like {
+                        id_set.insert(clean_id);
+                    } else {
+                        id_set.remove(&clean_id);
+                    }
+                    let updated: Vec<String> = id_set.into_iter().collect();
+                    state::save_local_liked_ids(&engine.data_dir, &updated);
+                    SimpleResult {
+                        ok: true,
+                        error: String::new(),
+                    }
+                }
                 Err(err) => SimpleResult {
                     ok: false,
                     error: format!("红心同步失败: {err}"),
@@ -1143,7 +1235,7 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativePrepareTr
     track_id: JString<'local>,
 ) -> jstring {
     let tid = read_jstring(&mut env, &track_id);
-    let payload = prepare_audio_internal(&tid);
+    let payload = prepare_audio_internal(&tid, true);
     to_jstring(&mut env, payload)
 }
 
@@ -1154,7 +1246,7 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativePrefetchT
     track_id: JString<'local>,
 ) -> jstring {
     let tid = read_jstring(&mut env, &track_id);
-    let res = prepare_audio_internal(&tid);
+    let res = prepare_audio_internal(&tid, false);
     to_jstring(
         &mut env,
         SimpleResult {
@@ -1262,6 +1354,7 @@ pub extern "system" fn Java_com_qishui_watch_bridge_NativeBridge_nativeSetPrefer
     let payload = match state::get_engine() {
         Ok(engine) => {
             let updated = state::EnginePrefs {
+                schema_version: state::CURRENT_PREFS_SCHEMA,
                 quality: if q.trim().is_empty() {
                     String::from("high")
                 } else {

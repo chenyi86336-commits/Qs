@@ -14,8 +14,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 红心收藏内存表 + 乐观更新云端双向同步器：
- * 切歌 O(1) 判定红心状态，点击 0 延迟亮灯并异步同步至汽水云端，失败自动回滚。
+ * v6 轻量红心同步器：
+ * 1. 启动瞬间读本地 liked_ids.json（零网络阻塞），再异步发 1 次轻量请求拉取最近 50 条增量；
+ * 2. 彻底砍掉 503 首全量扫描；用户浏览「我喜欢的音乐」时零额外网络成本自动增量补全本地表；
+ * 3. 点击红心 0 延迟乐观亮灯 + 异步写云端，失败自动回滚。
  */
 object LikedTrackStore {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -26,17 +28,36 @@ object LikedTrackStore {
     private var warmedUp = false
 
     fun warmUp(playlists: List<PlaylistItem>) {
-        val likedPlId = LibraryStateStore.detectLikedPlaylistId(playlists)
-        if (warmedUp && likedPlId.isBlank()) return
+        LibraryStateStore.detectLikedPlaylistId(playlists)
+        if (warmedUp) return
         warmedUp = true
 
         scope.launch {
-            val res = withContext(Dispatchers.IO) {
-                NativeBridge.getLikedTrackIds(likedPlId)
+            // 第一步：零延迟加载本地持久化红心缓存
+            val local = withContext(Dispatchers.IO) {
+                NativeBridge.getLikedTrackIds(syncRemote = false)
             }
-            if (res.ok && res.ids.isNotEmpty()) {
-                _likedIds.update { it + res.ids }
+            if (local.ok && local.ids.isNotEmpty()) {
+                _likedIds.update { it + local.ids }
             }
+
+            // 第二步：单次轻量拉取最近 50 条收藏记录合并，不再全量扫描 503 首
+            val remote = withContext(Dispatchers.IO) {
+                NativeBridge.getLikedTrackIds(syncRemote = true)
+            }
+            if (remote.ok && remote.ids.isNotEmpty()) {
+                _likedIds.update { it + remote.ids }
+            }
+        }
+    }
+
+    fun recordKnownLikedTracks(tracks: List<TrackItem>) {
+        if (tracks.isEmpty()) return
+        val newIds = tracks.mapNotNull { it.id.trim().takeIf { s -> s.isNotEmpty() } }
+        if (newIds.isEmpty()) return
+        _likedIds.update { it + newIds }
+        scope.launch(Dispatchers.IO) {
+            NativeBridge.mergeLocalLikedIds(newIds)
         }
     }
 
@@ -50,13 +71,11 @@ object LikedTrackStore {
         val wasLiked = id in _likedIds.value
         val targetLiked = !wasLiked
 
-        // 1. 乐观更新：界面零延迟响应
         _likedIds.update { current ->
             if (targetLiked) current + id else current - id
         }
         onFeedback(if (targetLiked) "已加入我喜欢" else "已取消喜欢")
 
-        // 2. 异步写云端，失败自动回滚
         scope.launch {
             val res = withContext(Dispatchers.IO) {
                 NativeBridge.setTrackLiked(id, targetLiked)

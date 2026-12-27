@@ -48,13 +48,13 @@ private data class SignerOption(val key: String, val label: String)
 
 private val QUALITY_OPTIONS = listOf(
     QualityOption("high", "极高 HQ（推荐快播）"),
+    QualityOption("standard", "标准省流（弱网秒开）"),
+    QualityOption("lossless", "无损 FLAC（手动）"),
     QualityOption("auto", "自动最高"),
-    QualityOption("lossless", "无损 FLAC"),
-    QualityOption("standard", "标准省流"),
 )
 
 private val SIGNER_OPTIONS = listOf(
-    SignerOption("dual", "双公共节点（自动切换）"),
+    SignerOption("dual", "双节点 2.5s 熔断"),
     SignerOption("primary", "默认主节点"),
     SignerOption("community", "社区备用节点"),
     SignerOption("off", "关闭签名（仅基础）"),
@@ -87,7 +87,7 @@ fun SettingsScreen(
     }
 
     val currentQualityLabel = QUALITY_OPTIONS.firstOrNull { it.key == qualityKey }?.label ?: "极高 HQ"
-    val currentSignerLabel = SIGNER_OPTIONS.firstOrNull { it.key == signerModeKey }?.label ?: "双公共节点"
+    val currentSignerLabel = SIGNER_OPTIONS.firstOrNull { it.key == signerModeKey }?.label ?: "双节点 2.5s 熔断"
 
     ScreenScaffold(
         scrollState = listState,
@@ -106,10 +106,7 @@ fun SettingsScreen(
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
             ) {
-                Text(
-                    text = "返回",
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Text(text = "返回", fontWeight = FontWeight.SemiBold)
             }
         },
     ) { contentPadding ->
@@ -261,7 +258,7 @@ fun SettingsScreen(
 
             item {
                 val kernelText = listOf(
-                    "内核: libresoda v${engineInfo?.engineVersion ?: "0.5.0"} (流式+Float)",
+                    "内核: libresoda v${engineInfo?.engineVersion ?: "0.6.0"} (直连+熔断)",
                     "架构: ${engineInfo?.arch ?: "arm"} (${engineInfo?.pointerBits ?: 32}-bit)",
                     "签名: $signShort",
                 ).joinToString(separator = "\n")

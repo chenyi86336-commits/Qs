@@ -85,7 +85,7 @@ fun HomePlaylistScreen(
     onOpenThemePicker: () -> Unit,
     onOpenSettings: () -> Unit,
     onNeedRelogin: () -> Unit,
-    onCoverColorExtracted: (Color) -> Unit,
+    onCoverColorExtracted: (Color, List<Color>) -> Unit,
     onAccountUpdated: (AccountInfo) -> Unit,
 ) {
     val listState = rememberTransformingLazyColumnState(
@@ -96,7 +96,6 @@ fun HomePlaylistScreen(
     val scope = rememberCoroutineScope()
     val playbackState by PlaybackManager.state.collectAsState()
 
-    // 0 = 我的, 1 = 发现（精选电台 + 推荐歌单）
     var activeTab by remember { mutableIntStateOf(0) }
 
     var playlists by remember { mutableStateOf(LibraryStateStore.myPlaylists) }
@@ -223,10 +222,11 @@ fun HomePlaylistScreen(
             playbackState.currentTrack == null &&
             firstCoverBitmap != null
         ) {
-            val seed = withContext(Dispatchers.Default) {
-                DynamicColorExtractor.extractSeedFromBitmap(firstCoverBitmap)
+            val (seed, pal) = withContext(Dispatchers.Default) {
+                val p = DynamicColorExtractor.extractSixColorPalette(firstCoverBitmap, ThemePreset.MINT_SODA.previewPrimary)
+                DynamicColorExtractor.normalizeAmoledAccent(p.first()) to p
             }
-            onCoverColorExtracted(seed)
+            onCoverColorExtracted(seed, pal)
         }
     }
 
@@ -298,31 +298,17 @@ fun HomePlaylistScreen(
                 }
             }
 
-            // 顶部三胶囊：我的 | 发现 | 搜歌
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                 ) {
-                    HomeTabPill(
-                        label = "我的",
-                        selected = activeTab == 0,
-                        onClick = { activeTab = 0 },
-                    )
-                    HomeTabPill(
-                        label = "发现",
-                        selected = activeTab == 1,
-                        onClick = { activeTab = 1 },
-                    )
-                    HomeTabPill(
-                        label = "搜歌",
-                        selected = false,
-                        onClick = onOpenSearch,
-                    )
+                    HomeTabPill(label = "我的", selected = activeTab == 0, onClick = { activeTab = 0 })
+                    HomeTabPill(label = "发现", selected = activeTab == 1, onClick = { activeTab = 1 })
+                    HomeTabPill(label = "搜歌", selected = false, onClick = onOpenSearch)
                 }
             }
 
-            // 正在播放迷你控制卡片
             playbackState.currentTrack?.let { playingTrack ->
                 item {
                     NowPlayingMiniCard(
@@ -336,7 +322,6 @@ fun HomePlaylistScreen(
                 }
             }
 
-            // 首屏流光「私人漫游」Hero 卡片（我的 & 发现均置顶随时一键开听）
             item {
                 RoamingHeroCard(
                     scene = selectedRoamingScene,
@@ -506,7 +491,6 @@ fun HomePlaylistScreen(
                     }
                 }
             } else {
-                // 发现 Tab：精选电台 + 推荐歌单
                 if (loadingDiscover) {
                     item {
                         Box(
@@ -584,11 +568,7 @@ fun HomePlaylistScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    CoverThumbnail(
-                                        bitmap = coverBmp,
-                                        fallbackText = "≈",
-                                        size = 36.dp,
-                                    )
+                                    CoverThumbnail(bitmap = coverBmp, fallbackText = "≈", size = 36.dp)
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -641,11 +621,7 @@ fun HomePlaylistScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    CoverThumbnail(
-                                        bitmap = coverBmp,
-                                        fallbackText = "♪",
-                                        size = 36.dp,
-                                    )
+                                    CoverThumbnail(bitmap = coverBmp, fallbackText = "♪", size = 36.dp)
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -745,11 +721,7 @@ private fun RoamingHeroCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(pContainer, sContainer),
-                )
-            )
+            .background(Brush.horizontalGradient(colors = listOf(pContainer, sContainer)))
             .border(0.9.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
             .clickable(onClick = onPlayRoaming)
             .padding(horizontal = 10.dp, vertical = 9.dp),
@@ -762,12 +734,7 @@ private fun RoamingHeroCard(
                 .background(Color(0x33000000)),
             contentAlignment = Alignment.Center,
         ) {
-            MiniEqualizerBars(
-                isPlaying = isRoamingActive,
-                color = primary,
-                width = 14.dp,
-                height = 12.dp,
-            )
+            MiniEqualizerBars(isPlaying = isRoamingActive, color = primary, width = 14.dp, height = 12.dp)
         }
 
         Spacer(modifier = Modifier.width(8.dp))

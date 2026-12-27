@@ -13,17 +13,21 @@ import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 object CoverImageCache {
-    // 严格限制 2MB 缩略图缓存，保护 32 位 Wear OS 内存
+    // 严格限制 2MB 缩略图缓存 + 全 App 最多同时 2 张封面并发拉取，彻底杜绝抢占音频与歌词带宽
     private val cache = object : LruCache<String, Bitmap>(2 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
+    private val downloadGate = Semaphore(permits = 2)
 
     fun getCached(url: String): Bitmap? {
-        if (url.isBlank()) return null
-        return cache.get(url)
+        val normalized = normalizeUrl(url)
+        if (normalized.isBlank()) return null
+        return cache.get(normalized)
     }
 
     suspend fun loadBitmap(rawUrl: String, maxSizePx: Int = 96): Bitmap? {
@@ -32,54 +36,56 @@ object CoverImageCache {
 
         cache.get(normalized)?.let { return it }
 
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                val conn = (URL(normalized).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 6000
-                    readTimeout = 8000
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Android; WearOS)")
-                }
-                try {
-                    if (conn.responseCode !in 200..299) return@runCatching null
-                    val bytes = conn.inputStream.use { input ->
-                        val out = ByteArrayOutputStream()
-                        val buf = ByteArray(8192)
-                        var total = 0
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            total += read
-                            // 单张封面限制不超过 1.5MB，防止异常大图撑爆内存
-                            if (total > 1536 * 1024) return@runCatching null
-                            out.write(buf, 0, read)
+        return downloadGate.withPermit {
+            cache.get(normalized)?.let { return@withPermit it }
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn = (URL(normalized).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 4000
+                        readTimeout = 4000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "Mozilla/5.0 (Android; WearOS)")
+                    }
+                    try {
+                        if (conn.responseCode !in 200..299) return@runCatching null
+                        val bytes = conn.inputStream.use { input ->
+                            val out = ByteArrayOutputStream()
+                            val buf = ByteArray(8192)
+                            var total = 0
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                total += read
+                                if (total > 1536 * 1024) return@runCatching null
+                                out.write(buf, 0, read)
+                            }
+                            out.toByteArray()
                         }
-                        out.toByteArray()
-                    }
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
 
-                    var sample = 1
-                    while (bounds.outWidth / (sample * 2) >= maxSizePx &&
-                        bounds.outHeight / (sample * 2) >= maxSizePx
-                    ) {
-                        sample *= 2
-                    }
+                        var sample = 1
+                        while (bounds.outWidth / (sample * 2) >= maxSizePx &&
+                            bounds.outHeight / (sample * 2) >= maxSizePx
+                        ) {
+                            sample *= 2
+                        }
 
-                    val decodeOpts = BitmapFactory.Options().apply {
-                        inSampleSize = sample
-                        inPreferredConfig = Bitmap.Config.RGB_565
+                        val decodeOpts = BitmapFactory.Options().apply {
+                            inSampleSize = sample
+                            inPreferredConfig = Bitmap.Config.RGB_565
+                        }
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                        if (bmp != null) {
+                            cache.put(normalized, bmp)
+                        }
+                        bmp
+                    } finally {
+                        conn.disconnect()
                     }
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-                    if (bmp != null) {
-                        cache.put(normalized, bmp)
-                    }
-                    bmp
-                } finally {
-                    conn.disconnect()
-                }
-            }.getOrNull()
+                }.getOrNull()
+            }
         }
     }
 

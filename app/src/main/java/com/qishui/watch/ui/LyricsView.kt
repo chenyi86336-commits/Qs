@@ -3,13 +3,10 @@ package com.qishui.watch.ui
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -32,15 +29,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -51,14 +48,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import com.qishui.watch.bridge.LyricLine
-import com.qishui.watch.ui.components.FluidCoverBackground
 import com.qishui.watch.ui.components.QishuiLoadingRing
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -85,12 +80,12 @@ private fun buildFlowingLyricText(
     positionMs: Long,
     glowColor: Color,
 ): AnnotatedString {
-    val dimColor = Color(0x66DCEAE6)
+    val dimColor = Color(0x7AE0EAF2)
     val litColor = Color.White
     val activeGlow = Shadow(
-        color = glowColor.copy(alpha = 0.78f),
+        color = glowColor.copy(alpha = 0.65f),
         offset = Offset.Zero,
-        blurRadius = 11f,
+        blurRadius = 10f,
     )
 
     return buildAnnotatedString {
@@ -107,7 +102,7 @@ private fun buildFlowingLyricText(
                 val style = if (fraction > 0.35f) {
                     SpanStyle(color = color, fontWeight = FontWeight.Bold, shadow = activeGlow)
                 } else {
-                    SpanStyle(color = color, fontWeight = FontWeight.Medium)
+                    SpanStyle(color = color, fontWeight = FontWeight.SemiBold)
                 }
                 withStyle(style) {
                     append(word.text)
@@ -126,7 +121,7 @@ private fun buildFlowingLyricText(
                 val style = if (charFrac > 0.4f) {
                     SpanStyle(color = color, fontWeight = FontWeight.Bold, shadow = activeGlow)
                 } else {
-                    SpanStyle(color = color, fontWeight = FontWeight.Medium)
+                    SpanStyle(color = color, fontWeight = FontWeight.SemiBold)
                 }
                 withStyle(style) {
                     append(line.text[i])
@@ -136,21 +131,26 @@ private fun buildFlowingLyricText(
     }
 }
 
+/**
+ * 1:1 对标 WearRipple 居中纯净歌词页（Screenshot_20261227_121556_ripple.png）：
+ * - 修复 v5 因监听 isScrollInProgress 导致程序滚动锁死自己、当前句沉底的 Bug，改用 collectIsDraggedAsState 仅拦截真实手指拖拽！
+ * - 使用 BlendMode.DstIn 实现上下边缘纯净渐隐，移除重叠的顶部歌名与底部提示条，视野清爽通透。
+ */
 @Composable
-fun FullscreenLyricsView(
-    trackName: String,
+fun WearRippleLyricsPage(
     lyrics: List<LyricLine>,
     lyricsLoading: Boolean,
     isPlaying: Boolean,
+    isPageActive: Boolean,
     positionMs: Long,
-    durationMs: Long,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
-    onExitLyrics: () -> Unit,
 ) {
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
+
+    val isUserDragged by listState.interactionSource.collectIsDraggedAsState()
 
     val activeIndex = remember(lyrics, positionMs) {
         findActiveLyricIndex(lyrics, positionMs)
@@ -158,63 +158,51 @@ fun FullscreenLyricsView(
 
     var manualScrollUntilMs by remember { mutableLongStateOf(0L) }
     var manualActive by remember { mutableStateOf(false) }
-    var actionHint by remember { mutableStateOf("") }
 
-    LaunchedEffect(actionHint) {
-        if (actionHint.isNotBlank()) {
-            delay(1100L)
-            actionHint = ""
-        }
-    }
-
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
+    // 仅响应真实手指拖拽（绝不会被 animateScrollToItem 误触发！）
+    LaunchedEffect(isUserDragged) {
+        if (isUserDragged) {
             manualActive = true
             manualScrollUntilMs = System.currentTimeMillis() + 3000L
         } else if (manualActive) {
             val wait = (manualScrollUntilMs - System.currentTimeMillis()).coerceAtLeast(300L)
             delay(wait)
-            if (System.currentTimeMillis() >= manualScrollUntilMs && !listState.isScrollInProgress) {
+            if (System.currentTimeMillis() >= manualScrollUntilMs && !isUserDragged) {
                 manualActive = false
-                if (activeIndex >= 0 && activeIndex < lyrics.size) {
+                if (activeIndex in lyrics.indices) {
                     listState.animateScrollToItem(index = activeIndex, scrollOffset = 0)
                 }
             }
         }
     }
 
-    LaunchedEffect(activeIndex, lyrics.size) {
-        if (!manualActive && activeIndex >= 0 && activeIndex < lyrics.size) {
+    // 当前句变化或切入歌词页时，精准平滑锚定至圆屏黄金居中区
+    LaunchedEffect(activeIndex, lyrics.size, isPageActive) {
+        if (!manualActive && activeIndex in lyrics.indices) {
             listState.animateScrollToItem(index = activeIndex, scrollOffset = 0)
         }
     }
 
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
+    LaunchedEffect(isPageActive) {
+        if (isPageActive) {
+            runCatching { focusRequester.requestFocus() }
+        }
     }
 
-    val progress = if (durationMs > 0L) {
-        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
     val primaryColor = MaterialTheme.colorScheme.primary
-    val secondaryColor = MaterialTheme.colorScheme.secondary
-    val tertiaryColor = MaterialTheme.colorScheme.tertiary
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
             .onRotaryScrollEvent { event ->
                 manualActive = true
                 manualScrollUntilMs = System.currentTimeMillis() + 3000L
                 scope.launch {
                     listState.scrollBy(event.verticalScrollPixels)
                     delay(3050L)
-                    if (System.currentTimeMillis() >= manualScrollUntilMs && !listState.isScrollInProgress) {
+                    if (System.currentTimeMillis() >= manualScrollUntilMs && !isUserDragged) {
                         manualActive = false
-                        if (activeIndex >= 0 && activeIndex < lyrics.size) {
+                        if (activeIndex in lyrics.indices) {
                             listState.animateScrollToItem(index = activeIndex, scrollOffset = 0)
                         }
                     }
@@ -224,65 +212,22 @@ fun FullscreenLyricsView(
             .focusRequester(focusRequester)
             .focusable(),
     ) {
-        FluidCoverBackground(
-            primary = primaryColor.copy(alpha = 0.65f),
-            secondary = secondaryColor.copy(alpha = 0.55f),
-            tertiary = tertiaryColor.copy(alpha = 0.50f),
-            isPlaying = isPlaying,
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0x9E000000)),
-        )
-
-        val verticalSpacer = maxHeight * 0.42f
-        val horizontalSafePadding = maxWidth * 0.14f
-
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 2.dp.toPx()
-            val inset = 5.dp.toPx()
-            val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
-            drawArc(
-                color = Color(0x33FFFFFF),
-                startAngle = -60f,
-                sweepAngle = 300f,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-            )
-            if (progress > 0f) {
-                drawArc(
-                    color = primaryColor,
-                    startAngle = -60f,
-                    sweepAngle = 300f * progress,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = arcSize,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                )
-            }
-        }
+        val topPadding = maxHeight * 0.39f
+        val bottomPadding = maxHeight * 0.44f
+        val horizontalSafePadding = maxWidth * 0.11f
 
         if (lyricsLoading) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onExitLyrics,
-                    ),
+                modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     QishuiLoadingRing(size = 24.dp)
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "同步逐字歌词...",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = "同步歌词中...",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 11.sp,
                     )
                 }
             }
@@ -291,45 +236,45 @@ fun FullscreenLyricsView(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
-                        detectTapGestures(
-                            onTap = { onExitLyrics() },
-                            onDoubleTap = {
-                                onTogglePlayPause()
-                                actionHint = if (isPlaying) "已暂停" else "继续播放"
-                            },
-                        )
+                        detectTapGestures(onDoubleTap = { onTogglePlayPause() })
                     }
                     .padding(horizontal = horizontalSafePadding),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "纯音乐，请欣赏",
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "单击返回 · 双击播停",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp,
-                        textAlign = TextAlign.Center,
-                    )
-                }
+                Text(
+                    text = "纯音乐，请欣赏",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                )
             }
         } else {
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(
-                    top = verticalSpacer,
-                    bottom = verticalSpacer,
+                    top = topPadding,
+                    bottom = bottomPadding,
                     start = horizontalSafePadding,
                     end = horizontalSafePadding,
                 ),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        // 对标 WearRipple：BlendMode.DstIn 纯净上下边缘渐隐，不叠加脏黑块
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.00f to Color.Transparent,
+                                0.17f to Color.Black,
+                                0.83f to Color.Black,
+                                1.00f to Color.Transparent,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
             ) {
                 itemsIndexed(
                     items = lyrics,
@@ -338,13 +283,14 @@ fun FullscreenLyricsView(
                     val isCurrent = index == activeIndex
                     val distance = kotlin.math.abs(index - activeIndex)
                     val dimAlpha = when {
-                        isCurrent -> 1f
-                        distance == 1 -> 0.46f
-                        else -> 0.22f
+                        isCurrent -> 1.0f
+                        distance == 1 -> 0.42f
+                        distance == 2 -> 0.24f
+                        else -> 0.14f
                     }
 
                     val targetScale by animateFloatAsState(
-                        targetValue = if (isCurrent) 1.07f else 0.96f,
+                        targetValue = if (isCurrent) 1.05f else 0.94f,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
                             stiffness = Spring.StiffnessLow,
@@ -361,8 +307,8 @@ fun FullscreenLyricsView(
                         Text(
                             text = flowing,
                             style = TextStyle(
-                                fontSize = 15.sp,
-                                lineHeight = 21.sp,
+                                fontSize = 16.sp,
+                                lineHeight = 22.sp,
                                 textAlign = TextAlign.Center,
                             ),
                             modifier = Modifier
@@ -373,22 +319,18 @@ fun FullscreenLyricsView(
                                 }
                                 .pointerInput(line.timeMs, isPlaying) {
                                     detectTapGestures(
-                                        onTap = { onExitLyrics() },
-                                        onDoubleTap = {
-                                            onTogglePlayPause()
-                                            actionHint = if (isPlaying) "已暂停" else "继续播放"
-                                        },
+                                        onDoubleTap = { onTogglePlayPause() },
                                     )
                                 }
-                                .padding(vertical = 7.dp),
+                                .padding(vertical = 8.dp),
                         )
                     } else {
                         Text(
                             text = line.text,
-                            color = Color.White.copy(alpha = dimAlpha),
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            fontWeight = FontWeight.Normal,
+                            color = Color(0xFFD8E4EE).copy(alpha = dimAlpha),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -402,70 +344,14 @@ fun FullscreenLyricsView(
                                             manualActive = false
                                             onSeekTo(line.timeMs)
                                         },
-                                        onDoubleTap = {
-                                            onTogglePlayPause()
-                                            actionHint = if (isPlaying) "已暂停" else "继续播放"
-                                        },
+                                        onDoubleTap = { onTogglePlayPause() },
                                     )
                                 }
-                                .padding(vertical = 5.dp),
+                                .padding(vertical = 6.dp),
                         )
                     }
                 }
             }
-        }
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(maxHeight * 0.23f)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color.Black, Color(0xCC000000), Color.Transparent),
-                    )
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onExitLyrics,
-                ),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            Text(
-                text = actionHint.ifBlank { trackName },
-                color = if (actionHint.isNotBlank()) primaryColor else Color.White.copy(alpha = 0.65f),
-                fontSize = 10.sp,
-                fontWeight = if (actionHint.isNotBlank()) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 8.dp, start = 36.dp, end = 36.dp),
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(maxHeight * 0.20f)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color(0xCC000000), Color.Black),
-                    )
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onExitLyrics,
-                ),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            Text(
-                text = if (manualActive) "表圈翻词 · 单击跳播 · 双击播停" else "双击播停 · 轻触返回",
-                color = primaryColor.copy(alpha = 0.78f),
-                fontSize = 9.sp,
-                modifier = Modifier.padding(top = 10.dp),
-            )
         }
     }
 }

@@ -135,7 +135,6 @@ pub fn fetch_roaming_songs(
     }
     let body = Value::Object(body_map);
 
-    // 1. 主路径：/luna/pc/feed/song-tab（汽水私人漫游核心推荐流）
     let mut primary_err = String::new();
     match soda.fetch_feed_song_tab(&body) {
         Ok(val) => {
@@ -147,7 +146,6 @@ pub fn fetch_roaming_songs(
         Err(e) => primary_err = format!("{e}"),
     }
 
-    // 2. 备路径 A：/luna/pc/feed/radio/tracks（电台场景曲目接口）
     if scene_mode_id > 0 || !sub_queue_type.trim().is_empty() {
         let radio_body = json!({
             "scene_mode_id": scene_mode_id,
@@ -163,7 +161,6 @@ pub fn fetch_roaming_songs(
         }
     }
 
-    // 3. 备路径 B：从精选电台或推荐歌单中抽取未播过的推荐曲目，确保漫游随时可用
     let fallback_playlists = fetch_discover_radios(soda)
         .ok()
         .filter(|list| !list.is_empty())
@@ -261,7 +258,6 @@ fn try_parse_track_obj(val: &Value) -> Option<Song> {
         .filter(|s| !s.is_empty())?
         .to_string();
 
-    // 至少包含 artists / artist / album / duration 之一，排除歌单或用户对象误识别
     let has_music_meta = obj.contains_key("artists")
         || obj.contains_key("artist")
         || obj.contains_key("album")
@@ -290,10 +286,7 @@ fn try_parse_track_obj(val: &Value) -> Option<Song> {
     let is_vip = obj
         .get("is_vip")
         .and_then(|v| v.as_bool())
-        .or_else(|| {
-            obj.get("only_vip_playable")
-                .and_then(|v| v.as_bool())
-        })
+        .or_else(|| obj.get("only_vip_playable").and_then(|v| v.as_bool()))
         .unwrap_or(false);
 
     Some(Song {
@@ -361,9 +354,19 @@ fn extract_cover_url(obj: &serde_json::Map<String, Value>) -> Option<String> {
             }
             if let Some(img_obj) = v.as_object() {
                 if let Some(urls) = img_obj.get("urls").and_then(|u| u.as_array()) {
-                    if let Some(first) = urls.iter().filter_map(|x| x.as_str()).find(|s| !s.trim().is_empty()) {
+                    if let Some(first) = urls
+                        .iter()
+                        .filter_map(|x| x.as_str())
+                        .find(|s| !s.trim().is_empty())
+                    {
                         let uri = img_obj.get("uri").and_then(|u| u.as_str()).unwrap_or_default();
-                        if first.contains("~tplv") || uri.is_empty() || first.ends_with(".jpeg") || first.ends_with(".jpg") || first.ends_with(".png") || first.ends_with(".webp") {
+                        if first.contains("~tplv")
+                            || uri.is_empty()
+                            || first.ends_with(".jpeg")
+                            || first.ends_with(".jpg")
+                            || first.ends_with(".png")
+                            || first.ends_with(".webp")
+                        {
                             return Some(first.trim().to_string());
                         }
                         let prefix = img_obj
