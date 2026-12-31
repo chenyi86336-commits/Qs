@@ -46,23 +46,25 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -75,9 +77,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
-import androidx.wear.compose.material3.ButtonDefaults
-import androidx.wear.compose.material3.EdgeButton
-import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
@@ -88,13 +88,11 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.LyricLine
 import com.qishui.watch.state.LyricsSettingsStore
 import com.qishui.watch.state.WearLyricFontSize
-import com.qishui.watch.state.WearLyricsSettings
-import com.qishui.watch.ui.components.AmbientBackdropCanvas
-import com.qishui.watch.ui.components.QishuiLoadingRing
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListSubHeader
 import com.qishui.watch.ui.components.WearM3RadioRow
 import com.qishui.watch.ui.components.WearM3SwitchRow
+import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
 import kotlin.math.abs
 import kotlin.math.sin
 import kotlinx.coroutines.delay
@@ -125,14 +123,14 @@ private fun buildLyricHighlightText(
 ): AnnotatedString {
     val unlitColor = Color(0x62FFFFFF)
     val activeGlow = Shadow(
-        color = litColor.copy(alpha = 0.65f),
+        color = litColor.copy(alpha = 0.58f),
         offset = Offset.Zero,
-        blurRadius = 12f,
+        blurRadius = 11f,
     )
     val settledGlow = Shadow(
-        color = litColor.copy(alpha = 0.30f),
+        color = litColor.copy(alpha = 0.28f),
         offset = Offset.Zero,
-        blurRadius = 7f,
+        blurRadius = 6f,
     )
 
     return buildAnnotatedString {
@@ -250,6 +248,7 @@ fun WearRippleLyricsPage(
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val isUserDragged by listState.interactionSource.collectIsDraggedAsState()
     val scheme = MaterialTheme.colorScheme
 
@@ -266,7 +265,7 @@ fun WearRippleLyricsPage(
     LaunchedEffect(isUserDragged) {
         if (isUserDragged) {
             manualActive = true
-            manualScrollUntilMs = System.currentTimeMillis() + 2600L
+            manualScrollUntilMs = System.currentTimeMillis() + 2500L
         } else if (manualActive) {
             val wait = (manualScrollUntilMs - System.currentTimeMillis()).coerceAtLeast(300L)
             delay(wait)
@@ -300,10 +299,10 @@ fun WearRippleLyricsPage(
             .fillMaxSize()
             .onRotaryScrollEvent { event ->
                 manualActive = true
-                manualScrollUntilMs = System.currentTimeMillis() + 2600L
+                manualScrollUntilMs = System.currentTimeMillis() + 2500L
                 scope.launch {
                     listState.scrollBy(event.verticalScrollPixels)
-                    delay(2650L)
+                    delay(2550L)
                     if (System.currentTimeMillis() >= manualScrollUntilMs && !isUserDragged) {
                         manualActive = false
                         if (activeIndex in lyrics.indices) {
@@ -320,30 +319,24 @@ fun WearRippleLyricsPage(
             },
     ) {
         val viewportHeight = maxHeight
-        val topFocusPadding = (viewportHeight * 0.36f).coerceAtLeast(58.dp)
+        val topFocusPadding = (viewportHeight * 0.36f).coerceAtLeast(56.dp)
         val bottomFocusPadding = (viewportHeight * 0.44f).coerceAtLeast(72.dp)
 
         if (lyricsLoading) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    QishuiLoadingRing(size = 24.dp, color = scheme.primary)
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "正在加载歌词...",
+                        style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
                     )
                 }
             }
         } else if (lyrics.isEmpty()) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 26.dp),
+                modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -351,16 +344,15 @@ fun WearRippleLyricsPage(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "纯音乐或暂无歌词",
+                        style = MaterialTheme.typography.titleSmall,
                         color = scheme.onSurface,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = "双击屏幕暂停 / 播放",
+                        style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
-                        fontSize = 10.sp,
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -371,10 +363,10 @@ fun WearRippleLyricsPage(
                 contentPadding = PaddingValues(
                     top = topFocusPadding,
                     bottom = bottomFocusPadding,
-                    start = 20.dp,
-                    end = 20.dp,
+                    start = 18.dp,
+                    end = 18.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
@@ -429,8 +421,8 @@ fun WearRippleLyricsPage(
                     }
                     val targetBlurDp = when {
                         !settings.focusBlur || isActive || manualActive || isUserDragged -> 0.dp
-                        distance == 1 -> 0.7.dp
-                        distance == 2 -> 1.8.dp
+                        distance == 1 -> 0.8.dp
+                        distance == 2 -> 1.9.dp
                         else -> 3.0.dp
                     }
 
@@ -449,12 +441,7 @@ fun WearRippleLyricsPage(
                         animationSpec = tween(durationMillis = 260),
                         label = "lrc_blur_$index",
                     )
-
-                    val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && animBlur > 0.1.dp) {
-                        Modifier.blur(animBlur)
-                    } else {
-                        Modifier
-                    }
+                    val blurPx = with(density) { animBlur.toPx() }
 
                     Box(
                         modifier = Modifier
@@ -464,8 +451,10 @@ fun WearRippleLyricsPage(
                                 scaleX = animScale
                                 scaleY = animScale
                                 alpha = animAlpha
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurPx > 0.5f) {
+                                    renderEffect = BlurEffect(blurPx, blurPx, TileMode.Decal)
+                                }
                             }
-                            .then(blurModifier)
                             .pointerInput(line.timeMs, settings.tapToSeek) {
                                 detectTapGestures(
                                     onTap = {
@@ -534,7 +523,7 @@ fun WearRippleLyricsPage(
 }
 
 /**
- * 1:1 复刻 lx-music-compose `WearLyricsSettingsScreen`
+ * 1:1 复刻 lx-music-compose `WearLyricsSettingsScreen`（原生 SwitchButton + RadioButton + ListSubHeader）
  */
 @Composable
 fun LyricsSettingsScreen(
@@ -543,35 +532,17 @@ fun LyricsSettingsScreen(
     val settings by LyricsSettingsStore.state.collectAsState()
     val listState = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
-    val scheme = MaterialTheme.colorScheme
 
-    WatchSwipeDismissContainer(
-        edgeOnly = false,
-        onDismiss = onBack,
-    ) {
-        Box(modifier = Modifier.fillMaxSize().background(scheme.background)) {
-            AmbientBackdropCanvas(accentColor = scheme.primary, intensity = 0.55f)
+    WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            WearPageSurfaceBackdrop()
 
-            ScreenScaffold(
-                scrollState = listState,
-                contentPadding = PaddingValues(top = 36.dp, start = 10.dp, end = 10.dp, bottom = 18.dp),
-                edgeButton = {
-                    EdgeButton(
-                        onClick = onBack,
-                        buttonSize = EdgeButtonSize.Small,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = scheme.primary,
-                            contentColor = scheme.onPrimary,
-                        ),
-                    ) {
-                        Text(text = "完成", fontWeight = FontWeight.SemiBold)
-                    }
-                },
-            ) { contentPadding ->
+            ScreenScaffold(scrollState = listState) { contentPadding ->
                 TransformingLazyColumn(
                     state = listState,
                     contentPadding = contentPadding,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item {
@@ -579,14 +550,13 @@ fun LyricsSettingsScreen(
                             modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
                         ) {
-                            Text(text = "歌词显示设置", color = scheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text(text = "歌词设置")
                         }
                     }
 
                     item {
                         WearM3SwitchRow(
                             label = "逐字高亮",
-                            secondaryLabel = if (settings.wordHighlight) "已开启卡拉OK逐字渲染" else "整行主题色高亮",
                             checked = settings.wordHighlight,
                             onCheckedChange = { v -> LyricsSettingsStore.update { it.copy(wordHighlight = v) } },
                             transformation = SurfaceTransformation(spec),
@@ -618,7 +588,6 @@ fun LyricsSettingsScreen(
                     item {
                         WearM3SwitchRow(
                             label = "景深模糊",
-                            secondaryLabel = "非当前行按距离虚化聚焦",
                             checked = settings.focusBlur,
                             onCheckedChange = { v -> LyricsSettingsStore.update { it.copy(focusBlur = v) } },
                             transformation = SurfaceTransformation(spec),
@@ -629,7 +598,6 @@ fun LyricsSettingsScreen(
                     item {
                         WearM3SwitchRow(
                             label = "居中对齐",
-                            secondaryLabel = if (settings.centerAlign) "圆屏对称居中（LX风格）" else "左对齐（Apple Music风格）",
                             checked = settings.centerAlign,
                             onCheckedChange = { v -> LyricsSettingsStore.update { it.copy(centerAlign = v) } },
                             transformation = SurfaceTransformation(spec),
@@ -647,7 +615,7 @@ fun LyricsSettingsScreen(
                         )
                     }
 
-                    item { WearM3ListSubHeader(title = "歌词字号") }
+                    item { WearM3ListSubHeader(title = "歌词字号", transformation = SurfaceTransformation(spec)) }
 
                     for (opt in WearLyricFontSize.entries) {
                         item(key = "font_${opt.id}") {

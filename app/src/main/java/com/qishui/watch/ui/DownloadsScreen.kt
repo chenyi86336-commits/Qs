@@ -1,14 +1,12 @@
 package com.qishui.watch.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -16,15 +14,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.ListHeader
@@ -37,10 +33,9 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.TrackItem
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.DownloadManager
-import com.qishui.watch.ui.components.AmbientBackdropCanvas
-import com.qishui.watch.ui.components.QishuiLoadingRing
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListButton
+import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
 import com.qishui.watch.ui.components.WearSwipeActionRow
 import com.qishui.watch.ui.components.WearTrackRow
 
@@ -55,36 +50,29 @@ fun DownloadsScreen(
     val dlState by DownloadManager.state.collectAsState()
     val playback by PlaybackManager.state.collectAsState()
 
-    LaunchedEffect(Unit) {
-        DownloadManager.refresh()
-    }
-
+    LaunchedEffect(Unit) { DownloadManager.refresh() }
     val trackItems = remember(dlState.tracks) { dlState.tracks.map { it.toTrackItem() } }
 
-    WatchSwipeDismissContainer(
-        edgeOnly = false,
-        onDismiss = onBack,
-    ) {
-        Box(modifier = Modifier.fillMaxSize().background(scheme.background)) {
-            AmbientBackdropCanvas(accentColor = scheme.primary, intensity = 0.55f)
+    WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            WearPageSurfaceBackdrop()
 
             ScreenScaffold(
                 scrollState = listState,
-                contentPadding = PaddingValues(top = 36.dp, start = 10.dp, end = 10.dp, bottom = 18.dp),
-                edgeButton = {
-                    EdgeButton(
-                        onClick = {
-                            if (trackItems.isNotEmpty()) onPlayTrack(trackItems, 0) else onBack()
-                        },
-                        buttonSize = EdgeButtonSize.Small,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = scheme.primary,
-                            contentColor = scheme.onPrimary,
-                        ),
-                    ) {
-                        Text(text = if (trackItems.isNotEmpty()) "播放全部" else "返回", fontWeight = FontWeight.SemiBold)
+                edgeButton = if (trackItems.isNotEmpty()) {
+                    {
+                        EdgeButton(
+                            onClick = { onPlayTrack(trackItems, 0) },
+                            buttonSize = EdgeButtonSize.Small,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = scheme.primary,
+                                contentColor = scheme.onPrimary,
+                            ),
+                        ) {
+                            Text(text = "播放全部")
+                        }
                     }
-                },
+                } else null,
             ) { contentPadding ->
                 TransformingLazyColumn(
                     state = listState,
@@ -99,11 +87,11 @@ fun DownloadsScreen(
                             transformation = SurfaceTransformation(spec),
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(text = "离线下载", color = scheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text(text = "离线下载")
                                 Text(
                                     text = "${dlState.tracks.size} 首 · ${dlState.formattedTotalSize()}",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = scheme.onSurfaceVariant,
-                                    fontSize = 10.sp,
                                 )
                             }
                         }
@@ -113,12 +101,12 @@ fun DownloadsScreen(
                         item {
                             WearM3ListButton(
                                 label = dlState.statusNote.ifBlank { "正在下载..." },
-                                secondaryLabel = if (dlState.queuedIds.isNotEmpty()) "剩余 ${dlState.queuedIds.size} 首" else "请保持网络畅通",
+                                secondaryLabel = if (dlState.queuedIds.isNotEmpty()) "队列剩余 ${dlState.queuedIds.size} 首" else null,
                                 highlighted = true,
                                 onClick = {},
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { QishuiLoadingRing(size = 16.dp, strokeWidth = 2.dp, color = scheme.primary) },
+                                leadingIcon = { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) },
                             )
                         }
                     }
@@ -126,9 +114,9 @@ fun DownloadsScreen(
                     if (dlState.tracks.isEmpty()) {
                         item {
                             Text(
-                                text = "暂无离线曲目\n在播控页点右下角「···」即可离线保存当前歌曲",
+                                text = "暂无离线曲目\n播控页上滑或点「···」即可离线保存",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
-                                fontSize = 11.sp,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
                             )

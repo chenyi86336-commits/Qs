@@ -12,7 +12,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -22,16 +21,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,10 +40,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -59,27 +51,17 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
+import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.MaterialTheme
-import androidx.wear.compose.material3.Text
-import java.util.Calendar
 import kotlin.math.abs
 import kotlin.math.max
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 1:1 复刻 lx-music-compose / Horologist Wear MD3 Expressive 横向弹性挤压三键控制组（196×70dp）：
- * - 左切歌 / 居中动态形变带进度弧播放键 / 右切歌
- * - 点击任意按钮时，按下按钮宽度弹性扩张，相邻按钮平滑退让挤压，手感完全对齐原生 Wear OS 6/7 媒体控件
+ * 1:1 复刻 lx-music-compose / Horologist `AnimatedMediaControlButtons`（196×70dp 横向弹性挤压三键组）
  */
 @Composable
 fun LxExpressiveMediaControls(
@@ -156,16 +138,13 @@ fun LxExpressiveMediaControls(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Left: Previous
         Box(
             modifier = Modifier
                 .weight(prevWeight)
                 .fillMaxHeight()
                 .padding(vertical = 8.dp)
                 .clip(RoundedCornerShape(50))
-                .background(
-                    if (prevPressed) scheme.surfaceContainerHigh else scheme.surfaceContainer.copy(alpha = 0.78f)
-                )
+                .background(if (prevPressed) scheme.surfaceContainerHigh else scheme.surfaceContainer.copy(alpha = 0.85f))
                 .clickable(
                     interactionSource = prevSource,
                     indication = null,
@@ -183,7 +162,6 @@ fun LxExpressiveMediaControls(
             )
         }
 
-        // Middle: Expressive Play/Pause + Circular Progress Ring
         Box(
             modifier = Modifier
                 .weight(midWeight)
@@ -208,7 +186,6 @@ fun LxExpressiveMediaControls(
                 val ringTopLeft = Offset(center.x - ringDia / 2f, center.y - ringDia / 2f)
                 val ringSize = Size(ringDia, ringDia)
 
-                // Outer track
                 drawArc(
                     color = scheme.onSurface.copy(alpha = 0.16f),
                     startAngle = -90f,
@@ -240,7 +217,6 @@ fun LxExpressiveMediaControls(
                     )
                 }
 
-                // Inner expressive morph button (Circle when paused -> Squircle when playing)
                 val pad = 6.dp.toPx()
                 val btnW = (size.width - pad * 2f).coerceAtLeast(minSide * 0.70f)
                 val btnH = (minSide - pad * 2f).coerceAtLeast(minSide * 0.70f)
@@ -261,11 +237,9 @@ fun LxExpressiveMediaControls(
             }
 
             if (isLoading) {
-                QishuiLoadingRing(
-                    size = 22.dp,
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
                     strokeWidth = 2.6.dp,
-                    color = scheme.onPrimary,
-                    trackColor = scheme.onPrimary.copy(alpha = 0.22f),
                 )
             } else {
                 MorphingPlayPauseIcon(
@@ -276,16 +250,13 @@ fun LxExpressiveMediaControls(
             }
         }
 
-        // Right: Next
         Box(
             modifier = Modifier
                 .weight(nextWeight)
                 .fillMaxHeight()
                 .padding(vertical = 8.dp)
                 .clip(RoundedCornerShape(50))
-                .background(
-                    if (nextPressed) scheme.surfaceContainerHigh else scheme.surfaceContainer.copy(alpha = 0.78f)
-                )
+                .background(if (nextPressed) scheme.surfaceContainerHigh else scheme.surfaceContainer.copy(alpha = 0.85f))
                 .clickable(
                     interactionSource = nextSource,
                     indication = null,
@@ -430,80 +401,14 @@ fun WatchSwipeDismissContainer(
 }
 
 @Composable
-fun WatchFloatingClock(
-    isPlayerOverlay: Boolean,
-    showPullHandle: Boolean = false,
-) {
-    var timeText by remember { mutableStateOf(formatCurrentClock()) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                timeText = formatCurrentClock()
-                delay(10_000L)
-            }
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (!isPlayerOverlay) {
-                    Modifier.background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color(0xCC000000), Color(0x40000000), Color.Transparent),
-                        )
-                    )
-                } else {
-                    Modifier
-                }
-            )
-            .padding(top = 6.dp, bottom = 2.dp),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = timeText,
-                style = TextStyle(
-                    color = Color.White.copy(alpha = 0.92f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.6.sp,
-                    shadow = Shadow(
-                        color = Color(0x88000000),
-                        offset = Offset(0f, 1.5f),
-                        blurRadius = 6f,
-                    ),
-                ),
-            )
-            if (showPullHandle) {
-                Spacer(modifier = Modifier.height(2.5.dp))
-                Box(
-                    modifier = Modifier
-                        .size(width = 20.dp, height = 2.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.28f)),
-                )
-            }
-        }
-    }
-}
-
-private fun formatCurrentClock(): String {
-    val cal = Calendar.getInstance()
-    return "%02d:%02d".format(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
-}
-
-@Composable
 fun TactileGlassButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(50),
-    containerColor: Color = Color(0x40141A24),
-    pressedColor: Color = Color(0x66273244),
-    borderColor: Color = Color(0x28FFFFFF),
-    pressedScale: Float = 0.88f,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    pressedColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    borderColor: Color = Color.Transparent,
+    pressedScale: Float = 0.90f,
     enableHaptic: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -512,8 +417,8 @@ fun TactileGlassButton(
     val haptic = LocalHapticFeedback.current
     val scale by animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = 720f),
-        label = "tactile_btn_scale",
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 720f),
+        label = "tactile_solid_scale",
     )
 
     Box(
@@ -524,7 +429,6 @@ fun TactileGlassButton(
             }
             .clip(shape)
             .background(if (isPressed) pressedColor else containerColor)
-            .border(0.75.dp, borderColor, shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -538,87 +442,6 @@ fun TactileGlassButton(
         contentAlignment = Alignment.Center,
         content = content,
     )
-}
-
-@Composable
-fun WearRipplePetalPlayButton(
-    isPlaying: Boolean,
-    isLoading: Boolean,
-    progress: Float,
-    buttonColor: Color,
-    iconColor: Color,
-    ringColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    size: Dp = 90.dp,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val haptic = LocalHapticFeedback.current
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.60f, stiffness = 680f),
-        label = "petal_press",
-    )
-    val morph by animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 360f),
-        label = "petal_morph",
-    )
-    val smoothProgress by animateFloatAsState(
-        targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 200, easing = LinearEasing),
-        label = "petal_prog",
-    )
-    val spinTransition = rememberInfiniteTransition(label = "petal_spin")
-    val spinAngle by spinTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(1050, easing = LinearEasing), RepeatMode.Restart),
-        label = "petal_spin_deg",
-    )
-
-    Box(
-        modifier = modifier
-            .size(size)
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                },
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val minSide = this.size.minDimension
-            val center = Offset(this.size.width / 2f, this.size.height / 2f)
-            val strokePx = 2.6.dp.toPx()
-            val arcInset = 4.dp.toPx()
-            val arcDia = minSide - arcInset * 2f
-            val arcTL = Offset(center.x - arcDia / 2f, center.y - arcDia / 2f)
-            drawArc(Color.White.copy(alpha = 0.18f), -90f, 360f, false, arcTL, Size(arcDia, arcDia), style = Stroke(strokePx, cap = StrokeCap.Round))
-            if (isLoading) {
-                drawArc(ringColor, spinAngle - 90f, 92f, false, arcTL, Size(arcDia, arcDia), style = Stroke(strokePx, cap = StrokeCap.Round))
-            } else if (smoothProgress > 0.002f) {
-                drawArc(ringColor, -90f, (smoothProgress * 360f).coerceIn(2f, 360f), false, arcTL, Size(arcDia, arcDia), style = Stroke(strokePx, cap = StrokeCap.Round))
-            }
-            val btnSide = minSide * 0.72f
-            val cr = btnSide * lerp(0.50f, 0.30f, morph)
-            drawRoundRect(
-                color = buttonColor,
-                topLeft = Offset(center.x - btnSide / 2f, center.y - btnSide / 2f),
-                size = Size(btnSide, btnSide),
-                cornerRadius = CornerRadius(cr, cr),
-            )
-        }
-        MorphingPlayPauseIcon(morph = morph, color = iconColor, size = 24.dp)
-    }
 }
 
 @Composable

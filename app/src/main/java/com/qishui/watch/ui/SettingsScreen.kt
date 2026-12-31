@@ -1,9 +1,7 @@
 package com.qishui.watch.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
@@ -17,14 +15,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
-import androidx.wear.compose.material3.ButtonDefaults
-import androidx.wear.compose.material3.EdgeButton
-import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
@@ -39,10 +32,10 @@ import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.lx.LxSourceManager
 import com.qishui.watch.player.AudioFxController
 import com.qishui.watch.player.PlaybackManager
+import com.qishui.watch.state.AppearanceSettingsStore
 import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.state.LikedTrackStore
-import com.qishui.watch.ui.components.AmbientBackdropCanvas
 import com.qishui.watch.ui.components.VectorDownloadIcon
 import com.qishui.watch.ui.components.VectorMusicNoteIcon
 import com.qishui.watch.ui.components.VectorPaletteIcon
@@ -54,6 +47,7 @@ import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListButton
 import com.qishui.watch.ui.components.WearM3ListSubHeader
 import com.qishui.watch.ui.components.WearM3SwitchRow
+import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
 import com.qishui.watch.ui.theme.ThemePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -104,6 +98,7 @@ fun SettingsScreen(
     val playbackState by PlaybackManager.state.collectAsState()
     val dlState by DownloadManager.state.collectAsState()
     val lxState by LxSourceManager.state.collectAsState()
+    val appearance by AppearanceSettingsStore.state.collectAsState()
 
     var confirmLogout by remember { mutableStateOf(false) }
     var cacheStats by remember { mutableStateOf<CacheStats?>(null) }
@@ -120,29 +115,11 @@ fun SettingsScreen(
     val currentSignerLabel = SIGNER_OPTIONS.firstOrNull { it.key == signerModeKey }?.label ?: "双节点"
     val activeLxName = lxState.enabledSources().firstOrNull()?.name
 
-    WatchSwipeDismissContainer(
-        edgeOnly = false,
-        onDismiss = onBack,
-    ) {
-        Box(modifier = Modifier.fillMaxSize().background(scheme.background)) {
-            AmbientBackdropCanvas(accentColor = scheme.primary, intensity = 0.55f)
+    WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            WearPageSurfaceBackdrop()
 
-            ScreenScaffold(
-                scrollState = listState,
-                contentPadding = PaddingValues(top = 36.dp, start = 10.dp, end = 10.dp, bottom = 18.dp),
-                edgeButton = {
-                    EdgeButton(
-                        onClick = onBack,
-                        buttonSize = EdgeButtonSize.Small,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = scheme.primary,
-                            contentColor = scheme.onPrimary,
-                        ),
-                    ) {
-                        Text(text = "返回", fontWeight = FontWeight.SemiBold)
-                    }
-                },
-            ) { contentPadding ->
+            ScreenScaffold(scrollState = listState) { contentPadding ->
                 TransformingLazyColumn(
                     state = listState,
                     contentPadding = contentPadding,
@@ -155,11 +132,11 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
                         ) {
-                            Text(text = "设置", color = scheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text(text = "设置")
                         }
                     }
 
-                    item { WearM3ListSubHeader(title = "账号与音源") }
+                    item { WearM3ListSubHeader(title = "账号与音源", transformation = SurfaceTransformation(spec)) }
 
                     if (isLoggedIn) {
                         item {
@@ -191,7 +168,7 @@ fun SettingsScreen(
                                 },
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorPersonIcon(color = scheme.primary, size = 16.dp) },
+                                leadingIcon = { VectorPersonIcon(color = scheme.primary, size = 17.dp) },
                             )
                         }
                     } else {
@@ -203,7 +180,7 @@ fun SettingsScreen(
                                 onClick = onOpenQrLogin,
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorPersonIcon(color = scheme.primary, size = 16.dp) },
+                                leadingIcon = { VectorPersonIcon(color = scheme.primary, size = 17.dp) },
                             )
                         }
                     }
@@ -215,7 +192,7 @@ fun SettingsScreen(
                             onClick = onOpenLxSources,
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorPluginIcon(color = scheme.primary, size = 16.dp) },
+                            leadingIcon = { VectorPluginIcon(color = scheme.onSurface, size = 17.dp) },
                         )
                     }
 
@@ -226,11 +203,11 @@ fun SettingsScreen(
                             onClick = { LxSourceManager.cycleRoutePolicy() },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.onSurface, size = 16.dp) },
+                            leadingIcon = { VectorTuneIcon(color = scheme.onSurface, size = 17.dp) },
                         )
                     }
 
-                    item { WearM3ListSubHeader(title = "播放与声学") }
+                    item { WearM3ListSubHeader(title = "播放与声学", transformation = SurfaceTransformation(spec)) }
 
                     item {
                         WearM3ListButton(
@@ -247,7 +224,7 @@ fun SettingsScreen(
                             },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.onSurface, size = 16.dp) },
+                            leadingIcon = { VectorTuneIcon(color = scheme.onSurface, size = 17.dp) },
                         )
                     }
 
@@ -258,14 +235,14 @@ fun SettingsScreen(
                             onClick = { PlaybackManager.cycleEqPreset() },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.secondary, size = 16.dp) },
+                            leadingIcon = { VectorTuneIcon(color = scheme.secondary, size = 17.dp) },
                         )
                     }
 
                     item {
                         WearM3SwitchRow(
                             label = "32-bit 浮点渲染",
-                            secondaryLabel = if (floatPcmEnabled) "实验性 · 重启生效" else "关闭 · 纯净防静音 PCM",
+                            secondaryLabel = if (floatPcmEnabled) "实验性 · 重启生效" else "纯净防静音 PCM",
                             checked = floatPcmEnabled,
                             onCheckedChange = { next ->
                                 floatPcmEnabled = next
@@ -290,11 +267,26 @@ fun SettingsScreen(
                             },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.onSurfaceVariant, size = 16.dp) },
+                            leadingIcon = { VectorTuneIcon(color = scheme.onSurfaceVariant, size = 17.dp) },
                         )
                     }
 
-                    item { WearM3ListSubHeader(title = "歌词与外观") }
+                    item { WearM3ListSubHeader(title = "外观与歌词", transformation = SurfaceTransformation(spec)) }
+
+                    item {
+                        val appearanceSub = buildString {
+                            append(if (appearance.fluidBackgroundEnabled) "流体背景开" else "模糊封面")
+                            if (appearance.coverColorsEnabled) append(" · 动态取色")
+                        }
+                        WearM3ListButton(
+                            label = "外观与动态背景",
+                            secondaryLabel = appearanceSub,
+                            onClick = onOpenThemePicker,
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                            leadingIcon = { VectorPaletteIcon(color = scheme.primary, size = 17.dp) },
+                        )
+                    }
 
                     item {
                         WearM3ListButton(
@@ -303,22 +295,11 @@ fun SettingsScreen(
                             onClick = onOpenLyricsSettings,
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorMusicNoteIcon(color = scheme.primary, size = 16.dp) },
+                            leadingIcon = { VectorMusicNoteIcon(color = scheme.onSurface, size = 17.dp) },
                         )
                     }
 
-                    item {
-                        WearM3ListButton(
-                            label = "外观与动态取色",
-                            secondaryLabel = currentPreset.title,
-                            onClick = onOpenThemePicker,
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorPaletteIcon(color = scheme.primary, size = 16.dp) },
-                        )
-                    }
-
-                    item { WearM3ListSubHeader(title = "存储与内核") }
+                    item { WearM3ListSubHeader(title = "存储与关于", transformation = SurfaceTransformation(spec)) }
 
                     item {
                         WearM3ListButton(
@@ -327,14 +308,14 @@ fun SettingsScreen(
                             onClick = onOpenDownloads,
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorDownloadIcon(color = scheme.onSurface, size = 16.dp) },
+                            leadingIcon = { VectorDownloadIcon(color = scheme.onSurface, size = 17.dp) },
                         )
                     }
 
                     item {
                         val statsLabel = cacheStats?.let { "${it.formattedSize()} (${it.fileCount} 文件)" } ?: "计算中..."
                         WearM3ListButton(
-                            label = if (clearingCache) "清理中..." else "清理临时播放缓存",
+                            label = if (clearingCache) "清理中..." else "清理临时缓存",
                             secondaryLabel = "$statsLabel · 不删离线库",
                             onClick = {
                                 if (!clearingCache) {
@@ -347,13 +328,13 @@ fun SettingsScreen(
                             },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTrashIcon(color = scheme.onSurfaceVariant, size = 15.dp) },
+                            leadingIcon = { VectorTrashIcon(color = scheme.onSurfaceVariant, size = 16.dp) },
                         )
                     }
 
                     item {
                         WearM3ListButton(
-                            label = "v0.9.0-lx-direct (32-bit)",
+                            label = "v0.9.1-lx-pure (32-bit)",
                             secondaryLabel = "OkHttp直连 · 签名 $signShort",
                             onClick = {},
                             transformation = SurfaceTransformation(spec),

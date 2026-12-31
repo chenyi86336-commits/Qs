@@ -8,13 +8,12 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,11 +25,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -38,6 +35,7 @@ import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.ListHeader
@@ -48,14 +46,13 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.lx.LxSourceManager
-import com.qishui.watch.ui.components.AmbientBackdropCanvas
-import com.qishui.watch.ui.components.QishuiLoadingRing
 import com.qishui.watch.ui.components.VectorArrowBackIcon
 import com.qishui.watch.ui.components.VectorFileJsIcon
 import com.qishui.watch.ui.components.VectorFolderIcon
 import com.qishui.watch.ui.components.VectorLockIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListButton
+import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -100,11 +97,6 @@ private fun formatFileSizeShort(bytes: Long): String {
     return "%.1f MB".format(kb / 1024.0)
 }
 
-/**
- * 1:1 复刻 lx-music-compose `WearFilePickerScreen.kt`：
- * - 根目录列表清晰展示权限锁状态（免权限 SAF 直选 + 媒体导入夹 + 专属目录 + Download/Documents/存储根目录）
- * - 支持目录内一键批量导入全部 .js
- */
 @Composable
 fun LocalFileBrowserScreen(
     onBack: () -> Unit,
@@ -124,9 +116,9 @@ fun LocalFileBrowserScreen(
             if (mediaImportDir != null) {
                 add(StorageRootItem("media", "媒体导入夹", "Android/media/.../lx_sources", mediaImportDir, false))
             }
-            add(StorageRootItem("app", "应用专属目录", "免权限导入目录", appImportDir, false))
-            add(StorageRootItem("download", "Download 下载", "/sdcard/Download", File(sdRoot, "Download"), true))
-            add(StorageRootItem("documents", "Documents 文档", "/sdcard/Documents", File(sdRoot, "Documents"), true))
+            add(StorageRootItem("app", "应用脚本目录", "免权限目录", appImportDir, false))
+            add(StorageRootItem("download", "下载 (Download)", "/sdcard/Download", File(sdRoot, "Download"), true))
+            add(StorageRootItem("documents", "文档 (Documents)", "/sdcard/Documents", File(sdRoot, "Documents"), true))
             add(StorageRootItem("root", "内部存储根目录", "/sdcard", sdRoot, true))
         }
     }
@@ -201,18 +193,17 @@ fun LocalFileBrowserScreen(
             }
         },
     ) {
-        Box(modifier = Modifier.fillMaxSize().background(scheme.background)) {
-            AmbientBackdropCanvas(accentColor = scheme.primary, intensity = 0.55f)
+        Box(modifier = Modifier.fillMaxSize()) {
+            WearPageSurfaceBackdrop()
 
             ScreenScaffold(
                 scrollState = listState,
-                contentPadding = PaddingValues(top = 36.dp, start = 10.dp, end = 10.dp, bottom = 18.dp),
-                edgeButton = {
-                    EdgeButton(
-                        onClick = {
-                            if (!importing) {
-                                when {
-                                    showBatchEdge -> {
+                edgeButton = if (showBatchEdge || showGrantEdge) {
+                    {
+                        EdgeButton(
+                            onClick = {
+                                if (!importing) {
+                                    if (showBatchEdge) {
                                         val targetDir = currentDir
                                         if (targetDir != null) {
                                             scope.launch {
@@ -223,35 +214,32 @@ fun LocalFileBrowserScreen(
                                                 statusText = res.summary
                                             }
                                         }
-                                    }
-                                    showGrantEdge -> {
-                                        val ok = openAllFilesSettings(context)
-                                        if (!ok) {
-                                            statusText = "手表未开放系统权限页，请点顶部「系统直选」或使用媒体导入夹"
+                                    } else {
+                                        if (!openAllFilesSettings(context)) {
+                                            statusText = "请点顶部「系统直选」或把 .js 放进媒体导入夹"
                                         }
                                     }
-                                    else -> onBack()
                                 }
-                            }
-                        },
-                        enabled = !importing,
-                        buttonSize = EdgeButtonSize.Small,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = scheme.primary,
-                            contentColor = scheme.onPrimary,
-                        ),
-                    ) {
-                        Text(
-                            text = when {
-                                importing -> "导入中..."
-                                showBatchEdge -> "导入全部 ($jsCountInDir)"
-                                showGrantEdge -> "授权全部文件"
-                                else -> "完成"
                             },
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                            enabled = !importing,
+                            buttonSize = EdgeButtonSize.Small,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = scheme.primary,
+                                contentColor = scheme.onPrimary,
+                            ),
+                        ) {
+                            Text(
+                                text = when {
+                                    importing -> "导入中..."
+                                    showBatchEdge -> "导入全部 ($jsCountInDir)"
+                                    else -> "授权全部文件"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                },
+                } else null,
             ) { contentPadding ->
                 TransformingLazyColumn(
                     state = listState,
@@ -266,10 +254,7 @@ fun LocalFileBrowserScreen(
                             transformation = SurfaceTransformation(spec),
                         ) {
                             Text(
-                                text = if (showingRoots) "选择存储位置" else (currentDir?.name?.ifBlank { activeRoot?.label } ?: "文件浏览"),
-                                color = scheme.onSurface,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                text = if (showingRoots) "选择存储位置" else (currentDir?.name?.ifBlank { activeRoot?.label } ?: "文件"),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -279,7 +264,7 @@ fun LocalFileBrowserScreen(
                     if (importing) {
                         item {
                             Box(modifier = Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-                                QishuiLoadingRing(size = 22.dp, color = scheme.primary)
+                                CircularProgressIndicator(modifier = Modifier.size(22.dp))
                             }
                         }
                     }
@@ -288,8 +273,8 @@ fun LocalFileBrowserScreen(
                         item {
                             Text(
                                 text = statusText,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = scheme.primary,
-                                fontSize = 10.5.sp,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                             )
@@ -300,12 +285,11 @@ fun LocalFileBrowserScreen(
                         item {
                             WearM3ListButton(
                                 label = "系统直选 .js（免权限）",
-                                secondaryLabel = "直接勾选 Download 中的脚本",
                                 highlighted = true,
                                 onClick = {
                                     if (!importing) {
                                         runCatching { safPickerLauncher.launch(arrayOf("*/*")) }
-                                            .onFailure { statusText = "系统未内置文件选择器，请使用下方目录或扫码推源" }
+                                            .onFailure { statusText = "系统未内置选择器，请用下方目录或链接导入" }
                                     }
                                 },
                                 transformation = SurfaceTransformation(spec),
@@ -323,7 +307,7 @@ fun LocalFileBrowserScreen(
                                     statusText = ""
                                     if (locked) {
                                         if (!openAllFilesSettings(context)) {
-                                            statusText = "请用 ADB 授权 MANAGE_EXTERNAL_STORAGE 或将 .js 放进「媒体导入夹」"
+                                            statusText = "请用 ADB 授权或将 .js 放入「媒体导入夹」"
                                         }
                                     } else {
                                         activeRoot = root
@@ -364,9 +348,9 @@ fun LocalFileBrowserScreen(
                         if (entries.isEmpty()) {
                             item {
                                 Text(
-                                    text = "当前目录没有 .js 音源文件",
+                                    text = "当前目录没有 .js 文件",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = scheme.onSurfaceVariant,
-                                    fontSize = 11.sp,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier.fillMaxWidth().padding(14.dp),
                                 )
@@ -376,7 +360,7 @@ fun LocalFileBrowserScreen(
                                 val isDir = file.isDirectory
                                 WearM3ListButton(
                                     label = file.name,
-                                    secondaryLabel = if (isDir) "文件夹" else formatFileSizeShort(file.length()),
+                                    secondaryLabel = if (isDir) null else formatFileSizeShort(file.length()),
                                     onClick = {
                                         if (!importing) {
                                             if (isDir) {

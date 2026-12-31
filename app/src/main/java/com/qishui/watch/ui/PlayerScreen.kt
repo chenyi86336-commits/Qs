@@ -5,7 +5,6 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,9 +15,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,7 +31,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +51,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -61,10 +60,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.FilledTonalIconButton
+import androidx.wear.compose.material3.IconButtonDefaults
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
@@ -73,17 +76,18 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.NativeBridge
+import com.qishui.watch.bridge.TrackItem
+import com.qishui.watch.lx.LxPlatform
+import com.qishui.watch.lx.LxSearchClient
 import com.qishui.watch.lx.LxSourceManager
+import com.qishui.watch.lx.LxTrackMeta
 import com.qishui.watch.player.AudioFxController
 import com.qishui.watch.player.PlayMode
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.player.PlaybackState
 import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LikedTrackStore
-import com.qishui.watch.ui.components.AmbientBackdropCanvas
 import com.qishui.watch.ui.components.LxExpressiveMediaControls
-import com.qishui.watch.ui.components.QishuiLoadingRing
-import com.qishui.watch.ui.components.TactileGlassButton
 import com.qishui.watch.ui.components.VectorCheckIcon
 import com.qishui.watch.ui.components.VectorDecoderIcon
 import com.qishui.watch.ui.components.VectorDownloadIcon
@@ -94,15 +98,23 @@ import com.qishui.watch.ui.components.VectorMusicNoteIcon
 import com.qishui.watch.ui.components.VectorQueueIcon
 import com.qishui.watch.ui.components.VectorRadioIcon
 import com.qishui.watch.ui.components.VectorRefreshIcon
+import com.qishui.watch.ui.components.VectorSpeedIcon
 import com.qishui.watch.ui.components.VectorSwapIcon
+import com.qishui.watch.ui.components.VectorTimerIcon
 import com.qishui.watch.ui.components.VectorTuneIcon
 import com.qishui.watch.ui.components.VectorVolumeIcon
 import com.qishui.watch.ui.components.VectorWatchDeviceIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
-import com.qishui.watch.ui.components.WearCompactBadge
 import com.qishui.watch.ui.components.WearM3ListButton
 import com.qishui.watch.ui.components.WearM3ListSubHeader
+import com.qishui.watch.ui.components.WearM3RadioRow
+import com.qishui.watch.ui.components.WearM3SwitchRow
+import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
+import com.qishui.watch.ui.components.WearTrackCover
+import com.qishui.watch.ui.components.WearTrackRow
 import com.qishui.watch.ui.components.formatMillis
+import com.qishui.watch.ui.util.rememberCoverBitmap
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -116,13 +128,14 @@ private val QUICK_QUALITY_CHOICES = listOf(
     QuickQualityChoice("lossless", "无损 FLAC"),
 )
 
-private val PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f)
+private val PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+private val SLEEP_PRESET_MINUTES = listOf(15, 30, 45, 60)
 
 /**
- * 1:1 复刻 lx-music-compose `NowPlayingScreen.kt`（顶层三屏 Pager 的中页 Page 1）：
- * - 上段：双行跑马灯歌名 + 歌手/来源微标（可点击切显示时间，出错时显示可点击重试胶囊）
- * - 中段：196×70dp Wear MD3 Expressive 横向弹性挤压三键组（左切歌 / 动态形变带外圈进度环主控 / 右切歌）
- * - 下段：3 枚 48.dp 圆形辅助键 — 左：音量（与 lx-music-compose 一致） / 中：播放模式（空队列时进浏览/歌单） / 右：更多选项
+ * 1:1 复刻 lx-music-compose `NowPlayingScreen.kt`：
+ * - 上段：极简双行跑马灯歌名 + 歌手（轻点可看时间，向上滑动可直达当前歌曲详情页）
+ * - 中段：196×70dp Wear MD3 Expressive 横向弹性挤压三键控制组 + 外圈进度弧
+ * - 下段：3 枚 48.dp 原生 `FilledTonalIconButton`（左：音量 / 中：播放模式，空队列进浏览 / 右：更多）
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -131,6 +144,7 @@ fun LxNowPlayingPage(
     isPageActive: Boolean,
     onOpenVolume: () -> Unit,
     onOpenMore: () -> Unit,
+    onOpenSongDetail: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenRoamingScenes: () -> Unit,
 ) {
@@ -140,6 +154,7 @@ fun LxNowPlayingPage(
     }
     val focusRequester = remember { FocusRequester() }
     var rotaryAccum by remember { mutableFloatStateOf(0f) }
+    var verticalDragAccum by remember { mutableFloatStateOf(0f) }
     var transientToast by remember { mutableStateOf("") }
     var showTimeSubtitle by remember { mutableStateOf(false) }
 
@@ -162,7 +177,7 @@ fun LxNowPlayingPage(
 
     LaunchedEffect(showTimeSubtitle) {
         if (showTimeSubtitle) {
-            delay(3200L)
+            delay(3000L)
             showTimeSubtitle = false
         }
     }
@@ -173,22 +188,11 @@ fun LxNowPlayingPage(
         0f
     }
 
-    val shortSourceBadge = remember(state.audioInfo) {
-        val info = state.audioInfo ?: return@remember ""
-        val src = info.sourceLabel
-        when {
-            src.startsWith("落雪") -> src.removePrefix("落雪 · ").trim()
-            src == "本地离线" -> "离线"
-            info.isLossless -> "SQ"
-            else -> ""
-        }
-    }
-
     val hasError = state.errorMsg.isNotBlank() && transientToast.isBlank()
     val subtitleLine = when {
         transientToast.isNotBlank() -> transientToast
         state.errorMsg.isNotBlank() -> state.errorMsg
-        state.roamingFetching && track == null -> "正在挑选漫游曲目..."
+        state.roamingFetching && track == null -> "正在加载漫游..."
         state.isPreparing -> "正在解析音源..."
         state.isBuffering -> "正在缓冲..."
         showTimeSubtitle -> "${formatMillis(state.positionMs)} / ${if (state.durationMs > 0L) formatMillis(state.durationMs) else "--:--"}"
@@ -217,13 +221,28 @@ fun LxNowPlayingPage(
                 }
                 true
             }
+            .pointerInput(track?.id) {
+                detectVerticalDragGestures(
+                    onDragStart = { verticalDragAccum = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        verticalDragAccum += dragAmount
+                    },
+                    onDragEnd = {
+                        // 向上滑动呼出「当前歌曲详情页」（对齐 lx-music-compose WearCurrentSongPages）
+                        if (verticalDragAccum < -72f && track != null) {
+                            onOpenSongDetail()
+                        }
+                        verticalDragAccum = 0f
+                    },
+                )
+            }
             .focusRequester(focusRequester)
             .focusable()
             .padding(top = 28.dp, bottom = 14.dp, start = 6.dp, end = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        // 1. 顶部双行信息槽（与 Horologist PlayingTrackInfo 比例一致：67% / 73% 宽）
+        // 1. 顶部极简双行信息槽（与 Horologist PlayingTrackInfo 67% / 73% 宽度完全一致）
         AnimatedContent(
             targetState = track?.id.orEmpty() to (track?.name ?: if (state.isRoaming) "私人漫游" else "未在播放"),
             transitionSpec = {
@@ -240,15 +259,14 @@ fun LxNowPlayingPage(
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.72f)
+                        .fillMaxWidth(0.68f)
                         .height(21.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = displayTitle,
+                        style = MaterialTheme.typography.titleMedium,
                         color = scheme.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.basicMarquee(
@@ -258,14 +276,13 @@ fun LxNowPlayingPage(
                         ),
                     )
                 }
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(1.dp))
                 if (hasError) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.80f)
+                            .fillMaxWidth(0.78f)
                             .clip(RoundedCornerShape(50))
-                            .background(scheme.errorContainer.copy(alpha = 0.88f))
-                            .border(0.7.dp, scheme.error.copy(alpha = 0.55f), RoundedCornerShape(50))
+                            .background(scheme.errorContainer)
                             .clickable { PlaybackManager.retryCurrent() }
                             .padding(horizontal = 10.dp, vertical = 2.dp),
                         contentAlignment = Alignment.Center,
@@ -274,15 +291,14 @@ fun LxNowPlayingPage(
                             text = subtitleLine,
                             color = scheme.onErrorContainer,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
                         )
                     }
                 } else {
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.78f)
+                            .fillMaxWidth(0.74f)
                             .height(18.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -290,25 +306,16 @@ fun LxNowPlayingPage(
                             ) {
                                 if (!emptyPlayer) showTimeSubtitle = !showTimeSubtitle
                             },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = subtitleLine,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = if (transientToast.isNotBlank() || showTimeSubtitle) scheme.primary else scheme.onSurfaceVariant,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                            textAlign = TextAlign.Center,
                         )
-                        if (shortSourceBadge.isNotBlank() && transientToast.isBlank() && !showTimeSubtitle) {
-                            WearCompactBadge(
-                                label = shortSourceBadge,
-                                containerColor = scheme.secondaryContainer.copy(alpha = 0.90f),
-                                contentColor = scheme.onSecondaryContainer,
-                            )
-                        }
                     }
                 }
             }
@@ -333,26 +340,30 @@ fun LxNowPlayingPage(
             onNext = { PlaybackManager.skipNext(autoAdvance = false) },
         )
 
-        // 3. 底部三枚 48.dp 圆形辅助键（1:1 对齐 lx-music-compose：左音量 / 中播放模式 / 右更多）
+        // 3. 底部三枚原生 48.dp FilledTonalIconButton（1:1 对齐 lx-music-compose BottomPlayerActions）
+        val activeColors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = scheme.secondaryContainer,
+            contentColor = scheme.onSecondaryContainer,
+        )
+        val defaultColors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = scheme.surfaceContainer.copy(alpha = 0.85f),
+            contentColor = scheme.onSurface,
+        )
+
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left: Volume
-            TactileGlassButton(
+            FilledTonalIconButton(
                 onClick = onOpenVolume,
-                shape = CircleShape,
-                containerColor = scheme.surfaceContainer.copy(alpha = 0.80f),
-                pressedColor = scheme.surfaceContainerHigh,
-                borderColor = Color.Transparent,
-                modifier = Modifier.size(44.dp),
+                colors = defaultColors,
+                modifier = Modifier.size(46.dp),
             ) {
-                VectorVolumeIcon(color = scheme.onSurface, loud = true, size = 18.dp)
+                VectorVolumeIcon(color = scheme.onSurface, loud = true, size = 19.dp)
             }
 
-            // Middle: PlayMode (or Library when empty, or Roaming Scene when roaming)
             val modeHighlighted = !emptyPlayer && (state.isRoaming || state.playMode != PlayMode.LIST_LOOP)
-            TactileGlassButton(
+            FilledTonalIconButton(
                 onClick = {
                     when {
                         emptyPlayer -> onOpenLibrary()
@@ -363,45 +374,34 @@ fun LxNowPlayingPage(
                         }
                     }
                 },
-                shape = CircleShape,
-                containerColor = if (modeHighlighted || emptyPlayer) {
-                    scheme.secondaryContainer.copy(alpha = 0.92f)
-                } else {
-                    scheme.surfaceContainer.copy(alpha = 0.80f)
-                },
-                pressedColor = scheme.surfaceContainerHigh,
-                borderColor = Color.Transparent,
-                modifier = Modifier.size(44.dp),
+                colors = if (modeHighlighted || emptyPlayer) activeColors else defaultColors,
+                modifier = Modifier.size(46.dp),
             ) {
                 when {
-                    emptyPlayer -> VectorQueueIcon(color = scheme.onSecondaryContainer, size = 18.dp)
-                    state.isRoaming -> VectorRadioIcon(color = scheme.onSecondaryContainer, size = 18.dp)
+                    emptyPlayer -> VectorQueueIcon(color = scheme.onSecondaryContainer, size = 19.dp)
+                    state.isRoaming -> VectorRadioIcon(color = scheme.onSecondaryContainer, size = 19.dp)
                     else -> VectorLoopIcon(
                         color = if (modeHighlighted) scheme.onSecondaryContainer else scheme.onSurface,
                         isSingle = state.playMode == PlayMode.SINGLE_LOOP,
                         isShuffle = state.playMode == PlayMode.SHUFFLE,
-                        size = 18.dp,
+                        size = 19.dp,
                     )
                 }
             }
 
-            // Right: More Options
-            TactileGlassButton(
+            FilledTonalIconButton(
                 onClick = onOpenMore,
-                shape = CircleShape,
-                containerColor = scheme.surfaceContainer.copy(alpha = 0.80f),
-                pressedColor = scheme.surfaceContainerHigh,
-                borderColor = Color.Transparent,
-                modifier = Modifier.size(44.dp),
+                colors = defaultColors,
+                modifier = Modifier.size(46.dp),
             ) {
-                VectorMoreDotsIcon(color = scheme.onSurface, size = 18.dp)
+                VectorMoreDotsIcon(color = scheme.onSurface, size = 19.dp)
             }
         }
     }
 }
 
 /**
- * 独立音量控制页（从播控页左下角音量键进入，支持表冠旋转 + 设备识别 + 弧形音量条）
+ * 1:1 复刻独立音量控制页（纯黑 OLED + 原生 FilledTonalIconButton + 弧形音量条 + 表冠支持）
  */
 @Composable
 fun PlayerVolumeScreen(
@@ -465,7 +465,6 @@ fun PlayerVolumeScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(scheme.background)
                 .onRotaryScrollEvent { event ->
                     rotaryAccum += event.verticalScrollPixels
                     val threshold = 38f
@@ -481,7 +480,7 @@ fun PlayerVolumeScreen(
                 .focusRequester(focusRequester)
                 .focusable(),
         ) {
-            AmbientBackdropCanvas(accentColor = scheme.primary, intensity = 0.55f)
+            WearPageSurfaceBackdrop()
 
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val strokePx = 4.dp.toPx()
@@ -517,58 +516,32 @@ fun PlayerVolumeScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                TactileGlassButton(
+                FilledTonalIconButton(
                     onClick = { adjustVolume(AudioManager.ADJUST_RAISE) },
-                    containerColor = scheme.surfaceContainerHigh,
-                    pressedColor = scheme.primaryContainer,
-                    borderColor = Color.Transparent,
-                    modifier = Modifier.size(width = 60.dp, height = 40.dp),
+                    modifier = Modifier.size(width = 60.dp, height = 42.dp),
                 ) {
                     VectorVolumeIcon(color = scheme.onSurface, loud = true, size = 20.dp)
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    TactileGlassButton(
+                    WearM3ListButton(
+                        label = deviceLabel,
+                        highlighted = true,
                         onClick = { refreshAudioStatus() },
-                        containerColor = scheme.primaryContainer,
-                        pressedColor = scheme.primary.copy(alpha = 0.35f),
-                        borderColor = Color.Transparent,
-                        modifier = Modifier
-                            .fillMaxWidth(0.88f)
-                            .height(42.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        ) {
-                            VectorWatchDeviceIcon(color = scheme.primary, isBluetooth = isBluetooth, size = 18.dp)
-                            Spacer(modifier = Modifier.width(7.dp))
-                            Text(
-                                text = deviceLabel,
-                                color = scheme.onPrimaryContainer,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                        leadingIcon = { VectorWatchDeviceIcon(color = scheme.primary, isBluetooth = isBluetooth, size = 18.dp) },
+                        modifier = Modifier.fillMaxWidth(0.90f),
+                    )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "$volumePercent%",
+                        style = MaterialTheme.typography.labelMedium,
                         color = scheme.onSurfaceVariant,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
                     )
                 }
 
-                TactileGlassButton(
+                FilledTonalIconButton(
                     onClick = { adjustVolume(AudioManager.ADJUST_LOWER) },
-                    containerColor = scheme.surfaceContainer,
-                    pressedColor = scheme.surfaceContainerHigh,
-                    borderColor = Color.Transparent,
-                    modifier = Modifier.size(width = 60.dp, height = 40.dp),
+                    modifier = Modifier.size(width = 60.dp, height = 42.dp),
                 ) {
                     VectorVolumeIcon(color = scheme.onSurfaceVariant, loud = false, size = 20.dp)
                 }
@@ -578,13 +551,18 @@ fun PlayerVolumeScreen(
 }
 
 /**
- * 播放更多选项页（从播控页右下角 `...` 进入，1:1 复刻 lx-music-compose 原生 MD3 菜单，整合汽水红心/落雪换源/下载/音质/倍速/歌词设置）
+ * 1:1 复刻 `PlayerOptionsScreen`（从播控页右下角 `···` 进入）：
+ * 直达 歌曲详情 / 进度与倍速 / 睡眠定时 / 播放队列 / 换源 / 歌词设置 / 声学音色 / 音频信息
  */
 @Composable
 fun PlayerOptionsScreen(
     qualityKey: String,
     signerModeKey: String,
     onQualityChanged: (String) -> Unit,
+    onOpenSongDetail: () -> Unit,
+    onOpenSeekSpeed: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onOpenSourceSwitch: () -> Unit,
     onOpenQueue: () -> Unit,
     onOpenLyricsSettings: () -> Unit,
     onBack: () -> Unit,
@@ -592,26 +570,18 @@ fun PlayerOptionsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by PlaybackManager.state.collectAsState()
-    val likedIds by LikedTrackStore.likedIds.collectAsState()
-    val dlState by DownloadManager.state.collectAsState()
-    val lxState by LxSourceManager.state.collectAsState()
-
     val listState = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
 
     val track = state.currentTrack
     val info = state.audioInfo
-    val isLiked = track != null && !track.isLxTrack() && track.id in likedIds
-    val isDownloaded = track != null && track.id in dlState.downloadedIds
-    val isDownloading = track != null && (track.id == dlState.activeTrackId || track.id in dlState.queuedIds)
-    val canSwitchVersion = track != null && !track.isLxTrack() && lxState.enabledSources().isNotEmpty()
     val isFloatPcm = remember(context) { AudioFxController.isFloatPcmEnabled(context) }
 
     var feedback by remember { mutableStateOf("") }
     LaunchedEffect(feedback) {
         if (feedback.isNotBlank()) {
-            delay(1800L)
+            delay(1700L)
             feedback = ""
         }
     }
@@ -622,71 +592,33 @@ fun PlayerOptionsScreen(
     val displayKbps = realKbps.takeIf { it > 0 } ?: (info?.bitrateKbps()?.takeIf { it > 0 } ?: 320)
     val currentQualityLabel = QUICK_QUALITY_CHOICES.firstOrNull { it.key == qualityKey }?.label ?: "极高 HQ"
 
-    WatchSwipeDismissContainer(
-        edgeOnly = false,
-        onDismiss = onBack,
-    ) {
-        Box(modifier = Modifier.fillMaxSize().background(scheme.background)) {
-            AmbientBackdropCanvas(accentColor = scheme.primary, intensity = 0.55f)
+    val sleepSub = when {
+        state.sleepTimer.waitingTrackEnd -> "播完本曲后停止"
+        state.sleepTimer.active -> "剩余约 ${state.sleepTimer.remainingMinutes} 分钟"
+        else -> "未开启"
+    }
 
-            ScreenScaffold(
-                scrollState = listState,
-                contentPadding = PaddingValues(top = 36.dp, start = 10.dp, end = 10.dp, bottom = 18.dp),
-                edgeButton = {
-                    EdgeButton(
-                        onClick = onBack,
-                        buttonSize = EdgeButtonSize.Small,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = scheme.primary,
-                            contentColor = scheme.onPrimary,
-                        ),
-                    ) {
-                        Text(text = "返回", fontWeight = FontWeight.SemiBold)
-                    }
-                },
-            ) { contentPadding ->
+    WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            WearPageSurfaceBackdrop()
+
+            ScreenScaffold(scrollState = listState) { contentPadding ->
                 TransformingLazyColumn(
                     state = listState,
                     contentPadding = contentPadding,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item {
                         ListHeader(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, spec),
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
                         ) {
                             Text(
-                                text = feedback.ifBlank { "播放选项" },
-                                color = if (feedback.isNotBlank()) scheme.primary else scheme.onSurface,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
+                                text = feedback.ifBlank { "更多选项" },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    if (track != null && !track.isLxTrack()) {
-                        item {
-                            WearM3ListButton(
-                                label = if (isLiked) "已加入汽水喜欢" else "红心喜欢",
-                                secondaryLabel = "同步至汽水账号",
-                                highlighted = isLiked,
-                                onClick = {
-                                    LikedTrackStore.toggleLike(track) { msg -> feedback = msg }
-                                },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = {
-                                    VectorHeartIcon(
-                                        color = if (isLiked) Color(0xFFFF5B79) else scheme.onSurface,
-                                        filled = isLiked,
-                                        size = 17.dp,
-                                    )
-                                },
                             )
                         }
                     }
@@ -694,44 +626,49 @@ fun PlayerOptionsScreen(
                     if (track != null) {
                         item {
                             WearM3ListButton(
-                                label = when {
-                                    isDownloading -> "正在离线下载..."
-                                    isDownloaded -> "已保存离线"
-                                    else -> "离线下载当前曲目"
-                                },
-                                secondaryLabel = track.name,
-                                highlighted = isDownloaded,
-                                onClick = {
-                                    if (isDownloaded) {
-                                        feedback = "已在离线音乐库中"
-                                    } else if (!isDownloading) {
-                                        DownloadManager.enqueueTrack(track) { msg -> feedback = msg }
-                                    }
-                                },
+                                label = "歌曲详情与操作",
+                                secondaryLabel = "红心 · 下载 · 换源",
+                                highlighted = true,
+                                onClick = onOpenSongDetail,
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = {
-                                    when {
-                                        isDownloading -> QishuiLoadingRing(size = 15.dp, strokeWidth = 2.dp, color = scheme.primary)
-                                        isDownloaded -> VectorCheckIcon(color = scheme.primary, size = 17.dp)
-                                        else -> VectorDownloadIcon(color = scheme.onSurface, size = 17.dp)
-                                    }
-                                },
+                                leadingIcon = { VectorMusicNoteIcon(color = scheme.primary, size = 18.dp) },
                             )
                         }
                     }
 
-                    if (canSwitchVersion) {
+                    item {
+                        WearM3ListButton(
+                            label = "进度与倍速",
+                            secondaryLabel = "${formatMillis(state.positionMs)} · ${state.playbackSpeed}x",
+                            onClick = onOpenSeekSpeed,
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                            leadingIcon = { VectorSpeedIcon(color = scheme.onSurface, size = 18.dp) },
+                        )
+                    }
+
+                    item {
+                        WearM3ListButton(
+                            label = "睡眠定时",
+                            secondaryLabel = sleepSub,
+                            highlighted = state.sleepTimer.active,
+                            onClick = onOpenSleepTimer,
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                            leadingIcon = { VectorTimerIcon(color = if (state.sleepTimer.active) scheme.primary else scheme.onSurface, size = 18.dp) },
+                        )
+                    }
+
+                    if (track != null && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX)) {
                         item {
                             WearM3ListButton(
-                                label = "切换落雪版本 / 换源",
-                                secondaryLabel = "当前 #${state.candidateRank + 1}",
-                                onClick = {
-                                    PlaybackManager.switchLxCandidate { msg -> feedback = msg }
-                                },
+                                label = "可视化换源",
+                                secondaryLabel = "查看跨平台候选列表",
+                                onClick = onOpenSourceSwitch,
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorSwapIcon(color = scheme.primary, size = 17.dp) },
+                                leadingIcon = { VectorSwapIcon(color = scheme.primary, size = 18.dp) },
                             )
                         }
                     }
@@ -739,11 +676,22 @@ fun PlayerOptionsScreen(
                     item {
                         WearM3ListButton(
                             label = "播放队列",
-                            secondaryLabel = "${state.queue.size} 首待播",
+                            secondaryLabel = "${state.queue.size} 首",
                             onClick = onOpenQueue,
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorQueueIcon(color = scheme.onSurface, size = 17.dp) },
+                            leadingIcon = { VectorQueueIcon(color = scheme.onSurface, size = 18.dp) },
+                        )
+                    }
+
+                    item {
+                        WearM3ListButton(
+                            label = "歌词显示设置",
+                            secondaryLabel = "字号 · 景深模糊 · 逐字高亮",
+                            onClick = onOpenLyricsSettings,
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                            leadingIcon = { VectorMusicNoteIcon(color = scheme.onSurface, size = 18.dp) },
                         )
                     }
 
@@ -755,9 +703,7 @@ fun PlayerOptionsScreen(
                                 val idx = QUICK_QUALITY_CHOICES.indexOfFirst { it.key == qualityKey }.coerceAtLeast(0)
                                 val next = QUICK_QUALITY_CHOICES[(idx + 1) % QUICK_QUALITY_CHOICES.size].key
                                 scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        NativeBridge.setPreferences(next, signerModeKey)
-                                    }
+                                    withContext(Dispatchers.IO) { NativeBridge.setPreferences(next, signerModeKey) }
                                     PlaybackManager.preferredQualityKey = next
                                     onQualityChanged(next)
                                     feedback = "音质已切换"
@@ -765,24 +711,7 @@ fun PlayerOptionsScreen(
                             },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.onSurface, size = 17.dp) },
-                        )
-                    }
-
-                    item {
-                        WearM3ListButton(
-                            label = "播放倍速",
-                            secondaryLabel = "${state.playbackSpeed}x",
-                            onClick = {
-                                val idx = PLAYBACK_SPEEDS.indexOfFirst { kotlin.math.abs(it - state.playbackSpeed) < 0.05f }
-                                    .coerceAtLeast(0)
-                                val next = PLAYBACK_SPEEDS[(idx + 1) % PLAYBACK_SPEEDS.size]
-                                PlaybackManager.setPlaybackSpeed(next)
-                                feedback = "倍速 ${next}x"
-                            },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorMusicNoteIcon(color = scheme.onSurface, size = 17.dp) },
+                            leadingIcon = { VectorTuneIcon(color = scheme.onSurface, size = 18.dp) },
                         )
                     }
 
@@ -796,18 +725,7 @@ fun PlayerOptionsScreen(
                             },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.secondary, size = 17.dp) },
-                        )
-                    }
-
-                    item {
-                        WearM3ListButton(
-                            label = "歌词显示设置",
-                            secondaryLabel = "字号 · 景深模糊 · 逐字高亮",
-                            onClick = onOpenLyricsSettings,
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorMusicNoteIcon(color = scheme.primary, size = 17.dp) },
+                            leadingIcon = { VectorTuneIcon(color = scheme.secondary, size = 18.dp) },
                         )
                     }
 
@@ -815,19 +733,13 @@ fun PlayerOptionsScreen(
                         item {
                             WearM3ListButton(
                                 label = "清缓存并重新直连",
-                                secondaryLabel = "遇到异常卡顿时点此重拉",
-                                onClick = {
-                                    PlaybackManager.clearCurrentCacheAndReplay { msg -> feedback = msg }
-                                },
+                                onClick = { PlaybackManager.clearCurrentCacheAndReplay { msg -> feedback = msg } },
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
                                 leadingIcon = { VectorRefreshIcon(color = scheme.onSurface, size = 17.dp) },
                             )
                         }
-                    }
-
-                    if (track != null) {
-                        item { WearM3ListSubHeader(title = "当前流信息") }
+                        item { WearM3ListSubHeader(title = "当前流信息", transformation = SurfaceTransformation(spec)) }
                         item {
                             val srcText = info?.sourceLabel?.ifBlank { "汽水官方" } ?: "准备中"
                             val decText = state.audioDecoderLabel.ifBlank { info?.format?.uppercase()?.ifBlank { "PCM" } ?: "PCM" }
@@ -840,6 +752,462 @@ fun PlayerOptionsScreen(
                                 modifier = Modifier.transformedHeight(this, spec),
                                 leadingIcon = { VectorDecoderIcon(color = scheme.onSurfaceVariant, size = 16.dp) },
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 1:1 复刻 `PlaybackSeekSpeedScreen`（快退 15s / 快进 15s + 5 档倍速单选）
+ */
+@Composable
+fun PlaybackSeekSpeedScreen(
+    onBack: () -> Unit,
+) {
+    val state by PlaybackManager.state.collectAsState()
+    val listState = rememberTransformingLazyColumnState()
+    val spec = rememberTransformationSpec()
+    val scheme = MaterialTheme.colorScheme
+
+    WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            WearPageSurfaceBackdrop()
+
+            ScreenScaffold(scrollState = listState) { contentPadding ->
+                TransformingLazyColumn(
+                    state = listState,
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    item {
+                        ListHeader(
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec),
+                        ) {
+                            Text(text = "进度与倍速")
+                        }
+                    }
+
+                    item {
+                        Text(
+                            text = "${formatMillis(state.positionMs)} / ${if (state.durationMs > 0L) formatMillis(state.durationMs) else "--:--"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.primary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        )
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            WearM3ListButton(
+                                label = "-15 秒",
+                                onClick = { PlaybackManager.seekBy(-15_000L) },
+                                transformation = SurfaceTransformation(spec),
+                                modifier = Modifier.weight(1f),
+                            )
+                            WearM3ListButton(
+                                label = "+15 秒",
+                                onClick = { PlaybackManager.seekBy(15_000L) },
+                                transformation = SurfaceTransformation(spec),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    item { WearM3ListSubHeader(title = "播放倍速", transformation = SurfaceTransformation(spec)) }
+
+                    for (spd in PLAYBACK_SPEEDS) {
+                        item(key = "spd_$spd") {
+                            WearM3RadioRow(
+                                label = "${spd}x${if (abs(spd - 1.0f) < 0.01f) " (默认)" else ""}",
+                                selected = abs(state.playbackSpeed - spd) < 0.05f,
+                                onSelect = { PlaybackManager.setPlaybackSpeed(spd) },
+                                transformation = SurfaceTransformation(spec),
+                                modifier = Modifier.transformedHeight(this, spec),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 1:1 复刻 `SleepTimerScreen`（15 / 30 / 45 / 60 分钟 + 播完当前歌曲再停止）
+ */
+@Composable
+fun SleepTimerScreen(
+    onBack: () -> Unit,
+) {
+    val state by PlaybackManager.state.collectAsState()
+    val listState = rememberTransformingLazyColumnState()
+    val spec = rememberTransformationSpec()
+    val scheme = MaterialTheme.colorScheme
+    var finishTrack by remember { mutableStateOf(state.sleepTimer.finishCurrentTrack) }
+
+    WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            WearPageSurfaceBackdrop()
+
+            ScreenScaffold(scrollState = listState) { contentPadding ->
+                TransformingLazyColumn(
+                    state = listState,
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    item {
+                        ListHeader(
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec),
+                        ) {
+                            Text(text = "睡眠定时")
+                        }
+                    }
+
+                    if (state.sleepTimer.active) {
+                        item {
+                            WearM3ListButton(
+                                label = "取消定时",
+                                secondaryLabel = if (state.sleepTimer.waitingTrackEnd) "播完本曲后停止" else "剩余约 ${state.sleepTimer.remainingMinutes} 分钟",
+                                destructive = true,
+                                onClick = { PlaybackManager.cancelSleepTimer() },
+                                transformation = SurfaceTransformation(spec),
+                                modifier = Modifier.transformedHeight(this, spec),
+                            )
+                        }
+                    }
+
+                    item {
+                        WearM3SwitchRow(
+                            label = "播完当前歌曲再停",
+                            checked = finishTrack,
+                            onCheckedChange = { finishTrack = it },
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                        )
+                    }
+
+                    item { WearM3ListSubHeader(title = "选择倒计时", transformation = SurfaceTransformation(spec)) }
+
+                    for (min in SLEEP_PRESET_MINUTES) {
+                        item(key = "sleep_$min") {
+                            WearM3ListButton(
+                                label = "$min 分钟后停止",
+                                onClick = {
+                                    PlaybackManager.startSleepTimer(min, finishTrack)
+                                    onBack()
+                                },
+                                transformation = SurfaceTransformation(spec),
+                                modifier = Modifier.transformedHeight(this, spec),
+                                leadingIcon = { VectorTimerIcon(color = scheme.primary, size = 17.dp) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 1:1 复刻 `SongDetailScreen`（播控页上滑或更多页进入：封面 + 汽水红心 + 下一首 + 可视化换源 + 离线下载）
+ */
+@Composable
+fun SongDetailScreen(
+    onOpenSourceSwitch: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val state by PlaybackManager.state.collectAsState()
+    val likedIds by LikedTrackStore.likedIds.collectAsState()
+    val dlState by DownloadManager.state.collectAsState()
+    val listState = rememberTransformingLazyColumnState()
+    val spec = rememberTransformationSpec()
+    val scheme = MaterialTheme.colorScheme
+
+    val track = state.currentTrack
+    val coverBmp = rememberCoverBitmap(track?.cover.orEmpty(), maxSizePx = 120)
+    var toast by remember { mutableStateOf("") }
+    LaunchedEffect(toast) {
+        if (toast.isNotBlank()) {
+            delay(1700L)
+            toast = ""
+        }
+    }
+
+    val isLiked = track != null && !track.isLxTrack() && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX) && track.id in likedIds
+    val isDownloaded = track != null && track.id in dlState.downloadedIds
+    val isDownloading = track != null && (track.id == dlState.activeTrackId || track.id in dlState.queuedIds)
+
+    WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            WearPageSurfaceBackdrop()
+
+            ScreenScaffold(scrollState = listState) { contentPadding ->
+                TransformingLazyColumn(
+                    state = listState,
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    item {
+                        ListHeader(
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec),
+                        ) {
+                            Text(
+                                text = toast.ifBlank { "歌曲详情" },
+                                color = if (toast.isNotBlank()) scheme.primary else scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    if (track == null) {
+                        item {
+                            Text(
+                                text = "当前没有正在播放的歌曲",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
+                    } else {
+                        item {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                            ) {
+                                WearTrackCover(bitmap = coverBmp, size = 54.dp)
+                                Text(
+                                    text = track.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                )
+                                Text(
+                                    text = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                )
+                            }
+                        }
+
+                        if (!track.isLxTrack() && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX)) {
+                            item {
+                                WearM3ListButton(
+                                    label = if (isLiked) "已加入汽水红心" else "红心喜欢",
+                                    highlighted = isLiked,
+                                    onClick = { LikedTrackStore.toggleLike(track) { toast = it } },
+                                    transformation = SurfaceTransformation(spec),
+                                    modifier = Modifier.transformedHeight(this, spec),
+                                    leadingIcon = {
+                                        VectorHeartIcon(
+                                            color = if (isLiked) Color(0xFFFF5B79) else scheme.onSurface,
+                                            filled = isLiked,
+                                            size = 17.dp,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
+                        if (!track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX)) {
+                            item {
+                                WearM3ListButton(
+                                    label = "可视化换源",
+                                    secondaryLabel = "跨平台选择更稳版本",
+                                    onClick = onOpenSourceSwitch,
+                                    transformation = SurfaceTransformation(spec),
+                                    modifier = Modifier.transformedHeight(this, spec),
+                                    leadingIcon = { VectorSwapIcon(color = scheme.primary, size = 17.dp) },
+                                )
+                            }
+
+                            item {
+                                WearM3ListButton(
+                                    label = when {
+                                        isDownloading -> "正在离线下载..."
+                                        isDownloaded -> "已保存离线"
+                                        else -> "下载到本地离线"
+                                    },
+                                    highlighted = isDownloaded,
+                                    onClick = {
+                                        if (isDownloaded) toast = "已在离线下载库中"
+                                        else if (!isDownloading) DownloadManager.enqueueTrack(track) { toast = it }
+                                    },
+                                    transformation = SurfaceTransformation(spec),
+                                    modifier = Modifier.transformedHeight(this, spec),
+                                    leadingIcon = {
+                                        when {
+                                            isDownloading -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            isDownloaded -> VectorCheckIcon(color = scheme.primary, size = 17.dp)
+                                            else -> VectorDownloadIcon(color = scheme.onSurface, size = 17.dp)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+
+                        item {
+                            WearM3ListButton(
+                                label = "加入下一首播放",
+                                onClick = {
+                                    PlaybackManager.addPlayNext(track)
+                                    toast = "已添加到下一首"
+                                },
+                                transformation = SurfaceTransformation(spec),
+                                modifier = Modifier.transformedHeight(this, spec),
+                                leadingIcon = { VectorQueueIcon(color = scheme.onSurface, size = 17.dp) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 1:1 复刻 lx-music-compose `SourceSwitchScreen`（可视化跨平台换源列表，告别盲切 #1/#2/#3）
+ */
+@Composable
+fun SourceSwitchScreen(
+    onSelectedAndPop: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val state by PlaybackManager.state.collectAsState()
+    val lxState by LxSourceManager.state.collectAsState()
+    val listState = rememberTransformingLazyColumnState()
+    val spec = rememberTransformationSpec()
+    val scheme = MaterialTheme.colorScheme
+
+    val origin = state.currentTrack
+    var alternatives by remember(origin?.id) { mutableStateOf<List<LxTrackMeta>>(emptyList()) }
+    var loading by remember(origin?.id) { mutableStateOf(true) }
+
+    LaunchedEffect(origin?.id) {
+        if (origin == null) {
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = true
+        val platforms = lxState.activePlatformCodes().ifEmpty { LxPlatform.DEFAULT_PRIORITY }
+        val keyword = listOf(origin.name, origin.artist).filter { it.isNotBlank() }.joinToString(" ").trim()
+        val found = withContext(Dispatchers.IO) {
+            LxSearchClient.searchAggregated(keyword, platforms = platforms, perPlatformLimit = 5)
+        }
+        alternatives = found
+        loading = false
+    }
+
+    WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            WearPageSurfaceBackdrop()
+
+            ScreenScaffold(scrollState = listState) { contentPadding ->
+                TransformingLazyColumn(
+                    state = listState,
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    item {
+                        ListHeader(
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec),
+                        ) {
+                            Text(text = "换源")
+                        }
+                    }
+
+                    if (origin != null) {
+                        item {
+                            Text(
+                                text = origin.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                            )
+                        }
+                    }
+
+                    when {
+                        loading -> {
+                            item {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                    Text(
+                                        text = "正在跨平台检索候选...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
+                        alternatives.isEmpty() -> {
+                            item {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    VectorSwapIcon(color = scheme.primaryDim, size = 22.dp)
+                                    Text(
+                                        text = "未找到其他平台的匹配候选",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                        }
+
+                        else -> {
+                            items(alternatives, key = { "${it.platform}_${it.songmid}_${it.id}" }) { meta ->
+                                val itemTrack = TrackItem.fromLxMeta(meta)
+                                WearTrackRow(
+                                    track = itemTrack,
+                                    sourceBadge = LxPlatform.labelOf(meta.platform),
+                                    onClick = {
+                                        PlaybackManager.playSelectedLxAlternative(meta)
+                                        onSelectedAndPop()
+                                    },
+                                    transformation = SurfaceTransformation(spec),
+                                    modifier = Modifier.transformedHeight(this, spec),
+                                )
+                            }
                         }
                     }
                 }

@@ -4,19 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -27,11 +20,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,9 +27,8 @@ import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
-import androidx.wear.compose.material3.ButtonDefaults
-import androidx.wear.compose.material3.EdgeButton
-import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.CircularProgressIndicator
+import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
@@ -50,9 +37,6 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.lx.LxSourceManager
-import com.qishui.watch.ui.components.AmbientBackdropCanvas
-import com.qishui.watch.ui.components.QishuiLoadingRing
-import com.qishui.watch.ui.components.TactileGlassButton
 import com.qishui.watch.ui.components.VectorFolderIcon
 import com.qishui.watch.ui.components.VectorLinkIcon
 import com.qishui.watch.ui.components.VectorMemoryIcon
@@ -63,7 +47,9 @@ import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListButton
 import com.qishui.watch.ui.components.WearM3ListSubHeader
 import com.qishui.watch.ui.components.WearM3RadioRow
+import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
 import com.qishui.watch.ui.components.WearSwipeActionRow
+import com.qishui.watch.ui.components.WearTextInputOverlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,53 +66,30 @@ fun LxSourceScreen(
     val scheme = MaterialTheme.colorScheme
     val lxState by LxSourceManager.state.collectAsState()
 
-    var showUrlBox by remember { mutableStateOf(false) }
-    var urlInput by remember { mutableStateOf("") }
+    var showUrlDialog by remember { mutableStateOf(false) }
     var importingUrl by remember { mutableStateOf(false) }
     var urlResultMsg by remember { mutableStateOf("") }
     var showLogs by remember { mutableStateOf(false) }
 
     val enabledSources = lxState.enabledSources()
 
-    fun submitUrlImport() {
-        val raw = urlInput.trim()
+    fun submitUrlImport(url: String) {
+        val raw = url.trim()
         if (raw.isEmpty() || importingUrl) return
         scope.launch {
             importingUrl = true
-            urlResultMsg = "正在下载校验脚本..."
+            urlResultMsg = "正在拉取并校验音源..."
             val res = withContext(Dispatchers.IO) { LxSourceManager.importFromUrl(raw) }
             importingUrl = false
             urlResultMsg = res.message
-            if (res.ok) {
-                urlInput = ""
-                showUrlBox = false
-            }
         }
     }
 
-    WatchSwipeDismissContainer(
-        edgeOnly = false,
-        onDismiss = onBack,
-    ) {
-        Box(modifier = Modifier.fillMaxSize().background(scheme.background)) {
-            AmbientBackdropCanvas(accentColor = scheme.primary, intensity = 0.55f)
+    WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            WearPageSurfaceBackdrop()
 
-            ScreenScaffold(
-                scrollState = listState,
-                contentPadding = PaddingValues(top = 36.dp, start = 10.dp, end = 10.dp, bottom = 18.dp),
-                edgeButton = {
-                    EdgeButton(
-                        onClick = onBack,
-                        buttonSize = EdgeButtonSize.Small,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = scheme.primary,
-                            contentColor = scheme.onPrimary,
-                        ),
-                    ) {
-                        Text(text = "返回", fontWeight = FontWeight.SemiBold)
-                    }
-                },
-            ) { contentPadding ->
+            ScreenScaffold(scrollState = listState) { contentPadding ->
                 TransformingLazyColumn(
                     state = listState,
                     contentPadding = contentPadding,
@@ -139,16 +102,14 @@ fun LxSourceScreen(
                             modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
                         ) {
-                            Text(text = "自定义音源", color = scheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text(text = "自定义音源")
                         }
                     }
 
-                    // 1:1 复刻 WearUserApiScreen 顶部导入行：本地导入 + 链接导入 + 扫码推源
+                    // 1:1 复刻 WearUserApiScreen 顶部导入行：本地导入 + 链接导入(含一键粘贴) + 扫码推源
                     item {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, spec),
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -157,66 +118,19 @@ fun LxSourceScreen(
                                 onClick = onOpenLocalFileBrowser,
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.weight(1f),
-                                leadingIcon = { VectorFolderIcon(color = scheme.primary, size = 16.dp) },
+                                leadingIcon = { VectorFolderIcon(color = scheme.onSurface, size = 17.dp) },
                             )
-                            TactileGlassButton(
-                                onClick = { showUrlBox = !showUrlBox },
-                                shape = CircleShape,
-                                containerColor = if (showUrlBox) scheme.primaryContainer else scheme.surfaceContainer,
-                                borderColor = Color.Transparent,
-                                modifier = Modifier.size(44.dp),
+                            FilledTonalIconButton(
+                                onClick = { showUrlDialog = true },
+                                modifier = Modifier.size(46.dp),
                             ) {
-                                VectorLinkIcon(color = if (showUrlBox) scheme.primary else scheme.onSurface, size = 16.dp)
+                                VectorLinkIcon(color = scheme.primary, size = 17.dp)
                             }
-                            TactileGlassButton(
+                            FilledTonalIconButton(
                                 onClick = onOpenQrImport,
-                                shape = CircleShape,
-                                containerColor = scheme.surfaceContainer,
-                                borderColor = Color.Transparent,
-                                modifier = Modifier.size(44.dp),
+                                modifier = Modifier.size(46.dp),
                             ) {
-                                VectorQrIcon(color = scheme.onSurface, size = 16.dp)
-                            }
-                        }
-                    }
-
-                    if (showUrlBox) {
-                        item {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(scheme.surfaceContainer)
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(scheme.surfaceContainerHigh)
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                ) {
-                                    if (urlInput.isEmpty()) {
-                                        Text(text = "输入 https://...js 链接", color = scheme.onSurfaceVariant, fontSize = 11.sp)
-                                    }
-                                    BasicTextField(
-                                        value = urlInput,
-                                        onValueChange = { urlInput = it },
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = scheme.onSurface, fontSize = 11.5.sp),
-                                        cursorBrush = SolidColor(scheme.primary),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                        keyboardActions = KeyboardActions(onDone = { submitUrlImport() }),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                                WearM3ListButton(
-                                    label = if (importingUrl) "导入中..." else "确认从链接导入",
-                                    highlighted = true,
-                                    enabled = !importingUrl && urlInput.isNotBlank(),
-                                    onClick = { submitUrlImport() },
-                                )
+                                VectorQrIcon(color = scheme.onSurface, size = 17.dp)
                             }
                         }
                     }
@@ -224,7 +138,7 @@ fun LxSourceScreen(
                     if (importingUrl) {
                         item {
                             Box(modifier = Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-                                QishuiLoadingRing(size = 22.dp, color = scheme.primary)
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
                             }
                         }
                     }
@@ -233,15 +147,14 @@ fun LxSourceScreen(
                         item {
                             Text(
                                 text = urlResultMsg,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = scheme.primary,
-                                fontSize = 10.5.sp,
                                 textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                             )
                         }
                     }
 
-                    // 路由策略切换
                     item {
                         WearM3ListButton(
                             label = "换源策略: ${lxState.routePolicy.shortLabel}",
@@ -256,24 +169,20 @@ fun LxSourceScreen(
                     if (lxState.sources.isEmpty()) {
                         item {
                             Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                VectorPluginIcon(color = scheme.primaryDim, size = 24.dp)
+                                VectorPluginIcon(color = scheme.primaryDim, size = 26.dp)
                                 Text(
-                                    text = "尚未导入落雪 .js 音源",
-                                    color = scheme.onSurface,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    text = "尚未导入音源",
+                                    style = MaterialTheme.typography.titleSmall,
                                     textAlign = TextAlign.Center,
                                 )
                                 Text(
-                                    text = "支持本地文件导入、URL 下载或手机扫码推源（原版落雪 v2 协议 + OkHttp 直连）",
+                                    text = "点上方「本地导入」选 .js，或点 🔗 粘贴链接拉取音源",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = scheme.onSurfaceVariant,
-                                    fontSize = 10.sp,
                                     textAlign = TextAlign.Center,
                                 )
                             }
@@ -284,13 +193,13 @@ fun LxSourceScreen(
                             val statusText = when {
                                 activeFirst == null -> "已停用全部自定义音源"
                                 activeFirst.lastError.isNotBlank() -> "异常: ${activeFirst.lastError.take(28)}"
-                                lxState.engineLoaded -> "就绪 · 首选 ${activeFirst.name}"
-                                else -> "待命 · 共启用 ${enabledSources.size} 个（左滑删源）"
+                                lxState.engineLoaded -> "已就绪 · 首选 ${activeFirst.name}"
+                                else -> "待命 · 启用 ${enabledSources.size} 个（左滑删除）"
                             }
                             Text(
                                 text = statusText,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = if (activeFirst != null && activeFirst.lastError.isBlank()) scheme.primary else scheme.onSurfaceVariant,
-                                fontSize = 10.sp,
                                 textAlign = TextAlign.Center,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -301,10 +210,10 @@ fun LxSourceScreen(
                         itemsIndexed(lxState.sources, key = { _, src -> "src_${src.id}" }) { index, src ->
                             val metaSub = buildList {
                                 if (src.version.isNotBlank()) add("v${src.version.removePrefix("v")}")
+                                if (src.author.isNotBlank()) add(src.author)
                                 val count = src.supportedPlatformCodes().size
                                 if (count > 0) add("$count 平台")
                                 if (index == 0 && src.enabled) add("首选")
-                                if (src.lastError.isNotBlank()) add("异常")
                             }.joinToString(" · ")
 
                             WearSwipeActionRow(
@@ -333,12 +242,11 @@ fun LxSourceScreen(
                             }
                         }
 
-                        // 1:1 复刻 WearUserApiScreen「释放 JS 引擎内存」按钮
                         if (lxState.engineLoaded) {
                             item {
                                 WearM3ListButton(
                                     label = "释放 JS 引擎内存",
-                                    secondaryLabel = "空闲 90 秒也会自动释放",
+                                    secondaryLabel = "空闲 90 秒自动释放",
                                     onClick = { LxSourceManager.releaseAllRuntimes(isIdle = false) },
                                     transformation = SurfaceTransformation(spec),
                                     modifier = Modifier.transformedHeight(this, spec),
@@ -349,10 +257,10 @@ fun LxSourceScreen(
                     }
 
                     if (lxState.recentLogs.isNotEmpty()) {
-                        item { WearM3ListSubHeader(title = "诊断日志") }
+                        item { WearM3ListSubHeader(title = "诊断日志", transformation = SurfaceTransformation(spec)) }
                         item {
                             WearM3ListButton(
-                                label = if (showLogs) "收起直连与脚本日志" else "查看运行日志 (${lxState.recentLogs.size})",
+                                label = if (showLogs) "收起运行日志" else "查看运行日志 (${lxState.recentLogs.size})",
                                 secondaryLabel = if (showLogs) null else lxState.recentLogs.firstOrNull(),
                                 onClick = { showLogs = !showLogs },
                                 transformation = SurfaceTransformation(spec),
@@ -380,6 +288,19 @@ fun LxSourceScreen(
                     }
                 }
             }
+
+            WearTextInputOverlay(
+                visible = showUrlDialog,
+                title = "从链接导入音源",
+                placeholder = "https://.../source.js",
+                confirmLabel = "导入",
+                showPasteButton = true,
+                onDismiss = { showUrlDialog = false },
+                onConfirm = { url ->
+                    showUrlDialog = false
+                    submitUrlImport(url)
+                },
+            )
         }
     }
 }

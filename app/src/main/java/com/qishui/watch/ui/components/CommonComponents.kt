@@ -1,6 +1,12 @@
 package com.qishui.watch.ui.components
 
+import android.content.BroadcastReceiver
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.os.BatteryManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -38,20 +44,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -61,9 +73,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -71,9 +88,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.CircularProgressIndicator
+import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.ListSubHeader
 import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.RadioButton
 import androidx.wear.compose.material3.SurfaceTransformation
+import androidx.wear.compose.material3.SwitchButton
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.TimeText
+import androidx.wear.compose.material3.TimeTextDefaults
+import androidx.wear.compose.material3.timeTextCurvedText
+import androidx.wear.compose.material3.timeTextSeparator
 import com.qishui.watch.bridge.TrackItem
 import com.qishui.watch.ui.util.rememberCoverBitmap
 import kotlin.math.PI
@@ -82,12 +108,99 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.launch
 
-// ============================================================
-// v9.0 LX Compose 1:1 原生 Wear OS Material 3 Expressive 组件套件
-// ============================================================
+/** 全局共享封面背景开关提供给所有二级页面 */
+val LocalSharedCoverBackdrop = compositionLocalOf<Bitmap?> { null }
 
 /**
- * 1:1 对齐 lx-music-compose `WearHomeBrowseScreen` / `Settings` 的原生弧形缩放 Tonal 按钮行
+ * 1:1 复刻 lx-music-compose `WearTimeText`：
+ * - 圆屏采用原生贴边弯曲 `TimeText`（支持可选电量 %）
+ * - 方屏自动降级顶部圆角胶囊时钟
+ */
+@Composable
+fun WearCurvedTimeText(
+    showBatteryPercent: Boolean = false,
+    transparentBackground: Boolean = false,
+) {
+    val timeSource = TimeTextDefaults.rememberTimeSource(TimeTextDefaults.timeFormat())
+    val percent = if (showBatteryPercent) rememberWatchBatteryPercent() else null
+    val batteryText = percent?.let { "$it%" }
+    val bg = if (transparentBackground) Color.Transparent else MaterialTheme.colorScheme.background.copy(alpha = 0.92f)
+    val isRound = LocalConfiguration.current.isScreenRound
+
+    if (isRound) {
+        val style = TimeTextDefaults.timeTextStyle(color = MaterialTheme.colorScheme.onBackground)
+        if (batteryText == null) {
+            TimeText(timeSource = timeSource, backgroundColor = bg) { time ->
+                timeTextCurvedText(time, style)
+            }
+        } else {
+            TimeText(timeSource = timeSource, backgroundColor = bg) { time ->
+                timeTextCurvedText(time, style)
+                timeTextSeparator(style)
+                timeTextCurvedText(batteryText, style)
+            }
+        }
+    } else {
+        Box(
+            modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            val time = timeSource.currentTime()
+            Text(
+                text = if (batteryText == null) time else "$time · $batteryText",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(bg)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun rememberWatchBatteryPercent(): Int? {
+    val context = LocalContext.current.applicationContext
+    var percent by remember { mutableStateOf<Int?>(null) }
+    DisposableEffect(context) {
+        fun readIntent(intent: Intent?) {
+            if (intent == null) return
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            if (level >= 0 && scale > 0) {
+                percent = ((level * 100f) / scale).roundToInt().coerceIn(0, 100)
+            }
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) = readIntent(intent)
+        }
+        val sticky = runCatching { context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
+        readIntent(sticky)
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+    return percent
+}
+
+/**
+ * 1:1 复刻 lx-music-compose `WearPageBackground`：
+ * 默认纯 OLED 极黑（零杂乱渐变）；若用户在「外观设置」开启了「全站共享封面背景」，则透出 88% 压暗的模糊专辑封面。
+ */
+@Composable
+fun WearPageSurfaceBackdrop(modifier: Modifier = Modifier) {
+    val sharedBmp = LocalSharedCoverBackdrop.current
+    if (sharedBmp != null) {
+        WearArtworkBackdrop(bitmap = sharedBmp, scrimAlpha = 0.88f, modifier = modifier)
+    } else {
+        Box(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+    }
+}
+
+/**
+ * 1:1 对齐 lx-music-compose 原生 Wear Compose Material3 `FilledTonalButton`（完全零玻璃！）
  */
 @Composable
 fun WearM3ListButton(
@@ -104,69 +217,82 @@ fun WearM3ListButton(
 ) {
     val scheme = MaterialTheme.colorScheme
     val colors = when {
-        destructive -> ButtonDefaults.buttonColors(
+        destructive -> ButtonDefaults.filledTonalButtonColors(
             containerColor = scheme.errorContainer,
             contentColor = scheme.onErrorContainer,
+            secondaryContentColor = scheme.onErrorContainer.copy(alpha = 0.84f),
+            iconColor = scheme.onErrorContainer,
         )
         highlighted -> ButtonDefaults.filledTonalButtonColors(
             containerColor = scheme.primaryContainer,
             contentColor = scheme.onPrimaryContainer,
+            secondaryContentColor = scheme.onPrimaryContainer.copy(alpha = 0.84f),
+            iconColor = scheme.primary,
         )
-        else -> ButtonDefaults.filledTonalButtonColors(
-            containerColor = scheme.surfaceContainer,
-            contentColor = scheme.onSurface,
-        )
+        else -> ButtonDefaults.filledTonalButtonColors()
     }
 
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.fillMaxWidth(),
-        colors = colors,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
-        transformation = transformation,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (leadingIcon != null) {
-                Box(
-                    modifier = Modifier.size(22.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    leadingIcon()
+    if (trailingContent == null) {
+        FilledTonalButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier.fillMaxWidth(),
+            colors = colors,
+            transformation = transformation,
+            icon = leadingIcon?.let { iconSlot ->
+                {
+                    Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                        iconSlot()
+                    }
                 }
-                Spacer(modifier = Modifier.width(9.dp))
-            }
-            Column(modifier = Modifier.weight(1f)) {
+            },
+            label = {
                 Text(
                     text = label,
-                    color = when {
-                        destructive -> scheme.onErrorContainer
-                        highlighted -> scheme.onPrimaryContainer
-                        else -> scheme.onSurface
-                    },
-                    fontSize = 13.sp,
-                    fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (!secondaryLabel.isNullOrBlank()) {
+            },
+            secondaryLabel = secondaryLabel?.takeIf { it.isNotBlank() }?.let { sub ->
+                {
                     Text(
-                        text = secondaryLabel,
-                        color = when {
-                            destructive -> scheme.onErrorContainer.copy(alpha = 0.80f)
-                            highlighted -> scheme.onPrimaryContainer.copy(alpha = 0.82f)
-                            else -> scheme.onSurfaceVariant
-                        },
-                        fontSize = 10.5.sp,
+                        text = sub,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-            if (trailingContent != null) {
+            },
+        )
+    } else {
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier.fillMaxWidth(),
+            colors = colors,
+            transformation = transformation,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (leadingIcon != null) {
+                    Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                        leadingIcon()
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!secondaryLabel.isNullOrBlank()) {
+                        Text(
+                            text = secondaryLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.width(6.dp))
                 trailingContent()
             }
@@ -175,10 +301,7 @@ fun WearM3ListButton(
 }
 
 /**
- * 1:1 对齐 lx-music-compose `WearTrackRow.kt`：
- * - 左侧 36.dp 圆角 10.dp 专辑封面
- * - 当前播放行自动变为柔和的 primaryContainer 暗色调 + 封面半透黑层叠加 3 柱动态均衡器（暂停态显示暂停符）
- * - 副标题含状态圆点 + 紧凑平台/离线小标（QQ / WY / KW / KG / MG / 离线 / VIP）+ 歌手名
+ * 1:1 复刻 lx-music-compose `WearTrackRow.kt`（原生 Wear MD3 `Button` + `icon`/`label`/`secondaryLabel` 槽位）
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -198,94 +321,96 @@ fun WearTrackRow(
         ButtonDefaults.filledTonalButtonColors(
             containerColor = scheme.primaryContainer,
             contentColor = scheme.primary,
+            secondaryContentColor = scheme.onPrimaryContainer.copy(alpha = 0.88f),
+            iconColor = scheme.primary,
         )
     } else {
-        ButtonDefaults.filledTonalButtonColors(
-            containerColor = scheme.surfaceContainer,
-            contentColor = scheme.onSurface,
-        )
+        ButtonDefaults.filledTonalButtonColors()
+    }
+
+    val dur = formatTrackDuration(track.durationMs)
+    val artistText = when {
+        track.artist.isNotBlank() && dur.isNotBlank() -> "${track.artist} · $dur"
+        track.artist.isNotBlank() -> track.artist
+        else -> if (isCurrent) (if (isPlaying) "播放中" else "已暂停") else "未知歌手"
     }
 
     Button(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         colors = colors,
-        contentPadding = PaddingValues(start = 8.dp, top = 6.dp, end = 12.dp, bottom = 6.dp),
+        contentPadding = PaddingValues(start = 8.dp, top = 6.dp, end = 14.dp, bottom = 6.dp),
         transformation = transformation,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        icon = {
             WearTrackCover(
                 bitmap = coverBmp,
                 size = 36.dp,
                 isCurrent = isCurrent,
                 isPlaying = isPlaying,
             )
-            Spacer(modifier = Modifier.width(9.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = track.name,
-                        color = if (isCurrent) scheme.primary else if (track.isInvalid) scheme.onSurfaceVariant else scheme.onSurface,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .then(if (isCurrent) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier),
+        },
+        label = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = track.name,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else null,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .then(
+                            if (isCurrent) {
+                                Modifier.basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    initialDelayMillis = 1200,
+                                    repeatDelayMillis = 1800,
+                                )
+                            } else {
+                                Modifier
+                            }
+                        ),
+                )
+                if (isOffline) {
+                    WearCompactBadge(
+                        label = "离线",
+                        containerColor = scheme.secondary,
+                        contentColor = scheme.onSecondary,
                     )
-                    if (isOffline) {
-                        WearCompactBadge(
-                            label = "离线",
-                            containerColor = scheme.secondary,
-                            contentColor = scheme.onSecondary,
-                        )
-                    } else if (track.isVip && !track.isLxTrack()) {
-                        WearCompactBadge(
-                            label = "VIP",
-                            containerColor = scheme.surfaceContainerHigh,
-                            contentColor = scheme.primary,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(1.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (isCurrent) {
-                        WearStatusDot(isPlaying = isPlaying)
-                    }
-                    if (!sourceBadge.isNullOrBlank()) {
-                        WearCompactBadge(
-                            label = sourceBadge,
-                            containerColor = scheme.secondaryContainer,
-                            contentColor = scheme.onSecondaryContainer,
-                        )
-                    }
-                    val dur = formatTrackDuration(track.durationMs)
-                    val subtitle = when {
-                        track.artist.isNotBlank() && dur.isNotBlank() -> "${track.artist} · $dur"
-                        track.artist.isNotBlank() -> track.artist
-                        else -> if (isCurrent) (if (isPlaying) "播放中" else "已暂停") else "未知歌手"
-                    }
-                    Text(
-                        text = subtitle,
-                        color = if (isCurrent) scheme.onPrimaryContainer.copy(alpha = 0.86f) else scheme.onSurfaceVariant,
-                        fontSize = 10.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                } else if (track.isVip && !track.isLxTrack() && !track.id.startsWith("local_uri:")) {
+                    WearCompactBadge(
+                        label = "VIP",
+                        containerColor = scheme.surfaceContainerHigh,
+                        contentColor = scheme.primary,
                     )
                 }
             }
-        }
-    }
+        },
+        secondaryLabel = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (isCurrent) {
+                    WearStatusDot(isPlaying = isPlaying)
+                }
+                if (!sourceBadge.isNullOrBlank()) {
+                    WearCompactBadge(
+                        label = sourceBadge,
+                        containerColor = scheme.secondaryContainer,
+                        contentColor = scheme.onSecondaryContainer,
+                    )
+                }
+                Text(
+                    text = artistText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+    )
 }
 
 @Composable
@@ -315,19 +440,19 @@ fun WearTrackCover(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            VectorMusicNoteIcon(color = fallbackTint, size = 17.dp)
+            VectorMusicNoteIcon(color = fallbackTint, size = 18.dp)
         }
         if (isCurrent) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.52f)),
+                    .background(Color.Black.copy(alpha = 0.50f)),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isPlaying) {
                     WearEqualizerBars(color = scheme.primary)
                 } else {
-                    VectorPauseIcon(color = scheme.primary, size = 16.dp)
+                    VectorPauseIcon(color = scheme.primary, size = 17.dp)
                 }
             }
         }
@@ -338,20 +463,20 @@ fun WearTrackCover(
 fun WearEqualizerBars(color: Color = MaterialTheme.colorScheme.primary) {
     val transition = rememberInfiniteTransition(label = "wear_eq_bars")
     val bar1 by transition.animateFloat(
-        initialValue = 0.32f,
-        targetValue = 0.96f,
+        initialValue = 0.35f,
+        targetValue = 0.95f,
         animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse),
         label = "eq_b1",
     )
     val bar2 by transition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 0.28f,
+        initialValue = 0.92f,
+        targetValue = 0.30f,
         animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
         label = "eq_b2",
     )
     val bar3 by transition.animateFloat(
-        initialValue = 0.42f,
-        targetValue = 0.88f,
+        initialValue = 0.45f,
+        targetValue = 0.85f,
         animationSpec = infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse),
         label = "eq_b3",
     )
@@ -395,25 +520,209 @@ fun WearCompactBadge(
     containerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
     contentColor: Color = MaterialTheme.colorScheme.onSecondaryContainer,
 ) {
-    Box(
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        fontSize = 9.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        color = contentColor,
         modifier = Modifier
             .clip(RoundedCornerShape(4.dp))
             .background(containerColor)
-            .padding(horizontal = 4.dp, vertical = 0.5.dp),
+            .padding(horizontal = 4.dp),
+    )
+}
+
+/**
+ * 原生 Wear OS Material3 `SwitchButton` 封装（1:1 对齐 lx-music-compose）
+ */
+@Composable
+fun WearM3SwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    secondaryLabel: String? = null,
+    transformation: SurfaceTransformation? = null,
+) {
+    SwitchButton(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier.fillMaxWidth(),
+        transformation = transformation,
+        label = { Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        secondaryLabel = secondaryLabel?.takeIf { it.isNotBlank() }?.let { sub ->
+            { Text(text = sub, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        },
+    )
+}
+
+/**
+ * 原生 Wear OS Material3 `RadioButton` 封装（1:1 对齐 lx-music-compose）
+ */
+@Composable
+fun WearM3RadioRow(
+    label: String,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier,
+    secondaryLabel: String? = null,
+    transformation: SurfaceTransformation? = null,
+) {
+    RadioButton(
+        selected = selected,
+        onSelect = onSelect,
+        modifier = modifier.fillMaxWidth(),
+        transformation = transformation,
+        label = { Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        secondaryLabel = secondaryLabel?.takeIf { it.isNotBlank() }?.let { sub ->
+            { Text(text = sub, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        },
+    )
+}
+
+@Composable
+fun WearM3ListSubHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    transformation: SurfaceTransformation? = null,
+) {
+    ListSubHeader(
+        modifier = modifier.fillMaxWidth(),
+        transformation = transformation,
     ) {
-        Text(
-            text = label,
-            color = contentColor,
-            fontSize = 8.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
+        Text(text = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 /**
- * 轻量自研左滑露出操作行（模拟 WearSwipeToReveal）：
- * - 向左轻滑露出右侧快捷按钮（如「下一首」或「删除」），向右滑回或点击自动复原，与返回右滑手势零冲突
+ * 1:1 对齐 Wear OS 文本输入弹窗（支持「一键粘贴剪贴板」，专门解决手表粘贴 .js 链接不便的痛点！）
+ */
+@Composable
+fun WearTextInputOverlay(
+    visible: Boolean,
+    title: String,
+    placeholder: String,
+    initialText: String = "",
+    confirmLabel: String = "确定",
+    showPasteButton: Boolean = true,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    if (!visible) return
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    var text by remember(visible, initialText) { mutableStateOf(initialText) }
+    var pasteHint by remember(visible) { mutableStateOf("") }
+
+    fun pasteFromClipboard() {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+        if (!clip.isNullOrBlank()) {
+            text = clip
+            pasteHint = "已粘贴剪贴板内容"
+        } else {
+            pasteHint = "剪贴板为空"
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(scheme.background)
+            .padding(horizontal = 16.dp, vertical = 26.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = scheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(scheme.surfaceContainerHigh)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                if (text.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.70f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = scheme.onSurface,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    cursorBrush = SolidColor(scheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (text.isNotBlank()) onConfirm(text.trim())
+                    }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (pasteHint.isNotBlank()) {
+                Text(
+                    text = pasteHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.primary,
+                    maxLines = 1,
+                )
+            }
+
+            if (showPasteButton) {
+                FilledTonalButton(
+                    onClick = ::pasteFromClipboard,
+                    modifier = Modifier.fillMaxWidth().height(36.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    label = { Text("一键粘贴剪贴板", fontSize = 11.5.sp, maxLines = 1) },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).height(38.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    label = { Text("取消", fontSize = 12.sp, maxLines = 1) },
+                )
+                Button(
+                    onClick = { if (text.isNotBlank()) onConfirm(text.trim()) },
+                    enabled = text.isNotBlank(),
+                    modifier = Modifier.weight(1f).height(38.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    label = { Text(confirmLabel, fontSize = 12.sp, maxLines = 1) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 轻量自研左滑露出操作行（与右滑返回手势零冲突）
  */
 @Composable
 fun WearSwipeActionRow(
@@ -491,150 +800,29 @@ fun WearSwipeActionRow(
     }
 }
 
-@Composable
-fun WearM3SwitchRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-    secondaryLabel: String? = null,
-    transformation: SurfaceTransformation? = null,
-) {
-    val scheme = MaterialTheme.colorScheme
-    WearM3ListButton(
-        label = label,
-        secondaryLabel = secondaryLabel,
-        highlighted = checked,
-        onClick = { onCheckedChange(!checked) },
-        modifier = modifier,
-        transformation = transformation,
-        trailingContent = {
-            val trackColor = if (checked) scheme.primary else scheme.surfaceContainerHigh
-            val thumbColor = if (checked) scheme.onPrimary else scheme.onSurfaceVariant
-            Box(
-                modifier = Modifier
-                    .size(width = 32.dp, height = 18.dp)
-                    .clip(CircleShape)
-                    .background(trackColor)
-                    .padding(2.dp),
-                contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(14.dp)
-                        .clip(CircleShape)
-                        .background(thumbColor),
-                )
-            }
-        },
-    )
-}
-
-@Composable
-fun WearM3RadioRow(
-    label: String,
-    selected: Boolean,
-    onSelect: () -> Unit,
-    modifier: Modifier = Modifier,
-    secondaryLabel: String? = null,
-    transformation: SurfaceTransformation? = null,
-) {
-    val scheme = MaterialTheme.colorScheme
-    WearM3ListButton(
-        label = label,
-        secondaryLabel = secondaryLabel,
-        highlighted = selected,
-        onClick = onSelect,
-        modifier = modifier,
-        transformation = transformation,
-        trailingContent = {
-            Box(
-                modifier = Modifier
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .border(
-                        width = 1.8.dp,
-                        color = if (selected) scheme.primary else scheme.outline,
-                        shape = CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (selected) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(scheme.primary),
-                    )
-                }
-            }
-        },
-    )
-}
-
-@Composable
-fun WearM3ListSubHeader(
-    title: String,
-    modifier: Modifier = Modifier,
-) {
-    Text(
-        text = title,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 2.dp),
-    )
-}
-
 // ============================================================
-// 兼容保留组件（供 QrLogin / Queue / RoamingScene / ThemePicker 等页面复用）
+// 零玻璃兼容层（确保 QrLoginScreen / LxImportQrScreen 也自动转为纯黑 OLED + 原生实心 MD3）
 // ============================================================
 
 @Composable
 fun AmbientBackdropCanvas(
     accentColor: Color = MaterialTheme.colorScheme.primary,
     secondaryColor: Color = MaterialTheme.colorScheme.secondary,
-    intensity: Float = 0.65f,
+    intensity: Float = 0.0f,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier.fillMaxSize()) {
-        drawRect(Color.Black)
-        val w = size.width
-        val h = size.height
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    accentColor.copy(alpha = (0.20f * intensity).coerceIn(0f, 0.40f)),
-                    Color.Transparent,
-                ),
-                center = Offset(w * 0.50f, h * 0.08f),
-                radius = w * 0.78f,
-            )
-        )
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    secondaryColor.copy(alpha = (0.12f * intensity).coerceIn(0f, 0.30f)),
-                    Color.Transparent,
-                ),
-                center = Offset(w * 0.80f, h * 0.25f),
-                radius = w * 0.65f,
-            )
-        )
-    }
+    // 1:1 复刻 lx-music-compose：列表与常规页严守纯净 OLED 极黑（若开启共享封面则透出模糊封面暗底）
+    WearPageSurfaceBackdrop(modifier = modifier)
 }
 
 @Composable
 fun ObsidianGlassCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 22.dp,
+    cornerRadius: Dp = 24.dp,
     highlighted: Boolean = false,
     accentGlow: Color = MaterialTheme.colorScheme.primary,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 11.dp, vertical = 9.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -642,17 +830,15 @@ fun ObsidianGlassCard(
     val isPressed by interactionSource.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 700f),
-        label = "glass_card_scale",
+        targetValue = if (isPressed) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 700f),
+        label = "solid_card_scale",
     )
     val shape = RoundedCornerShape(cornerRadius)
-    val bgColor = if (highlighted) {
-        scheme.primaryContainer
-    } else if (isPressed) {
-        scheme.surfaceContainerHigh
-    } else {
-        scheme.surfaceContainer
+    val bgColor = when {
+        highlighted -> scheme.primaryContainer
+        isPressed -> scheme.surfaceContainerHigh
+        else -> scheme.surfaceContainer
     }
 
     Column(
@@ -692,16 +878,15 @@ fun SectionLabelRow(
     ) {
         Text(
             text = title,
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
         if (trailing.isNotBlank()) {
             Text(
                 text = trailing,
+                style = MaterialTheme.typography.labelSmall,
                 color = accentColor,
-                fontSize = 10.sp,
                 maxLines = 1,
             )
         }
@@ -723,51 +908,21 @@ fun platformBrandColor(platformCode: String): Color {
 @Composable
 fun PlatformColorBadge(platformCode: String, label: String) {
     val tint = platformBrandColor(platformCode)
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(tint.copy(alpha = 0.20f))
-            .padding(horizontal = 4.5.dp, vertical = 1.dp),
-    ) {
-        Text(
-            text = label,
-            color = tint,
-            fontSize = 8.5.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
-    }
+    WearCompactBadge(label = label, containerColor = tint.copy(alpha = 0.20f), contentColor = tint)
 }
 
 @Composable
 fun QishuiLoadingRing(
     modifier: Modifier = Modifier,
-    size: Dp = 28.dp,
+    size: Dp = 24.dp,
     strokeWidth: Dp = 3.dp,
     color: Color = MaterialTheme.colorScheme.primary,
     trackColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
 ) {
-    val transition = rememberInfiniteTransition(label = "loading_ring")
-    val startAngle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ring_angle",
+    CircularProgressIndicator(
+        modifier = modifier.size(size),
+        strokeWidth = strokeWidth,
     )
-    Canvas(modifier = modifier.size(size)) {
-        val strokePx = strokeWidth.toPx()
-        drawCircle(color = trackColor, style = Stroke(width = strokePx))
-        drawArc(
-            color = color,
-            startAngle = startAngle,
-            sweepAngle = 115f,
-            useCenter = false,
-            style = Stroke(width = strokePx, cap = StrokeCap.Round),
-        )
-    }
 }
 
 @Composable
@@ -783,16 +938,11 @@ fun AccentBadge(
 fun CoverThumbnail(
     bitmap: Bitmap?,
     fallbackText: String = "♪",
-    size: Dp = 38.dp,
+    size: Dp = 36.dp,
     cornerRadius: Dp = 10.dp,
     isPlayingOverlay: Boolean = false,
 ) {
-    WearTrackCover(
-        bitmap = bitmap,
-        size = size,
-        isCurrent = isPlayingOverlay,
-        isPlaying = isPlayingOverlay,
-    )
+    WearTrackCover(bitmap = bitmap, size = size, isCurrent = isPlayingOverlay, isPlaying = isPlayingOverlay)
 }
 
 @Composable
@@ -807,10 +957,7 @@ fun MiniEqualizerBars(
         val value by transition.animateFloat(
             initialValue = 0f,
             targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1050, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
+            animationSpec = infiniteRepeatable(tween(1050, easing = LinearEasing), RepeatMode.Restart),
             label = "mini_eq_phase",
         )
         value
@@ -871,7 +1018,7 @@ fun formatTrackDuration(durationMs: Long): String {
 }
 
 // ============================================================
-// 统一精细线宽矢量图标库
+// 统一精细线宽矢量图标库（免 material-icons-extended 体积膨胀）
 // ============================================================
 
 @Composable
@@ -883,6 +1030,56 @@ fun VectorMusicNoteIcon(color: Color, size: Dp = 18.dp) {
         drawCircle(color, w * 0.15f, Offset(w * 0.36f, h * 0.72f))
         drawLine(color, Offset(w * 0.48f, h * 0.70f), Offset(w * 0.48f, h * 0.22f), stroke, StrokeCap.Round)
         drawLine(color, Offset(w * 0.48f, h * 0.22f), Offset(w * 0.76f, h * 0.30f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorTimerIcon(color: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.10f
+        drawCircle(color, w * 0.36f, Offset(w * 0.50f, h * 0.54f), style = Stroke(stroke))
+        drawLine(color, Offset(w * 0.40f, h * 0.12f), Offset(w * 0.60f, h * 0.12f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.50f, h * 0.54f), Offset(w * 0.50f, h * 0.34f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.50f, h * 0.54f), Offset(w * 0.66f, h * 0.54f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorSpeedIcon(color: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.10f
+        drawArc(color, 150f, 240f, false, Offset(w * 0.14f, h * 0.18f), Size(w * 0.72f, h * 0.72f), style = Stroke(stroke, cap = StrokeCap.Round))
+        drawLine(color, Offset(w * 0.50f, h * 0.56f), Offset(w * 0.72f, h * 0.36f), stroke, StrokeCap.Round)
+        drawCircle(color, w * 0.08f, Offset(w * 0.50f, h * 0.56f))
+    }
+}
+
+@Composable
+fun VectorHistoryIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.10f
+        drawArc(color, -45f, 270f, false, Offset(w * 0.16f, h * 0.16f), Size(w * 0.68f, h * 0.68f), style = Stroke(stroke, cap = StrokeCap.Round))
+        drawLine(color, Offset(w * 0.50f, h * 0.32f), Offset(w * 0.50f, h * 0.52f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.50f, h * 0.52f), Offset(w * 0.66f, h * 0.62f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorWaveformIcon(color: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.11f
+        drawLine(color, Offset(w * 0.18f, h * 0.38f), Offset(w * 0.18f, h * 0.62f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.39f, h * 0.20f), Offset(w * 0.39f, h * 0.80f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.61f, h * 0.30f), Offset(w * 0.61f, h * 0.70f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.82f, h * 0.42f), Offset(w * 0.82f, h * 0.58f), stroke, StrokeCap.Round)
     }
 }
 
