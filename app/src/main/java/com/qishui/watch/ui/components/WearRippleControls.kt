@@ -1,5 +1,6 @@
 package com.qishui.watch.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -10,9 +11,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -24,8 +26,8 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,6 +47,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -58,15 +62,58 @@ import androidx.compose.ui.util.lerp
 import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.MaterialTheme
 import com.qishui.watch.player.PlaybackManager
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.sin
 import kotlinx.coroutines.launch
 
 /**
- * 精致黄金比例 Wear OS 播控三键组（彻底修复中心播放键变形与顶边）：
- * - 左右切歌：42.dp 纯净圆形按钮（半透暗底 + 极细白边），干练不挤边缘
- * - 居中播放/暂停：64.dp 外圈纤细进度环 + 48.dp 严格同心正圆实心主控键（四周恒定 8dp 呼吸留白，绝不顶破圆环）
- * - 仅中心进度环局部订阅 PlaybackManager.positionMs，零整屏重组！
+ * 数学参数化 12 瓣 Wear OS MD3 Expressive 波浪形（Scallop / Cookie）：
+ * - morph = 0f（暂停态）：标准正圆（amplitude = 0）
+ * - morph = 1f（播放态）：12 瓣柔和有机圆润花瓣形（与参考图 1:1 一致）
+ * - 外圈进度轨道与内按钮共用完全相同的波浪相位与波幅，数学保证四周恒定均匀留白，绝不顶边变形！
+ */
+private fun buildScallopPath(
+    center: Offset,
+    baseRadius: Float,
+    amplitude: Float,
+    petals: Int = 12,
+    startFraction: Float = 0f,
+    endFraction: Float = 1f,
+    closePath: Boolean = false,
+): Path {
+    val path = Path()
+    val totalSteps = 144
+    val sFrac = startFraction.coerceIn(0f, 1f)
+    val eFrac = endFraction.coerceIn(sFrac, 1f)
+    val startStep = (sFrac * totalSteps).toInt()
+    val endStep = (eFrac * totalSteps).toInt().coerceAtLeast(startStep + 1)
+
+    for (step in startStep..endStep) {
+        val t = (step.toFloat() / totalSteps.toFloat()).coerceIn(sFrac, eFrac)
+        val theta = (-PI / 2.0) + t * 2.0 * PI
+        // 在 12 点钟位置（t = 0）对齐波峰，与参考图顶部进度起始点精准呼应
+        val waveAngle = t * 2.0 * PI * petals
+        val r = baseRadius + amplitude * cos(waveAngle).toFloat()
+        val x = center.x + r * cos(theta).toFloat()
+        val y = center.y + r * sin(theta).toFloat()
+        if (step == startStep) {
+            path.moveTo(x, y)
+        } else {
+            path.lineTo(x, y)
+        }
+    }
+    if (closePath) path.close()
+    return path
+}
+
+/**
+ * 1:1 复刻参考图 Wear OS MD3 Expressive 播控三键组（自适应圆屏直径，不裁剪、零描边、绝不变形）：
+ * - 左右切歌：饱满宽横向胶囊按钮（实心暗石板灰 + 柔和细线图标，按下微弹缩放）
+ * - 居中主控：暂停态正圆 + 圆形细轨道，播放态平滑形变为 12 瓣波浪曲奇 + 同款 12 瓣波浪进度轨道！
+ * - 仅中心波浪进度环局部订阅 PlaybackManager.positionMs，零整屏重组！
  */
 @Composable
 fun LxExpressiveMediaControls(
@@ -93,153 +140,158 @@ fun LxExpressiveMediaControls(
     val nextPressed by nextSource.collectIsPressedAsState()
 
     val prevScale by animateFloatAsState(
-        targetValue = if (prevPressed) 0.88f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 700f),
+        targetValue = if (prevPressed) 0.90f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 680f),
         label = "prev_scale",
     )
     val midScale by animateFloatAsState(
-        targetValue = if (midPressed) 0.91f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = 680f),
+        targetValue = if (midPressed) 0.92f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 640f),
         label = "mid_scale",
     )
     val nextScale by animateFloatAsState(
-        targetValue = if (nextPressed) 0.88f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 700f),
+        targetValue = if (nextPressed) 0.90f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 680f),
         label = "next_scale",
     )
 
-    val iconMorph by animateFloatAsState(
+    val morph by animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
-        label = "play_icon_morph",
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 360f),
+        label = "scallop_morph",
     )
 
-    val sideFill = Color(0x78151923)
-    val sideFillPressed = Color(0xB0252C3D)
-    val sideBorder = Color(0x1EFFFFFF)
+    val pillFill = scheme.surfaceContainerHigh.copy(alpha = 0.82f)
+    val pillFillPressed = scheme.surfaceContainerHigh
+    val iconColor = scheme.primary
 
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
     ) {
-        // Left: Previous
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .graphicsLayer {
-                    scaleX = prevScale
-                    scaleY = prevScale
-                }
-                .clip(CircleShape)
-                .background(if (prevPressed) sideFillPressed else sideFill)
-                .border(0.6.dp, sideBorder, CircleShape)
-                .clickable(
-                    interactionSource = prevSource,
-                    indication = null,
-                    enabled = canSkipPrev,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onPrevious()
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            VectorPrevOutlineIcon(
-                color = if (canSkipPrev) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.30f),
-                size = 18.dp,
-            )
-        }
+        // 严格按圆屏实际宽度自适应（192dp~235dp 全尺寸手表饱满不贴边）
+        val compact = maxWidth < 205.dp
+        val sideW = if (compact) 50.dp else 56.dp
+        val sideH = if (compact) 42.dp else 46.dp
+        val centerSize = if (compact) 70.dp else 76.dp
+        val gap = if (compact) 5.dp else 6.dp
 
-        // Middle: Concentric Progress Ring (64dp) + Pure Circle Play/Pause Button (48dp)
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .graphicsLayer {
-                    scaleX = midScale
-                    scaleY = midScale
-                }
-                .clickable(
-                    interactionSource = midSource,
-                    indication = null,
-                    enabled = centerEnabled,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onTogglePlayPause()
-                    },
-                ),
-            contentAlignment = Alignment.Center,
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 仅此叶节点订阅 positionMs，切帧零开销
-            ConcentricProgressRing(
-                isLoading = isLoading,
-                durationMs = durationMs,
-                ringColor = scheme.primary,
-                trackColor = Color.White.copy(alpha = 0.16f),
-            )
-
-            // 严格 48.dp 正圆实心按钮，与 64.dp 外圈保持 8dp 优雅同心间距，永不变形！
-            val btnFill = when {
-                !centerEnabled -> scheme.surfaceContainerHigh
-                midPressed -> scheme.primaryDim
-                else -> scheme.primary
-            }
+            // Left: Wide Pill Previous Button (No border, pure MD3 tonal fill)
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(btnFill),
+                    .size(width = sideW, height = sideH)
+                    .graphicsLayer {
+                        scaleX = prevScale
+                        scaleY = prevScale
+                    }
+                    .clip(RoundedCornerShape(50))
+                    .background(if (prevPressed) pillFillPressed else pillFill)
+                    .clickable(
+                        interactionSource = prevSource,
+                        indication = null,
+                        enabled = canSkipPrev,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPrevious()
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
+                VectorPrevOutlineIcon(
+                    color = if (canSkipPrev) iconColor else iconColor.copy(alpha = 0.30f),
+                    size = 18.dp,
+                )
+            }
+
+            // Middle: 12-Petal Expressive Scallop Play/Pause + Matching Concentric Scallop Progress Ring
+            Box(
+                modifier = Modifier
+                    .size(centerSize)
+                    .graphicsLayer {
+                        scaleX = midScale
+                        scaleY = midScale
+                    }
+                    .clickable(
+                        interactionSource = midSource,
+                        indication = null,
+                        enabled = centerEnabled,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onTogglePlayPause()
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                val fill = when {
+                    !centerEnabled -> scheme.surfaceContainerHigh
+                    midPressed -> scheme.primaryDim
+                    else -> scheme.primary
+                }
+
+                // 仅此叶节点订阅 positionMs，保持 60fps 零卡顿
+                ExpressiveScallopCanvas(
+                    morph = morph,
+                    isLoading = isLoading,
+                    durationMs = durationMs,
+                    buttonFill = fill,
+                    ringColor = scheme.primary,
+                    trackColor = scheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                )
+
                 if (isLoading) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.4.dp,
+                        modifier = Modifier.size(21.dp),
+                        strokeWidth = 2.5.dp,
                     )
                 } else {
                     MorphingPlayPauseIcon(
-                        morph = iconMorph,
+                        morph = morph,
                         color = if (centerEnabled) scheme.onPrimary else scheme.onSurfaceVariant,
-                        size = 21.dp,
+                        size = 22.dp,
                     )
                 }
             }
-        }
 
-        // Right: Next
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .graphicsLayer {
-                    scaleX = nextScale
-                    scaleY = nextScale
-                }
-                .clip(CircleShape)
-                .background(if (nextPressed) sideFillPressed else sideFill)
-                .border(0.6.dp, sideBorder, CircleShape)
-                .clickable(
-                    interactionSource = nextSource,
-                    indication = null,
-                    enabled = canSkipNext,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onNext()
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            VectorNextOutlineIcon(
-                color = if (canSkipNext) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.30f),
-                size = 18.dp,
-            )
+            // Right: Wide Pill Next Button
+            Box(
+                modifier = Modifier
+                    .size(width = sideW, height = sideH)
+                    .graphicsLayer {
+                        scaleX = nextScale
+                        scaleY = nextScale
+                    }
+                    .clip(RoundedCornerShape(50))
+                    .background(if (nextPressed) pillFillPressed else pillFill)
+                    .clickable(
+                        interactionSource = nextSource,
+                        indication = null,
+                        enabled = canSkipNext,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onNext()
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                VectorNextOutlineIcon(
+                    color = if (canSkipNext) iconColor else iconColor.copy(alpha = 0.30f),
+                    size = 18.dp,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun ConcentricProgressRing(
+private fun ExpressiveScallopCanvas(
+    morph: Float,
     isLoading: Boolean,
     durationMs: Long,
+    buttonFill: Color,
     ringColor: Color,
     trackColor: Color,
 ) {
@@ -248,58 +300,151 @@ private fun ConcentricProgressRing(
     val smoothProgress by animateFloatAsState(
         targetValue = rawProgress,
         animationSpec = tween(durationMillis = 220, easing = LinearEasing),
-        label = "ring_prog",
+        label = "scallop_prog",
     )
 
-    val spinAngle = if (isLoading) {
-        val spinTransition = rememberInfiniteTransition(label = "ring_spin")
-        val deg by spinTransition.animateFloat(
+    val spinFrac = if (isLoading) {
+        val spinTransition = rememberInfiniteTransition(label = "scallop_spin")
+        val f by spinTransition.animateFloat(
             initialValue = 0f,
-            targetValue = 360f,
+            targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(950, easing = LinearEasing), RepeatMode.Restart),
-            label = "ring_spin_deg",
+            label = "scallop_spin_f",
         )
-        deg
+        f
     } else {
         0f
     }
 
     Canvas(modifier = Modifier.fillMaxSize()) {
-        val strokePx = 2.6.dp.toPx()
-        val inset = 2.dp.toPx()
-        val dia = size.minDimension - inset * 2f
-        val tl = Offset((size.width - dia) / 2f, (size.height - dia) / 2f)
-        val arcSize = Size(dia, dia)
+        val minSide = size.minDimension
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val strokePx = 3.0.dp.toPx()
 
-        drawArc(
-            color = trackColor,
-            startAngle = -90f,
-            sweepAngle = 360f,
-            useCenter = false,
-            topLeft = tl,
-            size = arcSize,
-            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+        // 外环基圆半径 0.445 * minSide，内按钮基圆半径 0.352 * minSide
+        // 同心波幅均等：0.024 * minSide * morph，保证每一瓣峰谷之间恒定留白 ~5.2dp，永不顶破外环！
+        val outerBaseR = minSide * 0.445f
+        val innerBaseR = minSide * 0.352f
+        val amp = minSide * 0.024f * morph.coerceIn(0f, 1f)
+
+        // 1. 外圈 12 瓣（或正圆）底轨
+        val trackPath = buildScallopPath(
+            center = center,
+            baseRadius = outerBaseR,
+            amplitude = amp,
+            petals = 12,
+            startFraction = 0f,
+            endFraction = 1f,
+            closePath = true,
         )
+        drawPath(
+            path = trackPath,
+            color = trackColor,
+            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+
+        // 2. 外圈进度高亮弧（参考图效果：起播时 12 点钟有柔和起始圆点，随播放沿波浪轨迹顺时针生长）
         if (isLoading) {
-            drawArc(
+            val segEnd = spinFrac + 0.24f
+            if (segEnd <= 1f) {
+                val loadPath = buildScallopPath(center, outerBaseR, amp, 12, spinFrac, segEnd, false)
+                drawPath(loadPath, color = ringColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            } else {
+                val p1 = buildScallopPath(center, outerBaseR, amp, 12, spinFrac, 1f, false)
+                val p2 = buildScallopPath(center, outerBaseR, amp, 12, 0f, segEnd - 1f, false)
+                drawPath(p1, color = ringColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(p2, color = ringColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+        } else if (smoothProgress > 0.004f) {
+            val progPath = buildScallopPath(
+                center = center,
+                baseRadius = outerBaseR,
+                amplitude = amp,
+                petals = 12,
+                startFraction = 0f,
+                endFraction = smoothProgress.coerceAtLeast(0.015f),
+                closePath = false,
+            )
+            drawPath(
+                path = progPath,
                 color = ringColor,
-                startAngle = spinAngle - 90f,
-                sweepAngle = 88f,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        } else {
+            // 参考图 12 点钟精致起点高光点
+            drawCircle(
+                color = ringColor.copy(alpha = 0.90f),
+                radius = strokePx * 0.56f,
+                center = Offset(center.x, center.y - (outerBaseR + amp)),
+            )
+        }
+
+        // 3. 内部实心 12 瓣（或正圆）主控键
+        val innerPath = buildScallopPath(
+            center = center,
+            baseRadius = innerBaseR,
+            amplitude = amp,
+            petals = 12,
+            startFraction = 0f,
+            endFraction = 1f,
+            closePath = true,
+        )
+        drawPath(
+            path = innerPath,
+            color = buttonFill,
+            style = Fill,
+        )
+    }
+}
+
+/**
+ * 1:1 复刻 Spotify / Ripple 圆屏表冠旋转左侧贴边音量指示弧（旋转表冠时自动浮现，1.4s 无操作淡出）
+ */
+@Composable
+fun WatchCurvedVolumeHud(
+    visible: Boolean,
+    volumeRatio: Float,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val animatedVol by animateFloatAsState(
+        targetValue = volumeRatio.coerceIn(0f, 1f),
+        animationSpec = tween(120),
+        label = "hud_vol_arc",
+    )
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(140)),
+        exit = fadeOut(tween(260)),
+        modifier = modifier.fillMaxSize(),
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 4.5.dp.toPx()
+            val inset = 6.dp.toPx()
+            val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
+            // 左缘弧线：从左下 (144°) 顺时针向上扫过 9 点钟 (180°) 至左上 (216°)
+            drawArc(
+                color = Color(0xFF2B303A),
+                startAngle = 144f,
+                sweepAngle = 72f,
                 useCenter = false,
-                topLeft = tl,
+                topLeft = Offset(inset, inset),
                 size = arcSize,
                 style = Stroke(width = strokePx, cap = StrokeCap.Round),
             )
-        } else if (smoothProgress > 0.002f) {
-            drawArc(
-                color = ringColor,
-                startAngle = -90f,
-                sweepAngle = (smoothProgress * 360f).coerceIn(2f, 360f),
-                useCenter = false,
-                topLeft = tl,
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-            )
+            val sweep = 72f * animatedVol
+            if (sweep > 0.5f) {
+                drawArc(
+                    color = scheme.primary,
+                    startAngle = 144f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                )
+            }
         }
     }
 }
@@ -471,7 +616,6 @@ fun TactileGlassButton(
             }
             .clip(shape)
             .background(if (isPressed) pressedColor else containerColor)
-            .then(if (borderColor != Color.Transparent) Modifier.border(0.6.dp, borderColor, shape) else Modifier)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -499,12 +643,12 @@ fun MorphingPlayPauseIcon(
         val h = this.size.height
         if (t <= 0.03f) {
             val path = Path().apply {
-                moveTo(w * 0.30f, h * 0.17f)
-                quadraticTo(w * 0.30f, h * 0.11f, w * 0.36f, h * 0.15f)
-                lineTo(w * 0.82f, h * 0.46f)
-                quadraticTo(w * 0.88f, h * 0.50f, w * 0.82f, h * 0.54f)
-                lineTo(w * 0.36f, h * 0.85f)
-                quadraticTo(w * 0.30f, h * 0.89f, w * 0.30f, h * 0.83f)
+                moveTo(w * 0.30f, h * 0.16f)
+                quadraticTo(w * 0.30f, h * 0.10f, w * 0.36f, h * 0.14f)
+                lineTo(w * 0.84f, h * 0.46f)
+                quadraticTo(w * 0.90f, h * 0.50f, w * 0.84f, h * 0.54f)
+                lineTo(w * 0.36f, h * 0.86f)
+                quadraticTo(w * 0.30f, h * 0.90f, w * 0.30f, h * 0.84f)
                 close()
             }
             drawPath(path = path, color = color)

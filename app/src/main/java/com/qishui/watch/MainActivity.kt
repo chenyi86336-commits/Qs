@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -45,11 +47,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.foundation.pager.HorizontalPager
+import androidx.wear.compose.foundation.pager.PagerState
 import androidx.wear.compose.foundation.pager.rememberPagerState
 import androidx.wear.compose.material3.AnimatedPage
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.CircularProgressIndicator
+import androidx.wear.compose.material3.HorizontalPageIndicator
 import androidx.wear.compose.material3.HorizontalPagerScaffold
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
@@ -111,10 +115,6 @@ private sealed interface AppRoute {
     data object Boot : AppRoute
     data class BootError(val message: String) : AppRoute
     data object TopLevel : AppRoute
-    /**
-     * 独立压栈播放层：从「我喜欢」/ 歌单 / 搜索 / 离线 / 本地音乐点歌时压入栈顶，
-     * 完整保留原返回栈——右滑或按返回键立刻回到刚才的「我喜欢」列表原位置，绝不直接跳回主页！
-     */
     data object NowPlayingOverlay : AppRoute
     data object QrLogin : AppRoute
     data object Playlists : AppRoute
@@ -167,10 +167,9 @@ class MainActivity : ComponentActivity() {
             var coverSeedColor by remember { mutableStateOf<Color?>(null) }
             var coverBitmap by remember { mutableStateOf<Bitmap?>(null) }
             var coverFluidPalette by remember {
-                mutableStateOf(DynamicColorExtractor.buildSixColorsFromSeed(Color(0xFFB9C6FF)))
+                mutableStateOf(DynamicColorExtractor.buildSixColorsFromSeed(Color(0xFFA7B6CB)))
             }
 
-            // 根部仅监听封面 URL 变化（distinctUntilChanged），彻底杜绝播放期间根组件和主题高频重组！
             val playingCoverFlow = remember {
                 PlaybackManager.state.map { it.currentTrack?.cover.orEmpty() }.distinctUntilChanged()
             }
@@ -224,6 +223,31 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** 翻页时浮现，静止 1.2 秒后自动隐退，保证圆屏底栏三枚椭圆键永不被指示点遮挡 */
+@Composable
+private fun AutoHidingPageIndicator(pagerState: PagerState) {
+    var show by remember { mutableStateOf(false) }
+    LaunchedEffect(pagerState.isScrollInProgress, pagerState.currentPage) {
+        if (pagerState.isScrollInProgress) {
+            show = true
+        } else {
+            show = true
+            delay(1100L)
+            show = false
+        }
+    }
+    val alpha by animateFloatAsState(
+        targetValue = if (show) 0.92f else 0f,
+        animationSpec = tween(durationMillis = if (show) 120 else 320),
+        label = "auto_hide_page_ind",
+    )
+    if (alpha > 0.01f) {
+        Box(modifier = Modifier.graphicsLayer { this.alpha = alpha }) {
+            HorizontalPageIndicator(pagerState = pagerState)
+        }
+    }
+}
+
 @Composable
 private fun QishuiWatchApp(
     dataDir: String,
@@ -261,7 +285,6 @@ private fun QishuiWatchApp(
         }
     }
 
-    /** 从任意子页（如歌单「我喜欢」/ 搜索 / 离线）进入播放页：保留原返回栈，不跳回主页！ */
     fun openNowPlayingPreservingStack() {
         scope.launch { overlayPagerState.scrollToPage(0) }
         if (backStack.lastOrNull() != AppRoute.NowPlayingOverlay) {
@@ -302,7 +325,6 @@ private fun QishuiWatchApp(
         backStack = listOf(AppRoute.TopLevel)
     }
 
-    // 按需精准轮询进度：仅在播控页/歌词页/进度页开启轮询，浏览歌单和设置时完全停止 IPC 轮询，彻底消除卡顿！
     val lifecycleOwner = LocalLifecycleOwner.current
     val isViewingLyrics = (currentRoute == AppRoute.TopLevel && topPagerState.currentPage == 2) ||
         (currentRoute == AppRoute.NowPlayingOverlay && overlayPagerState.currentPage == 1)
@@ -339,9 +361,14 @@ private fun QishuiWatchApp(
     val isPlayerSurface = (currentRoute == AppRoute.TopLevel && topPagerState.currentPage != 0) ||
         currentRoute == AppRoute.NowPlayingOverlay
 
+    // 音量页（1:1 对齐参考图）顶部不显示 TimeText，留给上方大胶囊音量加键
+    val showTopTimeText = currentRoute !is AppRoute.Boot &&
+        currentRoute !is AppRoute.BootError &&
+        currentRoute != AppRoute.PlayerVolume
+
     AppScaffold(
         timeText = {
-            if (currentRoute !is AppRoute.Boot && currentRoute !is AppRoute.BootError) {
+            if (showTopTimeText) {
                 WearCurvedTimeText(
                     showBatteryPercent = appearance.showBatteryPercent,
                     transparentBackground = isPlayerSurface,
@@ -377,7 +404,7 @@ private fun QishuiWatchApp(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "v9.2 启动中...",
+                                    text = "v9.3 启动中...",
                                     fontSize = 10.sp,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -415,7 +442,7 @@ private fun QishuiWatchApp(
                                     transitionKey = playbackState.currentTrack?.id.orEmpty(),
                                     transitionDirection = playbackState.lastSkipDirection,
                                     isPlaying = playbackState.isPlaying,
-                                    brightness = if (topPagerState.currentPage == 2) 0.78f else 0.76f,
+                                    brightness = if (topPagerState.currentPage == 2) 0.84f else 0.82f,
                                 )
                             } else {
                                 WearArtworkBackdrop(
@@ -424,13 +451,19 @@ private fun QishuiWatchApp(
                                 )
                             }
 
-                            HorizontalPagerScaffold(pagerState = topPagerState) {
+                            HorizontalPagerScaffold(
+                                pagerState = topPagerState,
+                                pageIndicator = { AutoHidingPageIndicator(pagerState = topPagerState) },
+                            ) {
                                 HorizontalPager(state = topPagerState) { page ->
                                     AnimatedPage(pageIndex = page, pagerState = topPagerState) {
                                         when (page) {
                                             0 -> WearBrowseHomeScreen(
                                                 account = account,
                                                 isLoggedIn = isLoggedIn,
+                                                onOpenNowPlaying = {
+                                                    scope.launch { topPagerState.animateScrollToPage(1) }
+                                                },
                                                 onOpenDiscoverSearch = { pushRoute(AppRoute.Search) },
                                                 onOpenPlaylists = { pushRoute(AppRoute.Playlists) },
                                                 onStartRoaming = {
@@ -479,7 +512,6 @@ private fun QishuiWatchApp(
                         val effectivePalette = remember(fluidPalette, overlayPrimaryColor) {
                             if (fluidPalette.size >= 6) fluidPalette else DynamicColorExtractor.buildSixColorsFromSeed(overlayPrimaryColor)
                         }
-                        // 左边缘右滑或系统返回：直接退回上一级（如「我喜欢」歌单原位置）！
                         WatchSwipeDismissContainer(
                             edgeOnly = true,
                             onDismiss = ::popRoute,
@@ -491,7 +523,7 @@ private fun QishuiWatchApp(
                                         transitionKey = playbackState.currentTrack?.id.orEmpty(),
                                         transitionDirection = playbackState.lastSkipDirection,
                                         isPlaying = playbackState.isPlaying,
-                                        brightness = if (overlayPagerState.currentPage == 1) 0.78f else 0.76f,
+                                        brightness = if (overlayPagerState.currentPage == 1) 0.84f else 0.82f,
                                     )
                                 } else {
                                     WearArtworkBackdrop(
@@ -500,7 +532,10 @@ private fun QishuiWatchApp(
                                     )
                                 }
 
-                                HorizontalPagerScaffold(pagerState = overlayPagerState) {
+                                HorizontalPagerScaffold(
+                                    pagerState = overlayPagerState,
+                                    pageIndicator = { AutoHidingPageIndicator(pagerState = overlayPagerState) },
+                                ) {
                                     HorizontalPager(state = overlayPagerState) { page ->
                                         AnimatedPage(pageIndex = page, pagerState = overlayPagerState) {
                                             when (page) {

@@ -334,7 +334,7 @@ fun SettingsScreen(
 
                     item {
                         WearM3ListButton(
-                            label = "v0.9.2-smooth-polish (32-bit)",
+                            label = "v0.9.3-md3-expressive (32-bit)",
                             secondaryLabel = "OkHttp直连 · 签名 $signShort",
                             onClick = {},
                             transformation = SurfaceTransformation(spec),

@@ -2,7 +2,6 @@ package com.qishui.watch.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,6 +42,7 @@ import com.qishui.watch.lx.LxSourceManager
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
+import com.qishui.watch.ui.components.MiniEqualizerBars
 import com.qishui.watch.ui.components.VectorDownloadIcon
 import com.qishui.watch.ui.components.VectorFolderIcon
 import com.qishui.watch.ui.components.VectorPersonIcon
@@ -63,14 +63,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * 1:1 复刻 lx-music-compose `WearHomeBrowseScreen.kt`（顶层三屏 Pager 的左页 Page 0）：
- * 纯黑 OLED + 原生 Wear OS Material 3 `FilledTonalButton` 弧形缩放主菜单，整合汽水音乐与落雪全套入口。
- */
 @Composable
 fun WearBrowseHomeScreen(
     account: AccountInfo?,
     isLoggedIn: Boolean,
+    onOpenNowPlaying: () -> Unit,
     onOpenDiscoverSearch: () -> Unit,
     onOpenPlaylists: () -> Unit,
     onStartRoaming: () -> Unit,
@@ -93,6 +90,7 @@ fun WearBrowseHomeScreen(
     val activeSource = lxState.enabledSources().firstOrNull()
     val roamingScene = LibraryStateStore.selectedRoamingScene
     val playlistCount = LibraryStateStore.myPlaylists.size
+    val currentTrack = playback.currentTrack
 
     ScreenScaffold(scrollState = listState) { contentPadding ->
         TransformingLazyColumn(
@@ -111,12 +109,34 @@ fun WearBrowseHomeScreen(
                 }
             }
 
+            // Spotify Wear OS 同款：有曲目在播时置顶「正在播放」快速入口，一键直回播控屏
+            if (currentTrack != null) {
+                item {
+                    WearM3ListButton(
+                        label = currentTrack.name,
+                        secondaryLabel = if (playback.isPlaying) "正在播放 · ${currentTrack.artist}" else "已暂停 · ${currentTrack.artist}",
+                        highlighted = true,
+                        onClick = onOpenNowPlaying,
+                        transformation = SurfaceTransformation(spec),
+                        modifier = Modifier.transformedHeight(this, spec),
+                        leadingIcon = {
+                            MiniEqualizerBars(
+                                isPlaying = playback.isPlaying,
+                                color = scheme.primary,
+                                width = 15.dp,
+                                height = 13.dp,
+                            )
+                        },
+                    )
+                }
+            }
+
             if (!isLoggedIn) {
                 item {
                     WearM3ListButton(
                         label = "扫码登录汽水音乐",
                         secondaryLabel = "同步歌单 · 漫游 · 红心",
-                        highlighted = true,
+                        highlighted = currentTrack == null,
                         onClick = onOpenQrLogin,
                         transformation = SurfaceTransformation(spec),
                         modifier = Modifier.transformedHeight(this, spec),

@@ -1,8 +1,10 @@
 package com.qishui.watch.ui
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -21,6 +23,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,13 +32,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,11 +67,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.CircularProgressIndicator
-import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
@@ -96,6 +102,7 @@ import com.qishui.watch.ui.components.VectorHeartIcon
 import com.qishui.watch.ui.components.VectorLoopIcon
 import com.qishui.watch.ui.components.VectorMoreDotsIcon
 import com.qishui.watch.ui.components.VectorMusicNoteIcon
+import com.qishui.watch.ui.components.VectorPlusIcon
 import com.qishui.watch.ui.components.VectorQueueIcon
 import com.qishui.watch.ui.components.VectorRadioIcon
 import com.qishui.watch.ui.components.VectorRefreshIcon
@@ -105,6 +112,7 @@ import com.qishui.watch.ui.components.VectorTimerIcon
 import com.qishui.watch.ui.components.VectorTuneIcon
 import com.qishui.watch.ui.components.VectorVolumeIcon
 import com.qishui.watch.ui.components.VectorWatchDeviceIcon
+import com.qishui.watch.ui.components.WatchCurvedVolumeHud
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListButton
 import com.qishui.watch.ui.components.WearM3ListSubHeader
@@ -133,10 +141,11 @@ private val PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 private val SLEEP_PRESET_MINUTES = listOf(15, 30, 45, 60)
 
 /**
- * 精致黄金比例 Wear OS 播控主屏（零变形、留白通透、零高频重组）：
- * - 上段：柔和渐隐跑马灯歌名 + 歌手（轻点看实时时间，上滑直达歌曲详情）
- * - 中段：同心正圆播放键（64dp 纤细进度环 + 48dp 纯正圆）+ 42dp 左右切歌键
- * - 下段：3 枚 38dp 精致辅助圆键（音量 / 播放模式 / 更多），底部预留 22dp 安全距，绝不挤到底部三点指示器！
+ * 1:1 复刻参考图 Wear OS MD3 Expressive + Spotify 圆屏手表播控主屏：
+ * - 上段：粗体歌名（带左右平滑渐隐跑马灯）+ 柔和歌手名（点击切看实时进度，上滑进歌曲详情）
+ * - 中段：12 瓣波浪形变播放键 + 同款同心波浪进度环 + 宽胶囊切歌键（零描边、绝不变形）
+ * - 下段：3 枚饱满椭圆胶囊键（左：音量 / 中：播放模式 / 右：更多），底部干净无遮挡
+ * - 表冠交互：旋转表冠实时调音量并沿左缘圆屏浮现弧形音量条（1.4s 自动隐退）
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -158,6 +167,10 @@ fun LxNowPlayingPage(
     var verticalDragAccum by remember { mutableFloatStateOf(0f) }
     var transientToast by remember { mutableStateOf("") }
     var showTimeSubtitle by remember { mutableStateOf(false) }
+
+    var volumeHudRatio by remember { mutableFloatStateOf(0.5f) }
+    var volumeHudTick by remember { mutableIntStateOf(0) }
+    var volumeHudVisible by remember { mutableStateOf(false) }
 
     val scheme = MaterialTheme.colorScheme
     val track = state.currentTrack
@@ -183,233 +196,251 @@ fun LxNowPlayingPage(
         }
     }
 
+    LaunchedEffect(volumeHudTick) {
+        if (volumeHudTick > 0) {
+            volumeHudVisible = true
+            delay(1400L)
+            volumeHudVisible = false
+        }
+    }
+
     val hasError = state.errorMsg.isNotBlank() && transientToast.isBlank()
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .onRotaryScrollEvent { event ->
-                rotaryAccum += event.verticalScrollPixels
-                val threshold = 42f
-                if (rotaryAccum >= threshold) {
-                    rotaryAccum = 0f
-                    audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
-                    val maxV = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
-                    val curV = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
-                    transientToast = "音量 ${(curV * 100 / maxV)}%"
-                } else if (rotaryAccum <= -threshold) {
-                    rotaryAccum = 0f
-                    audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
-                    val maxV = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
-                    val curV = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
-                    transientToast = "音量 ${(curV * 100 / maxV)}%"
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val compact = maxWidth < 205.dp
+        val bottomPillW = if (compact) 44.dp else 48.dp
+        val bottomPillH = if (compact) 36.dp else 38.dp
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .onRotaryScrollEvent { event ->
+                    rotaryAccum += event.verticalScrollPixels
+                    val threshold = 40f
+                    if (rotaryAccum >= threshold) {
+                        rotaryAccum = 0f
+                        audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
+                        val maxV = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                        val curV = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                        volumeHudRatio = (curV.toFloat() / maxV.toFloat()).coerceIn(0f, 1f)
+                        volumeHudTick += 1
+                    } else if (rotaryAccum <= -threshold) {
+                        rotaryAccum = 0f
+                        audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+                        val maxV = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                        val curV = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                        volumeHudRatio = (curV.toFloat() / maxV.toFloat()).coerceIn(0f, 1f)
+                        volumeHudTick += 1
+                    }
+                    true
                 }
-                true
-            }
-            .pointerInput(track?.id) {
-                detectVerticalDragGestures(
-                    onDragStart = { verticalDragAccum = 0f },
-                    onVerticalDrag = { _, dragAmount -> verticalDragAccum += dragAmount },
-                    onDragEnd = {
-                        if (verticalDragAccum < -72f && track != null) {
-                            onOpenSongDetail()
-                        }
-                        verticalDragAccum = 0f
-                    },
-                )
-            }
-            .focusRequester(focusRequester)
-            .focusable()
-            .padding(top = 29.dp, bottom = 22.dp, start = 8.dp, end = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        // 1. 顶部双行信息区（带柔和水平渐隐，防止长标题生硬截断）
-        AnimatedContent(
-            targetState = track?.id.orEmpty() to (track?.name ?: if (state.isRoaming) "私人漫游" else "未在播放"),
-            transitionSpec = {
-                val dir = if (state.lastSkipDirection < -0.5f) -1 else 1
-                (slideInHorizontally(tween(200)) { w -> dir * (w / 4) } + fadeIn(tween(160))) togetherWith
-                    (slideOutHorizontally(tween(150)) { w -> -dir * (w / 4) } + fadeOut(tween(130)))
-            },
-            label = "now_playing_title",
-            modifier = Modifier.fillMaxWidth(),
-        ) { (_, displayTitle) ->
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.72f)
-                        .height(21.dp)
-                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    0.00f to Color.Transparent,
-                                    0.07f to Color.Black,
-                                    0.93f to Color.Black,
-                                    1.00f to Color.Transparent,
-                                ),
-                                blendMode = BlendMode.DstIn,
-                            )
+                .pointerInput(track?.id) {
+                    detectVerticalDragGestures(
+                        onDragStart = { verticalDragAccum = 0f },
+                        onVerticalDrag = { _, dragAmount -> verticalDragAccum += dragAmount },
+                        onDragEnd = {
+                            if (verticalDragAccum < -72f && track != null) {
+                                onOpenSongDetail()
+                            }
+                            verticalDragAccum = 0f
                         },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = displayTitle,
-                        color = Color.White,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.basicMarquee(
-                            iterations = Int.MAX_VALUE,
-                            initialDelayMillis = 1200,
-                            repeatDelayMillis = 1800,
-                        ),
                     )
                 }
-                Spacer(modifier = Modifier.height(2.dp))
-                if (hasError) {
+                .focusRequester(focusRequester)
+                .focusable()
+                .padding(top = 28.dp, bottom = 16.dp, start = 6.dp, end = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // 1. 顶部粗体歌名 + 歌手（1:1 对齐参考图字重与边缘渐隐）
+            AnimatedContent(
+                targetState = track?.id.orEmpty() to (track?.name ?: if (state.isRoaming) "私人漫游" else "未在播放"),
+                transitionSpec = {
+                    val dir = if (state.lastSkipDirection < -0.5f) -1 else 1
+                    (slideInHorizontally(tween(200)) { w -> dir * (w / 4) } + fadeIn(tween(160))) togetherWith
+                        (slideOutHorizontally(tween(150)) { w -> -dir * (w / 4) } + fadeOut(tween(130)))
+                },
+                label = "now_playing_title",
+                modifier = Modifier.fillMaxWidth(),
+            ) { (_, displayTitle) ->
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.76f)
-                            .clip(RoundedCornerShape(50))
-                            .background(scheme.errorContainer)
-                            .clickable { PlaybackManager.retryCurrent() }
-                            .padding(horizontal = 10.dp, vertical = 2.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = state.errorMsg,
-                            color = scheme.onErrorContainer,
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.74f)
-                            .height(17.dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {
-                                if (!emptyPlayer) showTimeSubtitle = !showTimeSubtitle
+                            .height(23.dp)
+                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        0.00f to Color.Transparent,
+                                        0.08f to Color.Black,
+                                        0.92f to Color.Black,
+                                        1.00f to Color.Transparent,
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (showTimeSubtitle && transientToast.isBlank()) {
-                            LiveTimeSubtitle(durationMs = state.durationMs, color = scheme.primary)
-                        } else {
-                            val subText = when {
-                                transientToast.isNotBlank() -> transientToast
-                                state.roamingFetching && track == null -> "正在加载漫游..."
-                                state.isPreparing -> "正在解析音源..."
-                                state.isBuffering -> "正在缓冲..."
-                                emptyPlayer -> "右滑浏览歌单或搜歌"
-                                else -> track?.artist?.ifBlank { "未知歌手" } ?: state.roamingScene.text
-                            }
+                        Text(
+                            text = displayTitle,
+                            color = Color(0xFFEAEFF7),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.basicMarquee(
+                                iterations = Int.MAX_VALUE,
+                                initialDelayMillis = 1200,
+                                repeatDelayMillis = 1800,
+                            ),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(1.5.dp))
+                    if (hasError) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.76f)
+                                .clip(RoundedCornerShape(50))
+                                .background(scheme.errorContainer)
+                                .clickable { PlaybackManager.retryCurrent() }
+                                .padding(horizontal = 10.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Text(
-                                text = subText,
-                                color = if (transientToast.isNotBlank()) scheme.primary else Color.White.copy(alpha = 0.72f),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Normal,
+                                text = state.errorMsg,
+                                color = scheme.onErrorContainer,
+                                fontSize = 10.sp,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
+                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
                             )
                         }
-                    }
-                }
-            }
-        }
-
-        // 2. 中部严格同心三键控制组（64dp 外环 + 48dp 正圆主控 + 42dp 左右切歌）
-        LxExpressiveMediaControls(
-            isPlaying = state.isPlaying,
-            isLoading = state.isPreparing || state.isBuffering || (state.roamingFetching && track == null),
-            durationMs = state.durationMs,
-            canSkipPrev = state.queue.isNotEmpty(),
-            canSkipNext = state.queue.isNotEmpty() || state.isRoaming,
-            centerEnabled = !emptyPlayer || state.errorMsg.isNotBlank(),
-            onPrevious = { PlaybackManager.skipPrevious() },
-            onTogglePlayPause = {
-                when {
-                    state.errorMsg.isNotBlank() -> PlaybackManager.retryCurrent()
-                    emptyPlayer -> onOpenLibrary()
-                    else -> PlaybackManager.togglePlayPause()
-                }
-            },
-            onNext = { PlaybackManager.skipNext(autoAdvance = false) },
-        )
-
-        // 3. 底部三枚精致 38dp 圆形辅助键（留出充足安全距，告别拥挤感）
-        val btnBg = Color(0x74151923)
-        val btnBgPressed = Color(0xAE252C3D)
-        val btnBorder = Color(0x1CFFFFFF)
-        val modeHighlighted = !emptyPlayer && (state.isRoaming || state.playMode != PlayMode.LIST_LOOP)
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TactileGlassButton(
-                onClick = onOpenVolume,
-                shape = CircleShape,
-                containerColor = btnBg,
-                pressedColor = btnBgPressed,
-                borderColor = btnBorder,
-                modifier = Modifier.size(38.dp),
-            ) {
-                VectorVolumeIcon(color = Color.White.copy(alpha = 0.90f), loud = true, size = 16.dp)
-            }
-
-            TactileGlassButton(
-                onClick = {
-                    when {
-                        emptyPlayer -> onOpenLibrary()
-                        state.isRoaming -> onOpenRoamingScenes()
-                        else -> {
-                            PlaybackManager.cyclePlayMode()
-                            transientToast = PlaybackManager.state.value.playMode.label
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.74f)
+                                .height(18.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    if (!emptyPlayer) showTimeSubtitle = !showTimeSubtitle
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (showTimeSubtitle && transientToast.isBlank()) {
+                                LiveTimeSubtitle(durationMs = state.durationMs, color = scheme.primary)
+                            } else {
+                                val subText = when {
+                                    transientToast.isNotBlank() -> transientToast
+                                    state.roamingFetching && track == null -> "正在加载漫游..."
+                                    state.isPreparing -> "正在解析音源..."
+                                    state.isBuffering -> "正在缓冲..."
+                                    emptyPlayer -> "右滑浏览歌单或搜歌"
+                                    else -> track?.artist?.ifBlank { "未知歌手" } ?: state.roamingScene.text
+                                }
+                                Text(
+                                    text = subText,
+                                    color = if (transientToast.isNotBlank()) scheme.primary else Color(0xFFA2AAB8),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
                     }
-                },
-                shape = CircleShape,
-                containerColor = if (modeHighlighted || emptyPlayer) scheme.secondaryContainer.copy(alpha = 0.88f) else btnBg,
-                pressedColor = btnBgPressed,
-                borderColor = btnBorder,
-                modifier = Modifier.size(38.dp),
-            ) {
-                when {
-                    emptyPlayer -> VectorQueueIcon(color = scheme.onSecondaryContainer, size = 16.dp)
-                    state.isRoaming -> VectorRadioIcon(color = scheme.onSecondaryContainer, size = 16.dp)
-                    else -> VectorLoopIcon(
-                        color = if (modeHighlighted) scheme.onSecondaryContainer else Color.White.copy(alpha = 0.90f),
-                        isSingle = state.playMode == PlayMode.SINGLE_LOOP,
-                        isShuffle = state.playMode == PlayMode.SHUFFLE,
-                        size = 16.dp,
-                    )
                 }
             }
 
-            TactileGlassButton(
-                onClick = onOpenMore,
-                shape = CircleShape,
-                containerColor = btnBg,
-                pressedColor = btnBgPressed,
-                borderColor = btnBorder,
-                modifier = Modifier.size(38.dp),
+            // 2. 中部 1:1 复刻 Wear OS MD3 Expressive 三键组（12 瓣波浪形变主控 + 宽胶囊切歌）
+            LxExpressiveMediaControls(
+                isPlaying = state.isPlaying,
+                isLoading = state.isPreparing || state.isBuffering || (state.roamingFetching && track == null),
+                durationMs = state.durationMs,
+                canSkipPrev = state.queue.isNotEmpty(),
+                canSkipNext = state.queue.isNotEmpty() || state.isRoaming,
+                centerEnabled = !emptyPlayer || state.errorMsg.isNotBlank(),
+                onPrevious = { PlaybackManager.skipPrevious() },
+                onTogglePlayPause = {
+                    when {
+                        state.errorMsg.isNotBlank() -> PlaybackManager.retryCurrent()
+                        emptyPlayer -> onOpenLibrary()
+                        else -> PlaybackManager.togglePlayPause()
+                    }
+                },
+                onNext = { PlaybackManager.skipNext(autoAdvance = false) },
+            )
+
+            // 3. 底部三枚饱满横向椭圆胶囊键（1:1 对齐参考图，无白边）
+            val bottomBg = scheme.surfaceContainer.copy(alpha = 0.90f)
+            val bottomBgPressed = scheme.surfaceContainerHigh
+            val modeHighlighted = !emptyPlayer && (state.isRoaming || state.playMode != PlayMode.LIST_LOOP)
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                VectorMoreDotsIcon(color = Color.White.copy(alpha = 0.90f), size = 16.dp)
+                TactileGlassButton(
+                    onClick = onOpenVolume,
+                    shape = RoundedCornerShape(50),
+                    containerColor = bottomBg,
+                    pressedColor = bottomBgPressed,
+                    modifier = Modifier.size(width = bottomPillW, height = bottomPillH),
+                ) {
+                    VectorVolumeIcon(color = scheme.primary, loud = true, size = 18.dp)
+                }
+
+                TactileGlassButton(
+                    onClick = {
+                        when {
+                            emptyPlayer -> onOpenLibrary()
+                            state.isRoaming -> onOpenRoamingScenes()
+                            else -> {
+                                PlaybackManager.cyclePlayMode()
+                                transientToast = PlaybackManager.state.value.playMode.label
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(50),
+                    containerColor = if (modeHighlighted || emptyPlayer) scheme.secondaryContainer else bottomBg,
+                    pressedColor = bottomBgPressed,
+                    modifier = Modifier.size(width = bottomPillW, height = bottomPillH),
+                ) {
+                    when {
+                        emptyPlayer -> VectorQueueIcon(color = scheme.onSecondaryContainer, size = 18.dp)
+                        state.isRoaming -> VectorRadioIcon(color = scheme.onSecondaryContainer, size = 18.dp)
+                        else -> VectorLoopIcon(
+                            color = if (modeHighlighted) scheme.onSecondaryContainer else scheme.primary,
+                            isSingle = state.playMode == PlayMode.SINGLE_LOOP,
+                            isShuffle = state.playMode == PlayMode.SHUFFLE,
+                            size = 18.dp,
+                        )
+                    }
+                }
+
+                TactileGlassButton(
+                    onClick = onOpenMore,
+                    shape = RoundedCornerShape(50),
+                    containerColor = bottomBg,
+                    pressedColor = bottomBgPressed,
+                    modifier = Modifier.size(width = bottomPillW, height = bottomPillH),
+                ) {
+                    VectorMoreDotsIcon(color = scheme.primary, size = 18.dp)
+                }
             }
         }
+
+        // 旋转表冠时沿圆屏左缘浮现的弧形音量条 HUD
+        WatchCurvedVolumeHud(
+            visible = volumeHudVisible,
+            volumeRatio = volumeHudRatio,
+        )
     }
 }
 
@@ -419,13 +450,21 @@ private fun LiveTimeSubtitle(durationMs: Long, color: Color) {
     Text(
         text = "${formatMillis(posMs)} / ${if (durationMs > 0L) formatMillis(durationMs) else "--:--"}",
         color = color,
-        fontSize = 11.5.sp,
-        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
         maxLines = 1,
         textAlign = TextAlign.Center,
     )
 }
 
+/**
+ * 1:1 像素级复刻参考图（Screenshot_20261231_215946_ripple.png）音量与音频输出设备页：
+ * - 纯黑 #000000 OLED 底
+ * - 左侧贴边粗弧形音量条（从左下 142° 顺时针向上扫至左上 218°），支持表冠实时微调
+ * - 上：62×44dp 深灰胶囊音量加键
+ * - 中：148×52dp 柔和雾蓝主色大胶囊「+ 选择设备」（或当前已连蓝牙设备名，点按直达系统蓝牙输出设置）
+ * - 下：62×44dp 深灰胶囊音量减键
+ */
 @Composable
 fun PlayerVolumeScreen(
     onBack: () -> Unit,
@@ -437,8 +476,7 @@ fun PlayerVolumeScreen(
     val focusRequester = remember { FocusRequester() }
     var rotaryAccum by remember { mutableFloatStateOf(0f) }
     var volumeRatio by remember { mutableFloatStateOf(0.5f) }
-    var volumePercent by remember { mutableStateOf(50) }
-    var deviceLabel by remember { mutableStateOf("手表扬声器") }
+    var deviceLabel by remember { mutableStateOf("") }
     var isBluetooth by remember { mutableStateOf(false) }
 
     fun refreshAudioStatus() {
@@ -446,7 +484,6 @@ fun PlayerVolumeScreen(
         val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val curV = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         volumeRatio = (curV.toFloat() / maxV.toFloat()).coerceIn(0f, 1f)
-        volumePercent = (curV * 100 / maxV).coerceIn(0, 100)
         val devices = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull().orEmpty()
         val bt = devices.firstOrNull { d ->
             d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
@@ -459,7 +496,7 @@ fun PlayerVolumeScreen(
             deviceLabel = bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "蓝牙音频设备"
         } else {
             isBluetooth = false
-            deviceLabel = "手表扬声器"
+            deviceLabel = "选择设备"
         }
     }
 
@@ -469,9 +506,30 @@ fun PlayerVolumeScreen(
         refreshAudioStatus()
     }
 
-    LaunchedEffect(Unit) {
-        refreshAudioStatus()
-        runCatching { focusRequester.requestFocus() }
+    fun openBluetoothOutputPicker() {
+        val intents = listOf(
+            Intent("com.android.settings.action.BLUETOOTH_SETTINGS"),
+            Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+        )
+        var launched = false
+        for (intent in intents) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(intent) }.isSuccess) {
+                launched = true
+                break
+            }
+        }
+        if (!launched) {
+            refreshAudioStatus()
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            refreshAudioStatus()
+            runCatching { focusRequester.requestFocus() }
+        }
     }
 
     val animatedVol by animateFloatAsState(
@@ -485,9 +543,10 @@ fun PlayerVolumeScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(Color.Black)
                 .onRotaryScrollEvent { event ->
                     rotaryAccum += event.verticalScrollPixels
-                    val threshold = 38f
+                    val threshold = 36f
                     if (rotaryAccum >= threshold) {
                         rotaryAccum = 0f
                         adjustVolume(AudioManager.ADJUST_RAISE)
@@ -500,26 +559,25 @@ fun PlayerVolumeScreen(
                 .focusRequester(focusRequester)
                 .focusable(),
         ) {
-            WearPageSurfaceBackdrop()
-
+            // 1:1 复刻参考图左侧贴边粗弧形音量条
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val strokePx = 4.dp.toPx()
-                val inset = 9.dp.toPx()
+                val strokePx = 5.dp.toPx()
+                val inset = 6.dp.toPx()
                 val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
                 drawArc(
-                    color = scheme.onSurface.copy(alpha = 0.16f),
-                    startAngle = 145f,
-                    sweepAngle = 70f,
+                    color = Color(0xFF232730),
+                    startAngle = 142f,
+                    sweepAngle = 76f,
                     useCenter = false,
                     topLeft = Offset(inset, inset),
                     size = arcSize,
                     style = Stroke(width = strokePx, cap = StrokeCap.Round),
                 )
-                val sweep = 70f * animatedVol
+                val sweep = 76f * animatedVol
                 if (sweep > 0.5f) {
                     drawArc(
-                        color = scheme.primary,
-                        startAngle = 145f,
+                        color = Color(0xFFD5DCE8),
+                        startAngle = 142f,
                         sweepAngle = sweep,
                         useCenter = false,
                         topLeft = Offset(inset, inset),
@@ -532,38 +590,57 @@ fun PlayerVolumeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = 28.dp, bottom = 20.dp, start = 24.dp, end = 24.dp),
+                    .padding(top = 18.dp, bottom = 18.dp, start = 20.dp, end = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                FilledTonalIconButton(
+                TactileGlassButton(
                     onClick = { adjustVolume(AudioManager.ADJUST_RAISE) },
-                    modifier = Modifier.size(width = 60.dp, height = 42.dp),
+                    shape = RoundedCornerShape(50),
+                    containerColor = Color(0xFF1F232C),
+                    pressedColor = Color(0xFF2E3442),
+                    modifier = Modifier.size(width = 62.dp, height = 44.dp),
                 ) {
-                    VectorVolumeIcon(color = scheme.onSurface, loud = true, size = 20.dp)
+                    VectorVolumeIcon(color = scheme.primary, loud = true, size = 20.dp)
                 }
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    WearM3ListButton(
-                        label = deviceLabel,
-                        highlighted = true,
-                        onClick = { refreshAudioStatus() },
-                        leadingIcon = { VectorWatchDeviceIcon(color = scheme.primary, isBluetooth = isBluetooth, size = 18.dp) },
-                        modifier = Modifier.fillMaxWidth(0.90f),
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "$volumePercent%",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = scheme.onSurfaceVariant,
-                    )
+                TactileGlassButton(
+                    onClick = ::openBluetoothOutputPicker,
+                    shape = RoundedCornerShape(50),
+                    containerColor = scheme.primary,
+                    pressedColor = scheme.primaryDim,
+                    modifier = Modifier.size(width = 148.dp, height = 52.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                    ) {
+                        if (isBluetooth) {
+                            VectorWatchDeviceIcon(color = scheme.onPrimary, isBluetooth = true, size = 18.dp)
+                        } else {
+                            VectorPlusIcon(color = scheme.onPrimary, size = 17.dp)
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = deviceLabel.ifBlank { "选择设备" },
+                            color = scheme.onPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
-                FilledTonalIconButton(
+                TactileGlassButton(
                     onClick = { adjustVolume(AudioManager.ADJUST_LOWER) },
-                    modifier = Modifier.size(width = 60.dp, height = 42.dp),
+                    shape = RoundedCornerShape(50),
+                    containerColor = Color(0xFF1F232C),
+                    pressedColor = Color(0xFF2E3442),
+                    modifier = Modifier.size(width = 62.dp, height = 44.dp),
                 ) {
-                    VectorVolumeIcon(color = scheme.onSurfaceVariant, loud = false, size = 20.dp)
+                    VectorVolumeIcon(color = scheme.primary, loud = false, size = 20.dp)
                 }
             }
         }

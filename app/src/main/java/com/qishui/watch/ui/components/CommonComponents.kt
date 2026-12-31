@@ -108,13 +108,11 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.launch
 
-/** 全局共享封面背景开关提供给所有二级页面 */
 val LocalSharedCoverBackdrop = compositionLocalOf<Bitmap?> { null }
 
 /**
- * 1:1 复刻 lx-music-compose `WearTimeText`：
- * - 圆屏采用原生贴边弯曲 `TimeText`（支持可选电量 %）
- * - 方屏自动降级顶部圆角胶囊时钟
+ * 1:1 复刻参考图顶部弯曲 `TimeText`：
+ * 播控页用柔和浅灰（不抢粗体歌名视觉焦点），支持可选电量 %
  */
 @Composable
 fun WearCurvedTimeText(
@@ -125,10 +123,11 @@ fun WearCurvedTimeText(
     val percent = if (showBatteryPercent) rememberWatchBatteryPercent() else null
     val batteryText = percent?.let { "$it%" }
     val bg = if (transparentBackground) Color.Transparent else MaterialTheme.colorScheme.background.copy(alpha = 0.92f)
+    val textColor = if (transparentBackground) Color(0xFF9EA5B2) else MaterialTheme.colorScheme.onSurfaceVariant
     val isRound = LocalConfiguration.current.isScreenRound
 
     if (isRound) {
-        val style = TimeTextDefaults.timeTextStyle(color = MaterialTheme.colorScheme.onBackground)
+        val style = TimeTextDefaults.timeTextStyle(color = textColor)
         if (batteryText == null) {
             TimeText(timeSource = timeSource, backgroundColor = bg) { time ->
                 timeTextCurvedText(time, style)
@@ -149,7 +148,7 @@ fun WearCurvedTimeText(
             Text(
                 text = if (batteryText == null) time else "$time · $batteryText",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = textColor,
                 maxLines = 1,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
@@ -185,10 +184,6 @@ private fun rememberWatchBatteryPercent(): Int? {
     return percent
 }
 
-/**
- * 1:1 复刻 lx-music-compose `WearPageBackground`：
- * 默认纯 OLED 极黑（零杂乱渐变）；若用户在「外观设置」开启了「全站共享封面背景」，则透出 88% 压暗的模糊专辑封面。
- */
 @Composable
 fun WearPageSurfaceBackdrop(modifier: Modifier = Modifier) {
     val sharedBmp = LocalSharedCoverBackdrop.current
@@ -199,9 +194,6 @@ fun WearPageSurfaceBackdrop(modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * 1:1 对齐 lx-music-compose 原生 Wear Compose Material3 `FilledTonalButton`（完全零玻璃！）
- */
 @Composable
 fun WearM3ListButton(
     label: String,
@@ -300,9 +292,6 @@ fun WearM3ListButton(
     }
 }
 
-/**
- * 1:1 复刻 lx-music-compose `WearTrackRow.kt`（原生 Wear MD3 `Button` + `icon`/`label`/`secondaryLabel` 槽位）
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WearTrackRow(
@@ -534,9 +523,6 @@ fun WearCompactBadge(
     )
 }
 
-/**
- * 原生 Wear OS Material3 `SwitchButton` 封装（1:1 对齐 lx-music-compose）
- */
 @Composable
 fun WearM3SwitchRow(
     label: String,
@@ -558,9 +544,6 @@ fun WearM3SwitchRow(
     )
 }
 
-/**
- * 原生 Wear OS Material3 `RadioButton` 封装（1:1 对齐 lx-music-compose）
- */
 @Composable
 fun WearM3RadioRow(
     label: String,
@@ -596,9 +579,6 @@ fun WearM3ListSubHeader(
     }
 }
 
-/**
- * 1:1 对齐 Wear OS 文本输入弹窗（支持「一键粘贴剪贴板」，专门解决手表粘贴 .js 链接不便的痛点！）
- */
 @Composable
 fun WearTextInputOverlay(
     visible: Boolean,
@@ -721,9 +701,6 @@ fun WearTextInputOverlay(
     }
 }
 
-/**
- * 轻量自研左滑露出操作行（与右滑返回手势零冲突）
- */
 @Composable
 fun WearSwipeActionRow(
     actionLabel: String,
@@ -801,7 +778,7 @@ fun WearSwipeActionRow(
 }
 
 // ============================================================
-// 零玻璃兼容层（确保 QrLoginScreen / LxImportQrScreen 也自动转为纯黑 OLED + 原生实心 MD3）
+// 零玻璃兼容层
 // ============================================================
 
 @Composable
@@ -811,7 +788,6 @@ fun AmbientBackdropCanvas(
     intensity: Float = 0.0f,
     modifier: Modifier = Modifier,
 ) {
-    // 1:1 复刻 lx-music-compose：列表与常规页严守纯净 OLED 极黑（若开启共享封面则透出模糊封面暗底）
     WearPageSurfaceBackdrop(modifier = modifier)
 }
 
@@ -895,13 +871,13 @@ fun SectionLabelRow(
 
 fun platformBrandColor(platformCode: String): Color {
     return when (platformCode.trim().lowercase()) {
-        "tx" -> Color(0xFF31D684)
-        "wy" -> Color(0xFFFF5C6C)
-        "kw" -> Color(0xFFFFC14D)
-        "kg" -> Color(0xFF47B2FF)
-        "mg" -> Color(0xFFDF7BFF)
-        "soda" -> Color(0xFF47FFB8)
-        else -> Color(0xFFB9C6FF)
+        "tx" -> Color(0xFF7AD6A8)
+        "wy" -> Color(0xFFE08B95)
+        "kw" -> Color(0xFFD9BF82)
+        "kg" -> Color(0xFF82B8E0)
+        "mg" -> Color(0xFFC299DB)
+        "soda" -> Color(0xFF8FD6BE)
+        else -> Color(0xFFA7B6CB)
     }
 }
 
@@ -1018,8 +994,19 @@ fun formatTrackDuration(durationMs: Long): String {
 }
 
 // ============================================================
-// 统一精细线宽矢量图标库（免 material-icons-extended 体积膨胀）
+// 统一精细线宽矢量图标库（1:1 对齐参考图风格）
 // ============================================================
+
+@Composable
+fun VectorPlusIcon(color: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.12f
+        drawLine(color, Offset(w * 0.50f, h * 0.20f), Offset(w * 0.50f, h * 0.80f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.20f, h * 0.50f), Offset(w * 0.80f, h * 0.50f), stroke, StrokeCap.Round)
+    }
+}
 
 @Composable
 fun VectorMusicNoteIcon(color: Color, size: Dp = 18.dp) {
@@ -1429,37 +1416,39 @@ fun VectorPauseIcon(color: Color, size: Dp = 20.dp) {
     }
 }
 
+/** 1:1 对齐参考图细线镂空上一曲图标 */
 @Composable
 fun VectorPrevOutlineIcon(color: Color, size: Dp = 18.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val stroke = w * 0.11f
-        drawLine(color, Offset(w * 0.20f, h * 0.22f), Offset(w * 0.20f, h * 0.78f), stroke, StrokeCap.Round)
+        val stroke = w * 0.105f
+        drawLine(color, Offset(w * 0.20f, h * 0.23f), Offset(w * 0.20f, h * 0.77f), stroke, StrokeCap.Round)
         val path = Path().apply {
-            moveTo(w * 0.78f, h * 0.22f)
-            lineTo(w * 0.36f, h * 0.50f)
-            lineTo(w * 0.78f, h * 0.78f)
+            moveTo(w * 0.78f, h * 0.24f)
+            lineTo(w * 0.38f, h * 0.50f)
+            lineTo(w * 0.78f, h * 0.76f)
             close()
         }
-        drawPath(path = path, color = color, style = Fill)
+        drawPath(path = path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 
+/** 1:1 对齐参考图细线镂空下一曲图标 */
 @Composable
 fun VectorNextOutlineIcon(color: Color, size: Dp = 18.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val stroke = w * 0.11f
+        val stroke = w * 0.105f
         val path = Path().apply {
-            moveTo(w * 0.22f, h * 0.22f)
-            lineTo(w * 0.64f, h * 0.50f)
-            lineTo(w * 0.22f, h * 0.78f)
+            moveTo(w * 0.22f, h * 0.24f)
+            lineTo(w * 0.62f, h * 0.50f)
+            lineTo(w * 0.22f, h * 0.76f)
             close()
         }
-        drawPath(path = path, color = color, style = Fill)
-        drawLine(color, Offset(w * 0.80f, h * 0.22f), Offset(w * 0.80f, h * 0.78f), stroke, StrokeCap.Round)
+        drawPath(path = path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawLine(color, Offset(w * 0.80f, h * 0.23f), Offset(w * 0.80f, h * 0.77f), stroke, StrokeCap.Round)
     }
 }
 
@@ -1468,7 +1457,7 @@ fun VectorMoreDotsIcon(color: Color, size: Dp = 18.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val r = w * 0.10f
+        val r = w * 0.095f
         drawCircle(color, r, Offset(w * 0.22f, h * 0.50f))
         drawCircle(color, r, Offset(w * 0.50f, h * 0.50f))
         drawCircle(color, r, Offset(w * 0.78f, h * 0.50f))
@@ -1513,7 +1502,7 @@ fun VectorVolumeIcon(color: Color, loud: Boolean, size: Dp = 20.dp) {
             close()
         }
         drawPath(speaker, color = color, style = Fill)
-        val stroke = w * 0.08f
+        val stroke = w * 0.085f
         drawArc(color, -45f, 90f, false, Offset(w * 0.52f, h * 0.34f), Size(w * 0.22f, h * 0.32f), style = Stroke(stroke, cap = StrokeCap.Round))
         if (loud) {
             drawArc(color, -50f, 100f, false, Offset(w * 0.56f, h * 0.22f), Size(w * 0.32f, h * 0.56f), style = Stroke(stroke, cap = StrokeCap.Round))
