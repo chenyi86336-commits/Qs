@@ -1,271 +1,468 @@
-/**
- * Qishui Watch — LX Music Custom Source v2.x Preload Bridge
- * 严格遵循落雪音乐自定义源协议（桌面版 + 移动版兼容）：
- * 挂载 globalThis.lx / window.lx，提供 EVENT_NAMES / on / send / request / utils / setTimeout / console
- */
-;(function (global) {
-  'use strict'
+'use strict'
 
-  if (typeof global.window === 'undefined') {
-    global.window = global
-  }
-  if (typeof global.self === 'undefined') {
-    global.self = global
+globalThis.lx_setup = (key, id, name, description, version, author, homepage, rawScript) => {
+  delete globalThis.lx_setup
+  const _nativeCall = globalThis.__lx_native_call__
+  delete globalThis.__lx_native_call__
+
+  const checkLength = (str, length = 1048576) => {
+    if (typeof str === 'string' && str.length > length) throw new Error('Input too long')
+    return str
   }
 
-  const EVENT_NAMES = Object.freeze({
+  const nativeFuncNames = [
+    '__lx_native_call__set_timeout',
+    '__lx_native_call__utils_str2b64',
+    '__lx_native_call__utils_buf2b64',
+    '__lx_native_call__utils_b642buf',
+    '__lx_native_call__utils_str2md5',
+    '__lx_native_call__utils_aes_encrypt',
+    '__lx_native_call__utils_rsa_encrypt',
+    '__lx_native_call__utils_zlib_inflate',
+    '__lx_native_call__utils_zlib_deflate',
+  ]
+  const nativeFuncs = {}
+  for (const fnName of nativeFuncNames) {
+    const nativeFunc = globalThis[fnName]
+    delete globalThis[fnName]
+    nativeFuncs[fnName.replace('__lx_native_call__', '')] = (...args) => {
+      for (const arg of args) checkLength(arg)
+      return nativeFunc(...args)
+    }
+  }
+
+  const KEY_PREFIX = {
+    publicKeyStart: '-----BEGIN PUBLIC KEY-----',
+    publicKeyEnd: '-----END PUBLIC KEY-----',
+    privateKeyStart: '-----BEGIN PRIVATE KEY-----',
+    privateKeyEnd: '-----END PRIVATE KEY-----',
+  }
+  const RSA_PADDING = {
+    OAEPWithSHA1AndMGF1Padding: 'RSA/ECB/OAEPWithSHA1AndMGF1Padding',
+    NoPadding: 'RSA/ECB/NoPadding',
+  }
+  const AES_MODE = {
+    CBC_128_PKCS7Padding: 'AES/CBC/PKCS7Padding',
+    ECB_128_NoPadding: 'AES',
+  }
+
+  const nativeCall = (action, data) => {
+    const serialized = JSON.stringify(data)
+    checkLength(serialized, 2097152)
+    _nativeCall(key, action, serialized)
+  }
+
+  const callbacks = new Map()
+  let timeoutId = 0
+  const _setTimeout = (callback, timeout = 0, ...params) => {
+    if (typeof callback !== 'function') throw new Error('callback required a function')
+    const ms = Number(timeout) || 0
+    if (ms < 0) throw new Error('timeout required a non-negative number')
+    if (timeoutId > 90000000000) throw new Error('max timeout')
+    const tid = timeoutId++
+    callbacks.set(tid, {
+      callback(...args) {
+        callback(...args)
+      },
+      params,
+    })
+    nativeFuncs.set_timeout(tid, parseInt(ms, 10))
+    return tid
+  }
+  const _clearTimeout = (tid) => {
+    if (callbacks.has(tid)) callbacks.delete(tid)
+  }
+  const handleSetTimeout = (tid) => {
+    const target = callbacks.get(tid)
+    if (!target) return
+    callbacks.delete(tid)
+    target.callback(...target.params)
+  }
+
+  function bytesToString(bytes) {
+    let result = ''
+    let i = 0
+    while (i < bytes.length) {
+      const b0 = bytes[i]
+      if (b0 < 128) {
+        result += String.fromCharCode(b0)
+        i++
+      } else if (b0 >= 192 && b0 < 224 && i + 1 < bytes.length) {
+        result += String.fromCharCode(((b0 & 31) << 6) | (bytes[i + 1] & 63))
+        i += 2
+      } else if (i + 2 < bytes.length) {
+        result += String.fromCharCode(((b0 & 15) << 12) | ((bytes[i + 1] & 63) << 6) | (bytes[i + 2] & 63))
+        i += 3
+      } else {
+        i++
+      }
+    }
+    return result
+  }
+
+  function stringToBytes(inputString) {
+    const bytes = []
+    for (let i = 0; i < inputString.length; i++) {
+      const charCode = inputString.charCodeAt(i)
+      if (charCode < 128) {
+        bytes.push(charCode)
+      } else if (charCode < 2048) {
+        bytes.push((charCode >> 6) | 192)
+        bytes.push((charCode & 63) | 128)
+      } else {
+        bytes.push((charCode >> 12) | 224)
+        bytes.push(((charCode >> 6) & 63) | 128)
+        bytes.push((charCode & 63) | 128)
+      }
+    }
+    return bytes
+  }
+
+  const NATIVE_EVENTS_NAMES = {
+    init: 'init',
+    showUpdateAlert: 'showUpdateAlert',
+    request: 'request',
+    cancelRequest: 'cancelRequest',
+    response: 'response',
+  }
+  const EVENT_NAMES = {
     request: 'request',
     inited: 'inited',
     updateAlert: 'updateAlert',
+  }
+  const eventNames = Object.values(EVENT_NAMES)
+  const events = {
+    request: null,
+  }
+  const allSources = ['kw', 'kg', 'tx', 'wy', 'mg', 'local']
+  const supportQualitys = {
+    kw: ['128k', '320k', 'flac', 'flac24bit'],
+    kg: ['128k', '320k', 'flac', 'flac24bit'],
+    tx: ['128k', '320k', 'flac', 'flac24bit'],
+    wy: ['128k', '320k', 'flac', 'flac24bit'],
+    mg: ['128k', '320k', 'flac', 'flac24bit'],
+    local: [],
+  }
+  const supportActions = {
+    kw: ['musicUrl', 'lyric', 'pic'],
+    kg: ['musicUrl', 'lyric', 'pic'],
+    tx: ['musicUrl', 'lyric', 'pic'],
+    wy: ['musicUrl', 'lyric', 'pic'],
+    mg: ['musicUrl', 'lyric', 'pic'],
+    local: ['musicUrl', 'lyric', 'pic'],
+  }
+
+  const verifyLyricInfo = (info) => {
+    if (typeof info !== 'object' || info == null || typeof info.lyric !== 'string') throw new Error('failed')
+    if (info.lyric.length > 51200) throw new Error('failed')
+    return {
+      lyric: info.lyric,
+      tlyric: typeof info.tlyric === 'string' && info.tlyric.length < 51200 ? info.tlyric : null,
+      rlyric: typeof info.rlyric === 'string' && info.rlyric.length < 51200 ? info.rlyric : null,
+      lxlyric: typeof info.lxlyric === 'string' && info.lxlyric.length < 81920 ? info.lxlyric : null,
+    }
+  }
+
+  const requestQueue = new Map()
+  let isInitedApi = false
+  let isShowedUpdateAlert = false
+
+  const sendNativeRequest = (url, options, callback) => {
+    const requestKey = Math.random().toString()
+    const requestInfo = {
+      aborted: false,
+      abort: () => {
+        requestInfo.aborted = true
+        nativeCall(NATIVE_EVENTS_NAMES.cancelRequest, requestKey)
+      },
+    }
+    requestQueue.set(requestKey, {
+      callback,
+      requestInfo,
+    })
+    nativeCall(NATIVE_EVENTS_NAMES.request, { requestKey, url, options })
+    return requestInfo
+  }
+
+  const handleNativeResponse = ({ requestKey, error, response }) => {
+    const targetRequest = requestQueue.get(requestKey)
+    if (!targetRequest) return
+    requestQueue.delete(requestKey)
+    targetRequest.requestInfo.aborted = true
+    if (error == null) targetRequest.callback(null, response)
+    else targetRequest.callback(new Error(error), null)
+  }
+
+  const handleRequest = ({ requestKey, data }) => {
+    if (!events.request) {
+      return nativeCall(NATIVE_EVENTS_NAMES.response, {
+        requestKey,
+        status: false,
+        errorMessage: 'Request event is not defined',
+      })
+    }
+    try {
+      Promise.resolve(
+        events.request.call(globalThis.lx, {
+          source: data.source,
+          action: data.action,
+          info: data.info,
+        })
+      ).then((response) => {
+        let result
+        switch (data.action) {
+          case 'musicUrl': {
+            const resolvedUrl = typeof response === 'string'
+              ? response.trim()
+              : (response && typeof response === 'object' && typeof response.url === 'string' ? response.url.trim() : '')
+            if (!resolvedUrl || resolvedUrl.length > 4096 || !/^https?:/.test(resolvedUrl)) {
+              throw new Error('脚本返回无效音频链接')
+            }
+            result = {
+              source: data.source,
+              action: data.action,
+              data: {
+                type: data.info.type,
+                url: resolvedUrl,
+              },
+            }
+            break
+          }
+          case 'lyric':
+            result = {
+              source: data.source,
+              action: data.action,
+              data: verifyLyricInfo(response),
+            }
+            break
+          case 'pic':
+            if (typeof response !== 'string' || response.length > 2048 || !/^https?:/.test(response)) {
+              throw new Error('failed')
+            }
+            result = {
+              source: data.source,
+              action: data.action,
+              data: response,
+            }
+            break
+          default:
+            result = {
+              source: data.source,
+              action: data.action,
+              data: response,
+            }
+            break
+        }
+        nativeCall(NATIVE_EVENTS_NAMES.response, { requestKey, status: true, result })
+      }).catch((err) => {
+        nativeCall(NATIVE_EVENTS_NAMES.response, {
+          requestKey,
+          status: false,
+          errorMessage: err && err.message ? err.message : String(err || 'request rejected'),
+        })
+      })
+    } catch (err) {
+      nativeCall(NATIVE_EVENTS_NAMES.response, {
+        requestKey,
+        status: false,
+        errorMessage: err && err.message ? err.message : String(err || 'request threw'),
+      })
+    }
+  }
+
+  const jsCall = (action, data) => {
+    switch (action) {
+      case '__run_error__':
+        if (!isInitedApi) isInitedApi = true
+        return
+      case '__set_timeout__':
+        handleSetTimeout(data)
+        return
+      case 'request':
+        handleRequest(data)
+        return
+      case 'response':
+        handleNativeResponse(data)
+        return
+    }
+    return 'Unknown action: ' + action
+  }
+
+  Object.defineProperty(globalThis, '__lx_native__', {
+    enumerable: false,
+    configurable: false,
+    writable: false,
+    value: (_key, action, data) => {
+      if (key !== _key) return 'Invalid key'
+      return data == null ? jsCall(action) : jsCall(action, JSON.parse(data))
+    },
   })
 
-  const eventHandlers = Object.create(null)
-  const httpCallbacks = Object.create(null)
-  const timerCallbacks = Object.create(null)
-  let nextHttpId = 1
-  let nextTimerId = 1
-
-  function safeStringifyArg(arg) {
-    if (arg === null) return 'null'
-    if (arg === undefined) return 'undefined'
-    if (typeof arg === 'string') return arg
-    if (arg instanceof Error) return arg.stack || arg.message || String(arg)
-    try {
-      return JSON.stringify(arg)
-    } catch (_) {
-      return String(arg)
-    }
-  }
-
-  global.console = {
-    log: function () {
-      const msg = Array.prototype.slice.call(arguments).map(safeStringifyArg).join(' ')
-      if (typeof global.__lxNativeConsole === 'function') global.__lxNativeConsole('I', msg)
-    },
-    info: function () {
-      const msg = Array.prototype.slice.call(arguments).map(safeStringifyArg).join(' ')
-      if (typeof global.__lxNativeConsole === 'function') global.__lxNativeConsole('I', msg)
-    },
-    warn: function () {
-      const msg = Array.prototype.slice.call(arguments).map(safeStringifyArg).join(' ')
-      if (typeof global.__lxNativeConsole === 'function') global.__lxNativeConsole('W', msg)
-    },
-    error: function () {
-      const msg = Array.prototype.slice.call(arguments).map(safeStringifyArg).join(' ')
-      if (typeof global.__lxNativeConsole === 'function') global.__lxNativeConsole('E', msg)
-    },
-    debug: function () {
-      const msg = Array.prototype.slice.call(arguments).map(safeStringifyArg).join(' ')
-      if (typeof global.__lxNativeConsole === 'function') global.__lxNativeConsole('D', msg)
-    },
-  }
-
-  // 轻量 Buffer 封装（内部用 base64 字符串与宿主零拷贝交换）
-  function LxBuffer(b64) {
-    this.__lxBuf = true
-    this.__b64 = typeof b64 === 'string' ? b64 : ''
-  }
-  LxBuffer.prototype.toString = function (encoding) {
-    const enc = encoding || 'utf8'
-    return global.__lxNativeBufferToString(this.__b64, String(enc))
-  }
-
-  function toBase64Input(input, encoding) {
-    if (input && input.__lxBuf) return input.__b64
-    if (Array.isArray(input)) {
-      return global.__lxNativeBytesJsonToB64(JSON.stringify(input))
-    }
-    if (input instanceof Uint8Array) {
-      return global.__lxNativeBytesJsonToB64(JSON.stringify(Array.from(input)))
-    }
-    const str = input === null || input === undefined ? '' : String(input)
-    return global.__lxNativeBufferFrom(str, String(encoding || 'utf8'))
-  }
-
-  // 提供基础 atob / btoa 兼容
-  global.btoa = function (str) {
-    return global.__lxNativeBufferFrom(String(str || ''), 'latin1')
-  }
-  global.atob = function (b64) {
-    return global.__lxNativeBufferToString(String(b64 || ''), 'latin1')
-  }
-
-  // 定时器桥接（供脚本防抖/超时/重试使用）
-  global.setTimeout = function (fn, delay) {
-    if (typeof fn !== 'function') return 0
-    const id = nextTimerId++
-    const args = Array.prototype.slice.call(arguments, 2)
-    timerCallbacks[id] = function () {
-      fn.apply(null, args)
-    }
-    const ms = Math.max(0, Number(delay) || 0)
-    global.__lxNativeSetTimeout(id, ms)
-    return id
-  }
-  global.clearTimeout = function (id) {
-    if (!id) return
-    delete timerCallbacks[id]
-    global.__lxNativeClearTimeout(Number(id) || 0)
-  }
-
-  global.__lxRunTimer = function (id) {
-    const cb = timerCallbacks[id]
-    delete timerCallbacks[id]
-    if (typeof cb === 'function') {
-      try {
-        cb()
-      } catch (e) {
-        global.console.error('Timer error:', e)
-      }
-    }
-  }
-
-  // HTTP 回调回派
-  global.__lxResolveHttp = function (reqId, errMsg, statusCode, headersJson, rawBody, isJsonHint) {
-    const cb = httpCallbacks[reqId]
-    delete httpCallbacks[reqId]
-    if (typeof cb !== 'function') return
-    if (errMsg) {
-      try {
-        cb(new Error(errMsg), null, null)
-      } catch (e) {
-        global.console.error('HTTP err callback failed:', e)
-      }
+  const handleInit = (info) => {
+    if (!info) {
+      nativeCall(NATIVE_EVENTS_NAMES.init, {
+        info: null,
+        status: false,
+        errorMessage: 'Missing required parameter init info',
+      })
       return
     }
-    let headers = {}
+    const sourceInfo = { sources: {} }
     try {
-      headers = headersJson ? JSON.parse(headersJson) : {}
-    } catch (_) {}
-
-    let parsedBody = rawBody
-    if (typeof rawBody === 'string') {
-      const trimmed = rawBody.trim()
-      if (isJsonHint || (trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-        try {
-          parsedBody = JSON.parse(rawBody)
-        } catch (_) {
-          parsedBody = rawBody
+      const rawSources = info.sources || {}
+      for (const source of allSources) {
+        const userSource = rawSources[source]
+        if (!userSource) continue
+        if (userSource.type && userSource.type !== 'music') continue
+        const qualitys = supportQualitys[source] || []
+        const actions = supportActions[source] || ['musicUrl']
+        const userActions = Array.isArray(userSource.actions) ? userSource.actions : ['musicUrl']
+        const userQualitys = Array.isArray(userSource.qualitys)
+          ? userSource.qualitys
+          : (Array.isArray(userSource.qualities) ? userSource.qualities : [])
+        sourceInfo.sources[source] = {
+          name: userSource.name || source,
+          type: 'music',
+          actions: actions.filter((a) => userActions.includes(a)),
+          qualitys: qualitys.filter((q) => userQualitys.includes(q)),
         }
       }
-    }
-
-    const resp = {
-      statusCode: Number(statusCode) || 0,
-      statusMessage: '',
-      headers: headers,
-      body: parsedBody,
-      raw: rawBody,
-    }
-    try {
-      cb(null, resp, parsedBody)
-    } catch (e) {
-      global.console.error('HTTP callback exception:', e)
-    }
-  }
-
-  // 宿主向脚本发起 request 事件（musicUrl / lyric / pic）
-  global.__lxDispatchRequest = function (callId, payloadJson) {
-    const handler = eventHandlers[EVENT_NAMES.request]
-    if (typeof handler !== 'function') {
-      global.__lxNativeRequestResult(callId, false, '', '脚本未注册 request 事件处理函数')
+    } catch (error) {
+      nativeCall(NATIVE_EVENTS_NAMES.init, {
+        info: null,
+        status: false,
+        errorMessage: error && error.message ? error.message : String(error),
+      })
       return
     }
-    let payload
-    try {
-      payload = JSON.parse(payloadJson)
-    } catch (e) {
-      global.__lxNativeRequestResult(callId, false, '', '请求参数解析失败: ' + e)
-      return
-    }
-    try {
-      const result = handler(payload)
-      Promise.resolve(result).then(
-        function (data) {
-          let serialized = ''
-          if (typeof data === 'string') {
-            serialized = JSON.stringify({ value: data })
-          } else if (data && typeof data === 'object') {
-            serialized = JSON.stringify({ value: data })
-          } else {
-            serialized = JSON.stringify({ value: data == null ? '' : String(data) })
-          }
-          global.__lxNativeRequestResult(callId, true, serialized, '')
-        },
-        function (err) {
-          const msg = err && err.message ? err.message : String(err || '脚本返回失败')
-          global.__lxNativeRequestResult(callId, false, '', msg)
-        }
-      )
-    } catch (e) {
-      const msg = e && e.message ? e.message : String(e)
-      global.__lxNativeRequestResult(callId, false, '', msg)
-    }
+    nativeCall(NATIVE_EVENTS_NAMES.init, { info: sourceInfo, status: true })
   }
 
-  let scriptInfo = {
-    name: '',
-    description: '',
-    version: '',
-    author: '',
-    homepage: '',
-    rawScript: '',
-  }
-  try {
-    if (typeof global.__lxInitScriptInfoJson === 'string' && global.__lxInitScriptInfoJson) {
-      scriptInfo = JSON.parse(global.__lxInitScriptInfoJson)
+  const handleShowUpdateAlert = (data, resolve, reject) => {
+    if (!data || typeof data !== 'object') return reject(new Error('parameter format error.'))
+    if (!data.log || typeof data.log !== 'string') return reject(new Error('log is required.'))
+    if (data.updateUrl && !/^https?:\/\/[^\s$.?#].[^\s]*$/.test(data.updateUrl) && data.updateUrl.length > 1024) {
+      delete data.updateUrl
     }
-  } catch (_) {}
+    if (data.log.length > 1024) data.log = data.log.substring(0, 1024) + '...'
+    nativeCall(NATIVE_EVENTS_NAMES.showUpdateAlert, { log: data.log, updateUrl: data.updateUrl, name })
+    resolve()
+  }
+
+  const dataToB64 = (data) => {
+    if (typeof data === 'string') return nativeFuncs.utils_str2b64(data)
+    if (Array.isArray(data) || ArrayBuffer.isView(data)) {
+      const bytes = Array.from(new Uint8Array(data.buffer || data, data.byteOffset || 0, data.byteLength != null ? data.byteLength : data.length))
+      return nativeFuncs.utils_buf2b64(JSON.stringify(bytes))
+    }
+    throw new Error('data type error: ' + typeof data)
+  }
 
   const utils = {
-    buffer: {
-      from: function (input, encoding) {
-        return new LxBuffer(toBase64Input(input, encoding || 'utf8'))
+    crypto: {
+      aesEncrypt(buffer, mode, keyBuf, ivBuf) {
+        switch (mode) {
+          case 'aes-128-cbc':
+            return utils.buffer.from(
+              nativeFuncs.utils_aes_encrypt(dataToB64(buffer), dataToB64(keyBuf), dataToB64(ivBuf), AES_MODE.CBC_128_PKCS7Padding),
+              'base64'
+            )
+          case 'aes-128-ecb':
+            return utils.buffer.from(
+              nativeFuncs.utils_aes_encrypt(dataToB64(buffer), dataToB64(keyBuf), '', AES_MODE.ECB_128_NoPadding),
+              'base64'
+            )
+          default:
+            throw new Error('Unsupported AES mode: ' + mode)
+        }
       },
-      bufToString: function (buf, format) {
-        const b64 = toBase64Input(buf, 'utf8')
-        return global.__lxNativeBufferToString(b64, String(format || 'utf8'))
+      rsaEncrypt(buffer, pubKey) {
+        if (typeof pubKey !== 'string') throw new Error('Invalid RSA key')
+        const cleanKey = pubKey
+          .replace(KEY_PREFIX.publicKeyStart, '')
+          .replace(KEY_PREFIX.publicKeyEnd, '')
+        return utils.buffer.from(
+          nativeFuncs.utils_rsa_encrypt(dataToB64(buffer), cleanKey, RSA_PADDING.NoPadding),
+          'base64'
+        )
+      },
+      randomBytes(size) {
+        const n = Math.max(0, Number(size) || 0)
+        const byteArray = new Uint8Array(n)
+        for (let i = 0; i < n; i++) {
+          byteArray[i] = Math.floor(Math.random() * 256)
+        }
+        return byteArray
+      },
+      md5(str) {
+        if (typeof str !== 'string') throw new Error('param required a string')
+        return nativeFuncs.utils_str2md5(encodeURIComponent(str))
       },
     },
-    crypto: {
-      md5: function (str) {
-        return global.__lxNativeMd5(String(str == null ? '' : str))
+    buffer: {
+      from(input, encoding) {
+        if (typeof input === 'string') {
+          switch (encoding) {
+            case 'binary':
+            case 'latin1': {
+              const arr = new Uint8Array(input.length)
+              for (let i = 0; i < input.length; i++) arr[i] = input.charCodeAt(i) & 0xff
+              return arr
+            }
+            case 'base64': {
+              const jsonArr = nativeFuncs.utils_b642buf(input)
+              return new Uint8Array(jsonArr ? JSON.parse(jsonArr) : [])
+            }
+            case 'hex': {
+              const clean = input.replace(/\s+/g, '')
+              const matched = clean.match(/.{1,2}/g)
+              return new Uint8Array(matched ? matched.map((b) => parseInt(b, 16)) : [])
+            }
+            default:
+              return new Uint8Array(stringToBytes(input))
+          }
+        } else if (Array.isArray(input) || ArrayBuffer.isView(input)) {
+          return new Uint8Array(input)
+        } else {
+          throw new Error('Unsupported input type: ' + typeof input)
+        }
       },
-      randomBytes: function (size) {
-        const b64 = global.__lxNativeRandomBytes(Number(size) || 16)
-        return new LxBuffer(b64)
-      },
-      aesEncrypt: function (buffer, mode, key, iv) {
-        const dataB64 = toBase64Input(buffer, 'utf8')
-        const keyB64 = toBase64Input(key, 'utf8')
-        const ivB64 = iv ? toBase64Input(iv, 'utf8') : ''
-        const resB64 = global.__lxNativeAesEncrypt(dataB64, String(mode || 'aes-128-cbc'), keyB64, ivB64)
-        return new LxBuffer(resB64)
-      },
-      rsaEncrypt: function (buffer, key) {
-        const dataB64 = toBase64Input(buffer, 'utf8')
-        const resB64 = global.__lxNativeRsaEncrypt(dataB64, String(key || ''))
-        return new LxBuffer(resB64)
+      bufToString(buf, format) {
+        if (Array.isArray(buf) || ArrayBuffer.isView(buf)) {
+          const u8 = new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength != null ? buf.byteLength : buf.length)
+          switch (format) {
+            case 'binary':
+              return u8
+            case 'hex':
+              return u8.reduce((str, byte) => str + byte.toString(16).padStart(2, '0'), '')
+            case 'base64':
+              return nativeFuncs.utils_buf2b64(JSON.stringify(Array.from(u8)))
+            case 'utf8':
+            case 'utf-8':
+            default:
+              return bytesToString(Array.from(u8))
+          }
+        } else {
+          throw new Error('Input is not a valid buffer')
+        }
       },
     },
     zlib: {
-      inflate: function (buffer) {
-        return new Promise(function (resolve, reject) {
+      inflate(buf) {
+        return new Promise((resolve, reject) => {
           try {
-            const b64 = toBase64Input(buffer, 'utf8')
-            const outB64 = global.__lxNativeZlibInflate(b64)
-            resolve(new LxBuffer(outB64))
+            const b64 = nativeFuncs.utils_zlib_inflate(dataToB64(buf))
+            resolve(utils.buffer.from(b64, 'base64'))
           } catch (e) {
             reject(e)
           }
         })
       },
-      deflate: function (buffer) {
-        return new Promise(function (resolve, reject) {
+      deflate(buf) {
+        return new Promise((resolve, reject) => {
           try {
-            const b64 = toBase64Input(buffer, 'utf8')
-            const outB64 = global.__lxNativeZlibDeflate(b64)
-            resolve(new LxBuffer(outB64))
+            const b64 = nativeFuncs.utils_zlib_deflate(dataToB64(buf))
+            resolve(utils.buffer.from(b64, 'base64'))
           } catch (e) {
             reject(e)
           }
@@ -274,55 +471,97 @@
     },
   }
 
-  global.lx = {
-    EVENT_NAMES: EVENT_NAMES,
-    version: '2.0.0',
-    env: 'mobile',
-    currentScriptInfo: scriptInfo,
-    utils: utils,
-    on: function (eventName, handler) {
-      if (typeof handler !== 'function') {
-        throw new Error('lx.on handler must be a function')
+  globalThis.lx = {
+    EVENT_NAMES,
+    request(url, optionsOrCallback, maybeCallback) {
+      let rawOpts = optionsOrCallback
+      let cb = maybeCallback
+      if (typeof optionsOrCallback === 'function') {
+        cb = optionsOrCallback
+        rawOpts = {}
       }
-      eventHandlers[String(eventName)] = handler
+      const { method = 'get', timeout, headers, body, form, formData, binary } = rawOpts || {}
+      const options = { headers: headers || {}, binary: binary === true }
+      if (timeout && typeof timeout === 'number' && timeout > 0) {
+        options.timeout = Math.min(timeout, 60000)
+      }
+      let req = sendNativeRequest(url, { method, body, form, formData, ...options }, (err, resp) => {
+        if (typeof cb !== 'function') return
+        if (err) {
+          cb(err, null, null)
+        } else {
+          cb(
+            null,
+            {
+              statusCode: resp.statusCode,
+              statusMessage: resp.statusMessage || '',
+              headers: resp.headers || {},
+              body: resp.body,
+            },
+            resp.body
+          )
+        }
+      })
+      return () => {
+        if (req && !req.aborted) req.abort()
+        req = null
+      }
     },
-    send: function (eventName, data) {
-      const name = String(eventName)
-      let payloadJson = '{}'
-      try {
-        payloadJson = JSON.stringify(data == null ? {} : data)
-      } catch (_) {}
-      global.__lxNativeSend(name, payloadJson)
+    send(eventName, data) {
+      return new Promise((resolve, reject) => {
+        if (!eventNames.includes(eventName)) return reject(new Error('The event is not supported: ' + eventName))
+        switch (eventName) {
+          case EVENT_NAMES.inited:
+            if (isInitedApi) return reject(new Error('Script is inited'))
+            isInitedApi = true
+            handleInit(data)
+            resolve()
+            break
+          case EVENT_NAMES.updateAlert:
+            if (isShowedUpdateAlert) return reject(new Error('The update alert can only be called once.'))
+            isShowedUpdateAlert = true
+            handleShowUpdateAlert(data, resolve, reject)
+            break
+          default:
+            reject(new Error('Unknown event name: ' + eventName))
+        }
+      })
+    },
+    on(eventName, handler) {
+      if (!eventNames.includes(eventName)) return Promise.reject(new Error('The event is not supported: ' + eventName))
+      switch (eventName) {
+        case EVENT_NAMES.request:
+          events.request = handler
+          break
+        default:
+          return Promise.reject(new Error('The event is not supported: ' + eventName))
+      }
       return Promise.resolve()
     },
-    request: function (url, options, callback) {
-      let opts = options
-      let cb = callback
-      if (typeof options === 'function') {
-        cb = options
-        opts = {}
-      }
-      opts = opts || {}
-      const reqId = nextHttpId++
-      if (typeof cb === 'function') {
-        httpCallbacks[reqId] = cb
-      }
-      let optsJson = '{}'
-      try {
-        optsJson = JSON.stringify({
-          method: opts.method || 'GET',
-          headers: opts.headers || {},
-          body: opts.body === undefined ? null : opts.body,
-          form: opts.form === undefined ? null : opts.form,
-          formData: opts.formData === undefined ? null : opts.formData,
-          timeout: Number(opts.timeout) || 8000,
-        })
-      } catch (_) {}
-      global.__lxNativeHttpRequest(reqId, String(url || ''), optsJson)
-      return function cancelRequest() {
-        delete httpCallbacks[reqId]
-        global.__lxNativeCancelHttp(reqId)
-      }
+    utils,
+    currentScriptInfo: {
+      name,
+      description,
+      version,
+      author,
+      homepage,
+      rawScript,
     },
+    version: '2.0.0',
+    env: 'mobile',
   }
-})(globalThis)
+
+  globalThis.setTimeout = _setTimeout
+  globalThis.clearTimeout = _clearTimeout
+  if (typeof globalThis.window === 'undefined') globalThis.window = globalThis
+  if (typeof globalThis.self === 'undefined') globalThis.self = globalThis
+
+  const freezeObject = (obj) => {
+    if (typeof obj !== 'object' || obj == null) return
+    Object.freeze(obj)
+    for (const subObj of Object.values(obj)) freezeObject(subObj)
+  }
+  freezeObject(globalThis.lx)
+
+  console.log('Preload finished.')
+}

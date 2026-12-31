@@ -50,6 +50,7 @@ data class PlaybackState(
     val currentIndex: Int = -1,
     val playMode: PlayMode = PlayMode.LIST_LOOP,
     val eqPreset: EqPreset = EqPreset.FLAT,
+    val playbackSpeed: Float = 1.0f,
     val isRoaming: Boolean = false,
     val roamingScene: FeedScene = FeedScene.DEFAULT,
     val roamingFetching: Boolean = false,
@@ -74,7 +75,8 @@ data class PlaybackState(
 }
 
 object PlaybackManager {
-    private const val LX_GLOBAL_BUDGET_MS = 10_000L
+    private const val LX_GLOBAL_BUDGET_MS = 12_000L
+    private const val MAX_DIRECT_FAILOVER_RETRIES = 3
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(PlaybackState())
@@ -96,6 +98,15 @@ object PlaybackManager {
     private var lastCachePrefix: String = ""
     private val playedHistory = ArrayDeque<PlayedMediaRecord>()
 
+    // v9.0 原生直连播放自动故障转移状态（当 ExoPlayer 直连某条 URL 首包出错时自动无缝换档/换源/回退汽水）
+    private var activeLxSourceId: String = ""
+    private var activeLxPlatform: String = ""
+    private var activeLxQuality: String = ""
+    private var activeTrackEverReady: Boolean = false
+    private var directFailoverCount: Int = 0
+    private val failedSourceQualitiesForTrack = HashSet<String>()
+    private var activeForceLxCandidate: Boolean = false
+
     fun bindServiceCallbacks(onEqChanged: (EqPreset) -> Unit) {
         eqCallback = onEqChanged
         onEqChanged(_state.value.eqPreset)
@@ -106,16 +117,20 @@ object PlaybackManager {
     }
 
     private fun mapFriendlyPlayerError(error: PlaybackException): String {
+        val causeMsg = error.cause?.message.orEmpty()
         return when (error.errorCode) {
-            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "音源链接拒访或失效 (HTTP 异常)"
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
+                val codeMatch = Regex("""\b([45]\d{2})\b""").find(causeMsg)?.groupValues?.getOrNull(1)
+                if (codeMatch != null) "音源直链拒访 (HTTP $codeMatch)" else "音源直链拒访或失效 (HTTP)"
+            }
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "网络连接失败，请检查 Wi-Fi/蓝牙"
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "音频流连接超时，点播放重试"
             PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED -> "系统拦截了明文音频链接"
             PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "本地缓存或离线文件缺失"
-            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> "音频封装不受支持或为无效网页"
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> "音频封装不受支持或返回了网页"
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> "音频流数据损坏或不完整"
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> "系统音频解码器初始化失败"
-            PlaybackException.ERROR_CODE_DECODING_FAILED -> "音频解码异常，已自动清坏缓存"
+            PlaybackException.ERROR_CODE_DECODING_FAILED -> "音频解码异常"
             PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
             PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED -> "音频输出轨道初始化异常"
             else -> "播放异常 (${error.errorCodeName})"
@@ -135,6 +150,9 @@ object PlaybackManager {
             val ctrl = controller
             val activeId = _state.value.currentTrack?.id
             if (activeId == null || ctrl?.currentMediaItem?.mediaId != activeId) return
+            if (playbackState == Player.STATE_READY) {
+                activeTrackEverReady = true
+            }
             val dur = ctrl.duration.takeIf { it > 0L } ?: _state.value.durationMs
             _state.update {
                 it.copy(
@@ -191,6 +209,23 @@ object PlaybackManager {
                     }
                 }
             }
+
+            // v9.0 原生直连自动故障转移：若落雪直连在出声前报错，记录该档位/上报熔断并自动尝试下一音质或备用源
+            if (activeLxSourceId.isNotBlank() && !activeTrackEverReady && directFailoverCount < MAX_DIRECT_FAILOVER_RETRIES) {
+                val failedKey = "$activeLxSourceId:$activeLxPlatform:$activeLxQuality"
+                failedSourceQualitiesForTrack.add(failedKey)
+                LxSourceManager.reportPlaybackFailure(activeLxSourceId, friendly)
+                directFailoverCount += 1
+                LxSourceManager.appendLog("直连异常($friendly)，自动顺延重试 #$directFailoverCount")
+                val cur = _state.value
+                loadAndPlayCurrent(
+                    candidateRank = cur.candidateRank,
+                    forceLxCandidate = activeForceLxCandidate,
+                    resetFailoverState = false,
+                )
+                return
+            }
+
             LxSourceManager.appendLog("播放器错误: $friendly (${error.errorCodeName})")
             _state.update {
                 it.copy(
@@ -228,6 +263,7 @@ object PlaybackManager {
                     val ctrl = future.get()
                     controller = ctrl
                     ctrl.addListener(playerListener)
+                    ctrl.setPlaybackSpeed(_state.value.playbackSpeed)
                     pendingMediaItem?.let { item ->
                         pendingMediaItem = null
                         startMediaItemOnController(ctrl, item)
@@ -256,7 +292,49 @@ object PlaybackManager {
                 errorMsg = "",
             )
         }
-        loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false)
+        loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false, resetFailoverState = true)
+    }
+
+    fun addPlayNext(track: TrackItem) {
+        val cur = _state.value
+        if (cur.queue.isEmpty() || cur.currentIndex !in cur.queue.indices) {
+            playQueue(listOf(track), 0)
+            return
+        }
+        val list = cur.queue.toMutableList()
+        val insertAt = (cur.currentIndex + 1).coerceIn(0, list.size)
+        list.add(insertAt, track)
+        _state.update { it.copy(queue = list) }
+    }
+
+    fun removeQueueItem(index: Int) {
+        val cur = _state.value
+        if (index !in cur.queue.indices) return
+        val list = cur.queue.toMutableList()
+        list.removeAt(index)
+        if (list.isEmpty()) {
+            stopAndReset()
+            return
+        }
+        when {
+            index < cur.currentIndex -> {
+                _state.update { it.copy(queue = list, currentIndex = cur.currentIndex - 1) }
+            }
+            index == cur.currentIndex -> {
+                val nextIdx = index.coerceIn(0, list.lastIndex)
+                _state.update { it.copy(queue = list, currentIndex = nextIdx, errorMsg = "") }
+                loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false, resetFailoverState = true)
+            }
+            else -> {
+                _state.update { it.copy(queue = list) }
+            }
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        controller?.setPlaybackSpeed(clamped)
+        _state.update { it.copy(playbackSpeed = clamped) }
     }
 
     fun startRoaming(scene: FeedScene = LibraryStateStore.selectedRoamingScene) {
@@ -297,7 +375,7 @@ object PlaybackManager {
                         errorMsg = "",
                     )
                 }
-                loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false)
+                loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false, resetFailoverState = true)
             } else {
                 _state.update {
                     it.copy(
@@ -322,7 +400,7 @@ object PlaybackManager {
         val dir = if (index > _state.value.currentIndex) 1f else -1f
         recordCurrentAsPlayed()
         _state.update { it.copy(currentIndex = index, lastSkipDirection = dir, errorMsg = "") }
-        loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false)
+        loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false, resetFailoverState = true)
         maybeAppendRoamingQueue()
     }
 
@@ -340,13 +418,13 @@ object PlaybackManager {
             (cur.candidateRank + 1) % 3
         }
         onFeedback("正在切换落雪版本 #${nextRank + 1}...")
-        loadAndPlayCurrent(candidateRank = nextRank, forceLxCandidate = true)
+        loadAndPlayCurrent(candidateRank = nextRank, forceLxCandidate = true, resetFailoverState = true)
     }
 
     fun clearCurrentCacheAndReplay(onFeedback: (String) -> Unit) {
         val cur = _state.value
         val track = cur.currentTrack ?: return
-        onFeedback("正在清坏缓存并重拉流...")
+        onFeedback("正在清缓存并重新直连...")
         LxSourceManager.clearCooldowns()
         scope.launch {
             withContext(Dispatchers.IO) {
@@ -358,7 +436,7 @@ object PlaybackManager {
                     NativeBridge.invalidateTrackCache("lx_${meta.platform}_${meta.songmid}")
                 }
             }
-            loadAndPlayCurrent(candidateRank = cur.candidateRank, forceLxCandidate = false)
+            loadAndPlayCurrent(candidateRank = cur.candidateRank, forceLxCandidate = false, resetFailoverState = true)
         }
     }
 
@@ -367,7 +445,7 @@ object PlaybackManager {
         if (ctrl == null) {
             appContext?.let { ensureConnected(it) }
             if (_state.value.currentTrack != null && !_state.value.isPreparing) {
-                loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false)
+                loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false, resetFailoverState = true)
             } else if (_state.value.isRoaming && !_state.value.roamingFetching) {
                 startRoaming(_state.value.roamingScene)
             }
@@ -378,7 +456,7 @@ object PlaybackManager {
         } else {
             val currentId = _state.value.currentTrack?.id
             if (currentId != null && (ctrl.playbackState == Player.STATE_IDLE || ctrl.currentMediaItem?.mediaId != currentId)) {
-                loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false)
+                loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false, resetFailoverState = true)
             } else {
                 if (ctrl.playbackState == Player.STATE_ENDED) {
                     ctrl.seekTo(0L)
@@ -401,7 +479,7 @@ object PlaybackManager {
         if (current.isRoaming) {
             if (current.currentIndex + 1 < size) {
                 _state.update { it.copy(currentIndex = current.currentIndex + 1, lastSkipDirection = 1f, errorMsg = "") }
-                loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false)
+                loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false, resetFailoverState = true)
                 maybeAppendRoamingQueue()
             } else {
                 startRoaming(current.roamingScene)
@@ -410,7 +488,7 @@ object PlaybackManager {
         }
         val nextIdx = computeNextIndex(current, autoAdvance)
         _state.update { it.copy(currentIndex = nextIdx, lastSkipDirection = 1f, errorMsg = "") }
-        loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false)
+        loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false, resetFailoverState = true)
     }
 
     fun skipPrevious() {
@@ -419,7 +497,7 @@ object PlaybackManager {
         if (size == 0) return
         val prevIdx = if (current.currentIndex <= 0) size - 1 else current.currentIndex - 1
         _state.update { it.copy(currentIndex = prevIdx, lastSkipDirection = -1f, errorMsg = "") }
-        loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false)
+        loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false, resetFailoverState = true)
     }
 
     fun cyclePlayMode() {
@@ -471,11 +549,10 @@ object PlaybackManager {
     }
 
     fun retryCurrent() {
-        // 用户手动点击重试时清除冷却，立即重新探测音源
         LxSourceManager.clearCooldowns()
         val cur = _state.value
         if (cur.currentTrack != null) {
-            loadAndPlayCurrent(candidateRank = cur.candidateRank, forceLxCandidate = false)
+            loadAndPlayCurrent(candidateRank = cur.candidateRank, forceLxCandidate = false, resetFailoverState = true)
         } else if (cur.isRoaming) {
             startRoaming(cur.roamingScene)
         }
@@ -488,11 +565,17 @@ object PlaybackManager {
         roamingJob?.cancel()
         prefetchedForTrackId = ""
         lastCachePrefix = ""
+        activeLxSourceId = ""
+        activeLxPlatform = ""
+        activeLxQuality = ""
+        activeTrackEverReady = false
+        directFailoverCount = 0
+        failedSourceQualitiesForTrack.clear()
         pendingMediaItem = null
         playedHistory.clear()
         controller?.stop()
         controller?.clearMediaItems()
-        _state.value = PlaybackState(eqPreset = _state.value.eqPreset)
+        _state.value = PlaybackState(eqPreset = _state.value.eqPreset, playbackSpeed = _state.value.playbackSpeed)
     }
 
     private fun recordCurrentAsPlayed() {
@@ -580,11 +663,24 @@ object PlaybackManager {
         }
     }
 
-    private fun loadAndPlayCurrent(candidateRank: Int, forceLxCandidate: Boolean) {
+    private fun loadAndPlayCurrent(
+        candidateRank: Int,
+        forceLxCandidate: Boolean,
+        resetFailoverState: Boolean,
+    ) {
         val track = _state.value.currentTrack ?: return
         appContext?.let { ensureConnected(it) }
         prepareJob?.cancel()
-        lyricsJob?.cancel()
+        if (resetFailoverState) {
+            lyricsJob?.cancel()
+            failedSourceQualitiesForTrack.clear()
+            directFailoverCount = 0
+        }
+        activeTrackEverReady = false
+        activeLxSourceId = ""
+        activeLxPlatform = ""
+        activeLxQuality = ""
+        activeForceLxCandidate = forceLxCandidate
         prefetchedForTrackId = ""
         controller?.pause()
 
@@ -600,16 +696,17 @@ object PlaybackManager {
                 realSampleRateHz = 0,
                 realBitrateBps = 0,
                 audioDecoderLabel = "",
-                lyrics = emptyList(),
-                lyricsLoading = true,
+                lyrics = if (resetFailoverState) emptyList() else it.lyrics,
+                lyricsLoading = if (resetFailoverState) true else it.lyricsLoading,
                 errorMsg = "",
                 candidateRank = candidateRank,
             )
         }
 
+        val failedSnapshot = failedSourceQualitiesForTrack.toSet()
         prepareJob = scope.launch {
             val (prepared, candCount) = withContext(Dispatchers.IO) {
-                resolveTrackAudioSmart(track, candidateRank, forceLxCandidate)
+                resolveTrackAudioSmart(track, candidateRank, forceLxCandidate, failedSnapshot)
             }
             if (_state.value.currentTrack?.id != track.id) return@launch
             if (!prepared.ok || prepared.playUri.isBlank()) {
@@ -665,14 +762,16 @@ object PlaybackManager {
             }
         }
 
-        lyricsJob = scope.launch {
-            val lines = withContext(Dispatchers.IO) { resolveTrackLyricsSmart(track) }
-            if (_state.value.currentTrack?.id == track.id) {
-                _state.update {
-                    it.copy(
-                        lyrics = lines,
-                        lyricsLoading = false,
-                    )
+        if (resetFailoverState) {
+            lyricsJob = scope.launch {
+                val lines = withContext(Dispatchers.IO) { resolveTrackLyricsSmart(track) }
+                if (_state.value.currentTrack?.id == track.id) {
+                    _state.update {
+                        it.copy(
+                            lyrics = lines,
+                            lyricsLoading = false,
+                        )
+                    }
                 }
             }
         }
@@ -682,6 +781,7 @@ object PlaybackManager {
         track: TrackItem,
         candidateRank: Int,
         forceLxCandidate: Boolean,
+        failedSourceQualities: Set<String>,
     ): Pair<PreparedAudio, Int> {
         val isDownloaded = track.id in DownloadManager.state.value.downloadedIds
         if (isDownloaded && !forceLxCandidate) {
@@ -692,7 +792,6 @@ object PlaybackManager {
             }
         }
 
-        // v8.2.1 全局 10 秒落雪解析硬上限，绝不再出现长达 2 分钟的“正在验流起播...”卡屏！
         val lxDeadlineMs = System.currentTimeMillis() + LX_GLOBAL_BUDGET_MS
 
         if (track.isLxTrack()) {
@@ -700,16 +799,16 @@ object PlaybackManager {
             if (meta == null) {
                 return PreparedAudio(ok = false, trackId = track.id, error = "落雪曲目元数据无效") to 0
             }
-            val directRes = resolveViaLxMetaValidated(
+            val directRes = resolveViaLxDirect(
                 trackId = track.id,
                 meta = meta,
                 durationMs = track.durationMs,
+                failedSourceQualities = failedSourceQualities,
                 deadlineMs = lxDeadlineMs,
             )
             if (directRes.ok && directRes.playUri.isNotBlank()) {
                 return directRes to 1
             }
-            // 仅在 10 秒预算还有足够余量（> 2.5s）且还有未冷却的可用源时，才尝试跨平台兜底
             val remainingMs = lxDeadlineMs - System.currentTimeMillis()
             val hasHealthySource = LxSourceManager.state.value.enabledSources().any { !LxSourceManager.isInCooldown(it.id) }
             if (remainingMs > 2500L && hasHealthySource) {
@@ -726,10 +825,11 @@ object PlaybackManager {
                     )
                     for (altMeta in fallbackMatch.candidates) {
                         if (System.currentTimeMillis() >= lxDeadlineMs) break
-                        val altAudio = resolveViaLxMetaValidated(
+                        val altAudio = resolveViaLxDirect(
                             trackId = track.id,
                             meta = altMeta,
                             durationMs = altMeta.durationMs.takeIf { it > 0L } ?: track.durationMs,
+                            failedSourceQualities = failedSourceQualities,
                             deadlineMs = lxDeadlineMs,
                         )
                         if (altAudio.ok && altAudio.playUri.isNotBlank()) {
@@ -749,6 +849,7 @@ object PlaybackManager {
                 track = track,
                 startRank = candidateRank,
                 pinChoice = forceLxCandidate,
+                failedSourceQualities = failedSourceQualities,
                 deadlineMs = lxDeadlineMs,
             )
             if (lxAudio.ok && lxAudio.playUri.isNotBlank()) {
@@ -757,9 +858,9 @@ object PlaybackManager {
             if (forceLxCandidate) {
                 return lxAudio to candCount
             }
-            // 落雪失败或达到 10 秒上限，立刻平滑回退汽水官方！
             val fallback = NativeBridge.prepareTrackAudio(track.id)
             lastCachePrefix = track.id
+            activeLxSourceId = ""
             return fallback to candCount
         }
 
@@ -777,11 +878,13 @@ object PlaybackManager {
             track = track,
             startRank = candidateRank,
             pinChoice = false,
+            failedSourceQualities = failedSourceQualities,
             deadlineMs = lxDeadlineMs,
         )
         if (lxAudio.ok && lxAudio.playUri.isNotBlank()) {
             return lxAudio to candCount
         }
+        activeLxSourceId = ""
         return if (sodaAudio.ok && sodaAudio.playUri.isNotBlank()) {
             sodaAudio to candCount
         } else {
@@ -793,15 +896,15 @@ object PlaybackManager {
         track: TrackItem,
         startRank: Int,
         pinChoice: Boolean,
+        failedSourceQualities: Set<String>,
         deadlineMs: Long,
     ): Pair<PreparedAudio, Int> {
-        // 如果全部启用音源都已经进入 5 分钟熔断冷却，0ms 直接跳过搜索与等待！
         val enabledSources = LxSourceManager.state.value.enabledSources()
         if (enabledSources.isEmpty()) {
             return PreparedAudio(ok = false, trackId = track.id, error = "未启用支持播歌的落雪音源") to 0
         }
         if (enabledSources.all { LxSourceManager.isInCooldown(it.id) }) {
-            return PreparedAudio(ok = false, trackId = track.id, error = "落雪音源均熔断冷却中（已秒切回退）") to 0
+            return PreparedAudio(ok = false, trackId = track.id, error = "落雪音源均冷却中（已秒切回退）") to 0
         }
 
         val allowed = LxSourceManager.activePlatformCodes()
@@ -831,16 +934,13 @@ object PlaybackManager {
 
         var lastAudio = PreparedAudio(ok = false, trackId = track.id, error = "所有落雪候选均无法播放")
         for (cand in order) {
-            if (System.currentTimeMillis() >= deadlineMs) {
-                break
-            }
-            if (LxSourceManager.state.value.enabledSources().all { LxSourceManager.isInCooldown(it.id) }) {
-                break
-            }
-            val audio = resolveViaLxMetaValidated(
+            if (System.currentTimeMillis() >= deadlineMs) break
+            if (LxSourceManager.state.value.enabledSources().all { LxSourceManager.isInCooldown(it.id) }) break
+            val audio = resolveViaLxDirect(
                 trackId = track.id,
                 meta = cand,
                 durationMs = cand.durationMs.takeIf { it > 0L } ?: track.durationMs,
+                failedSourceQualities = failedSourceQualities,
                 deadlineMs = deadlineMs,
             )
             if (audio.ok && audio.playUri.isNotBlank()) {
@@ -854,57 +954,52 @@ object PlaybackManager {
         return lastAudio to match.candidates.size
     }
 
-    private fun resolveViaLxMetaValidated(
+    /**
+     * v9.0 原生直连模式（1:1 对齐 lx-music-compose）：
+     * 直接把 QuickJS 脚本返回的真实音频 URL 交给 ExoPlayer (DefaultHttpDataSource)，
+     * 彻底绕过 Rust ureq 代理，避免 Cloudflare 522 与 Android 系统代理不生效问题！
+     */
+    private fun resolveViaLxDirect(
         trackId: String,
         meta: LxTrackMeta,
         durationMs: Long,
+        failedSourceQualities: Set<String>,
         deadlineMs: Long,
     ): PreparedAudio {
-        var acceptedPrepared: PreparedAudio? = null
-        val errMsg = LxSourceManager.resolveMusicUrlValidated(
+        val resolved = LxSourceManager.resolveDirectMusicUrl(
             meta = meta,
             preferredQualityKey = preferredQualityKey,
+            failedSourceQualities = failedSourceQualities,
             deadlineMs = deadlineMs,
-        ) { resolved ->
-            val cacheKey = "lx_${meta.platform}_${meta.songmid}_${resolved.quality}"
-            val proxied = NativeBridge.startProxyUrl(
-                cacheKey = cacheKey,
-                url = resolved.url,
-                headers = resolved.headers,
-                ext = resolved.format,
+        )
+        if (!resolved.ok || resolved.url.isBlank()) {
+            return PreparedAudio(
+                ok = false,
+                trackId = trackId,
+                error = resolved.error.ifBlank { "落雪音源解析失败" },
             )
-            if (proxied.ok && proxied.playUri.isNotBlank()) {
-                lastCachePrefix = cacheKey
-                val sniffedExt = proxied.playUri
-                    .substringBefore('?')
-                    .substringAfterLast('.', resolved.format)
-                    .lowercase()
-                val platformShort = LxPlatform.labelOf(resolved.platform)
-                val label = "落雪 · $platformShort ${resolved.quality}"
-                acceptedPrepared = PreparedAudio(
-                    ok = true,
-                    trackId = trackId,
-                    playUri = proxied.playUri,
-                    format = sniffedExt,
-                    quality = resolved.quality,
-                    bitrate = resolved.bitrate,
-                    durationSec = if (durationMs > 0L) durationMs / 1000.0 else 0.0,
-                    isPreview = false,
-                    isLossless = resolved.isLossless || sniffedExt == "flac" || sniffedExt == "wav",
-                    isDirect = false,
-                    note = "音源: ${resolved.sourceName}",
-                    fromCache = proxied.fromCache,
-                    sourceLabel = label,
-                )
-                null
-            } else {
-                proxied.error.ifBlank { "首包音频验流未通过" }
-            }
         }
-        return acceptedPrepared ?: PreparedAudio(
-            ok = false,
+        activeLxSourceId = resolved.sourceId
+        activeLxPlatform = resolved.platform
+        activeLxQuality = resolved.quality
+        lastCachePrefix = ""
+
+        val platformShort = LxPlatform.labelOf(resolved.platform)
+        val label = "落雪 · $platformShort ${resolved.quality}"
+        return PreparedAudio(
+            ok = true,
             trackId = trackId,
-            error = errMsg.ifBlank { "落雪音源均无法拉取有效音频流" },
+            playUri = resolved.url,
+            format = resolved.format,
+            quality = resolved.quality,
+            bitrate = resolved.bitrate,
+            durationSec = if (durationMs > 0L) durationMs / 1000.0 else 0.0,
+            isPreview = false,
+            isLossless = resolved.isLossless,
+            isDirect = true,
+            note = "直连音源: ${resolved.sourceName}",
+            fromCache = false,
+            sourceLabel = label,
         )
     }
 
@@ -929,6 +1024,7 @@ object PlaybackManager {
     }
 
     private fun startMediaItemOnController(ctrl: MediaController, mediaItem: MediaItem) {
+        ctrl.setPlaybackSpeed(_state.value.playbackSpeed)
         ctrl.setMediaItem(mediaItem)
         ctrl.prepare()
         ctrl.play()

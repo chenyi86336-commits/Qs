@@ -8,5 +8,12 @@
 -keep class com.whl.quickjs.** { *; }
 -dontwarn com.whl.quickjs.**
 
+# OkHttp 4.12 R8 兼容规则
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+
 # 保护后台媒体播放服务
 -keep class com.qishui.watch.player.QishuiMediaService { *; }

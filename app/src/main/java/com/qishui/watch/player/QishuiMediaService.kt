@@ -10,11 +10,14 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.qishui.watch.MainActivity
@@ -41,6 +44,23 @@ class QishuiMediaService : MediaSessionService() {
             )
             .build()
 
+        // 1:1 对齐 lx-music-compose 的 streamHttpFactory：
+        // 走 Android 原生网络栈（支持系统代理、HTTP/2、跨协议重定向、桌面 Chrome UA + Accept-Encoding: identity），
+        // 彻底替代 Rust ureq 转发落雪链接导致的 Cloudflare 522 / TLS 指纹拒访问题！
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36")
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Accept" to "audio/*, application/octet-stream, */*",
+                    "Accept-Encoding" to "identity",
+                )
+            )
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(15_000)
+            .setAllowCrossProtocolRedirects(true)
+
+        val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
+
         val wantFloatPcm = AudioFxController.isFloatPcmEnabled(this)
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -56,13 +76,17 @@ class QishuiMediaService : MediaSessionService() {
         }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
 
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_LOCAL)
+            // 允许 Wear OS 在未连蓝牙耳机时直接走手表内置扬声器出声
+            .setSuppressPlaybackOnUnsuitableOutput(false)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         underlyingPlayer = exoPlayer
 
+        // 永久禁用高危 AudioOffload，彻底消灭手表蓝牙/扬声器“进度条走但静音”黑洞
         disableAudioOffloadPermanently(exoPlayer)
 
         exoPlayer.addListener(object : Player.Listener {

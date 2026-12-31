@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,9 +73,28 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.EdgeButton
+import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.ListHeader
+import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.rememberTransformationSpec
+import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.LyricLine
+import com.qishui.watch.state.LyricsSettingsStore
+import com.qishui.watch.state.WearLyricFontSize
+import com.qishui.watch.state.WearLyricsSettings
+import com.qishui.watch.ui.components.AmbientBackdropCanvas
 import com.qishui.watch.ui.components.QishuiLoadingRing
+import com.qishui.watch.ui.components.WatchSwipeDismissContainer
+import com.qishui.watch.ui.components.WearM3ListSubHeader
+import com.qishui.watch.ui.components.WearM3RadioRow
+import com.qishui.watch.ui.components.WearM3SwitchRow
 import kotlin.math.abs
 import kotlin.math.sin
 import kotlinx.coroutines.delay
@@ -97,21 +117,22 @@ fun findActiveLyricIndex(lines: List<LyricLine>, positionMs: Long): Int {
     return ans
 }
 
-private fun buildAppleMusicLyricText(
+private fun buildLyricHighlightText(
     line: LyricLine,
     positionMs: Long,
+    litColor: Color,
+    sweepStyle: Boolean,
 ): AnnotatedString {
-    val unlitColor = Color(0x5EFFFFFF)
-    val litColor = Color.White
+    val unlitColor = Color(0x62FFFFFF)
     val activeGlow = Shadow(
-        color = Color(0x99FFFFFF),
+        color = litColor.copy(alpha = 0.65f),
         offset = Offset.Zero,
-        blurRadius = 14f,
+        blurRadius = 12f,
     )
     val settledGlow = Shadow(
-        color = Color(0x52FFFFFF),
+        color = litColor.copy(alpha = 0.30f),
         offset = Offset.Zero,
-        blurRadius = 8f,
+        blurRadius = 7f,
     )
 
     return buildAnnotatedString {
@@ -124,7 +145,9 @@ private fun buildAppleMusicLyricText(
                     positionMs <= word.startMs -> 0f
                     else -> ((positionMs - word.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
                 }
-                val color = lerp(unlitColor, litColor, fraction)
+                val color = if (sweepStyle) lerp(unlitColor, litColor, fraction) else {
+                    if (fraction > 0.1f) litColor else unlitColor
+                }
                 val style = when {
                     fraction > 0.08f && fraction < 0.98f -> SpanStyle(
                         color = color,
@@ -138,7 +161,7 @@ private fun buildAppleMusicLyricText(
                     )
                     else -> SpanStyle(
                         color = unlitColor,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
                 withStyle(style) { append(word.text) }
@@ -165,7 +188,7 @@ private fun buildAppleMusicLyricText(
                     )
                     else -> SpanStyle(
                         color = unlitColor,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
                 withStyle(style) { append(line.text[i]) }
@@ -175,19 +198,17 @@ private fun buildAppleMusicLyricText(
 }
 
 @Composable
-private fun AppleMusicInterludeDots(
+private fun LyricInterludeDots(
     isPlaying: Boolean,
+    color: Color,
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "am_interlude_dots")
+    val transition = rememberInfiniteTransition(label = "lrc_interlude_dots")
     val phase by transition.animateFloat(
         initialValue = 0f,
         targetValue = (Math.PI * 2.0).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "am_dot_phase",
+        animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
+        label = "lrc_dot_phase",
     )
 
     Row(
@@ -196,23 +217,19 @@ private fun AppleMusicInterludeDots(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         for (i in 0 until 3) {
-            val wave = if (isPlaying) {
-                ((sin(phase - i * 0.85f) + 1f) * 0.5f)
-            } else {
-                0.35f
-            }
+            val wave = if (isPlaying) ((sin(phase - i * 0.85f) + 1f) * 0.5f) else 0.35f
             val dotScale = 0.78f + 0.34f * wave
             val dotAlpha = 0.30f + 0.68f * wave
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(7.dp)
                     .graphicsLayer {
                         scaleX = dotScale
                         scaleY = dotScale
                         alpha = dotAlpha
                     }
                     .clip(CircleShape)
-                    .background(Color.White),
+                    .background(color),
             )
         }
     }
@@ -228,11 +245,13 @@ fun WearRippleLyricsPage(
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
 ) {
+    val settings by LyricsSettingsStore.state.collectAsState()
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val isUserDragged by listState.interactionSource.collectIsDraggedAsState()
+    val scheme = MaterialTheme.colorScheme
 
     val activeIndex = remember(lyrics, positionMs) { findActiveLyricIndex(lyrics, positionMs) }
     var manualScrollUntilMs by remember { mutableLongStateOf(0L) }
@@ -247,7 +266,7 @@ fun WearRippleLyricsPage(
     LaunchedEffect(isUserDragged) {
         if (isUserDragged) {
             manualActive = true
-            manualScrollUntilMs = System.currentTimeMillis() + 3000L
+            manualScrollUntilMs = System.currentTimeMillis() + 2600L
         } else if (manualActive) {
             val wait = (manualScrollUntilMs - System.currentTimeMillis()).coerceAtLeast(300L)
             delay(wait)
@@ -272,15 +291,19 @@ fun WearRippleLyricsPage(
         }
     }
 
+    val textAlign = if (settings.centerAlign) TextAlign.Center else TextAlign.Start
+    val boxAlign = if (settings.centerAlign) Alignment.Center else Alignment.CenterStart
+    val pivotX = if (settings.centerAlign) 0.5f else 0f
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .onRotaryScrollEvent { event ->
                 manualActive = true
-                manualScrollUntilMs = System.currentTimeMillis() + 3000L
+                manualScrollUntilMs = System.currentTimeMillis() + 2600L
                 scope.launch {
                     listState.scrollBy(event.verticalScrollPixels)
-                    delay(3050L)
+                    delay(2650L)
                     if (System.currentTimeMillis() >= manualScrollUntilMs && !isUserDragged) {
                         manualActive = false
                         if (activeIndex in lyrics.indices) {
@@ -293,13 +316,11 @@ fun WearRippleLyricsPage(
             .focusRequester(focusRequester)
             .focusable()
             .pointerInput(Unit) {
-                detectTapGestures(
-                    onDoubleTap = { onTogglePlayPause() },
-                )
+                detectTapGestures(onDoubleTap = { onTogglePlayPause() })
             },
     ) {
         val viewportHeight = maxHeight
-        val topFocusPadding = (viewportHeight * 0.34f).coerceAtLeast(56.dp)
+        val topFocusPadding = (viewportHeight * 0.36f).coerceAtLeast(58.dp)
         val bottomFocusPadding = (viewportHeight * 0.44f).coerceAtLeast(72.dp)
 
         if (lyricsLoading) {
@@ -308,11 +329,11 @@ fun WearRippleLyricsPage(
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    QishuiLoadingRing(size = 24.dp, color = Color.White)
+                    QishuiLoadingRing(size = 24.dp, color = scheme.primary)
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "正在同步歌词...",
-                        color = Color(0xB8FFFFFF),
+                        text = "正在加载歌词...",
+                        color = scheme.onSurfaceVariant,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -322,23 +343,23 @@ fun WearRippleLyricsPage(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 28.dp),
+                    .padding(horizontal = 26.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    AppleMusicInterludeDots(isPlaying = isPlaying)
+                    LyricInterludeDots(isPlaying = isPlaying, color = scheme.primary)
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "纯音乐或暂无歌词",
-                        color = Color(0xCCFFFFFF),
+                        color = scheme.onSurface,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = "双击屏幕可暂停 / 播放",
-                        color = Color(0x78FFFFFF),
+                        text = "双击屏幕暂停 / 播放",
+                        color = scheme.onSurfaceVariant,
                         fontSize = 10.sp,
                         textAlign = TextAlign.Center,
                     )
@@ -350,10 +371,10 @@ fun WearRippleLyricsPage(
                 contentPadding = PaddingValues(
                     top = topFocusPadding,
                     bottom = bottomFocusPadding,
-                    start = 22.dp,
-                    end = 22.dp,
+                    start = 20.dp,
+                    end = 20.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
@@ -371,13 +392,15 @@ fun WearRippleLyricsPage(
                     },
             ) {
                 if (showIntroDots) {
-                    item(key = "am_intro_dots") {
+                    item(key = "lrc_intro_dots") {
                         AnimatedVisibility(
                             visible = showIntroDots,
                             enter = fadeIn(tween(240)),
                             exit = fadeOut(tween(240)),
                         ) {
-                            AppleMusicInterludeDots(isPlaying = isPlaying)
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = boxAlign) {
+                                LyricInterludeDots(isPlaying = isPlaying, color = Color.White)
+                            }
                         }
                     }
                 }
@@ -391,43 +414,40 @@ fun WearRippleLyricsPage(
                     val isPast = activeIndex >= 0 && index < activeIndex
 
                     val targetScale = when {
-                        isActive -> 1.05f
+                        isActive -> 1.04f
                         manualActive -> 0.96f
                         distance == 1 -> 0.93f
-                        else -> 0.88f
+                        else -> 0.89f
                     }
                     val targetAlpha = when {
                         isActive -> 1.0f
-                        manualActive -> 0.86f
-                        isPast && distance == 1 -> 0.36f
-                        distance == 1 -> 0.52f
-                        distance == 2 -> 0.32f
-                        else -> 0.20f
+                        manualActive -> 0.88f
+                        isPast && distance == 1 -> 0.40f
+                        distance == 1 -> 0.56f
+                        distance == 2 -> 0.34f
+                        else -> 0.22f
                     }
                     val targetBlurDp = when {
-                        isActive || manualActive || isUserDragged -> 0.dp
+                        !settings.focusBlur || isActive || manualActive || isUserDragged -> 0.dp
                         distance == 1 -> 0.7.dp
-                        distance == 2 -> 2.0.dp
-                        else -> 3.2.dp
+                        distance == 2 -> 1.8.dp
+                        else -> 3.0.dp
                     }
 
                     val animScale by animateFloatAsState(
                         targetValue = targetScale,
-                        animationSpec = spring(
-                            dampingRatio = 0.74f,
-                            stiffness = Spring.StiffnessLow,
-                        ),
-                        label = "am_lrc_scale_$index",
+                        animationSpec = spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessLow),
+                        label = "lrc_scale_$index",
                     )
                     val animAlpha by animateFloatAsState(
                         targetValue = targetAlpha,
-                        animationSpec = tween(durationMillis = 300),
-                        label = "am_lrc_alpha_$index",
+                        animationSpec = tween(durationMillis = 280),
+                        label = "lrc_alpha_$index",
                     )
                     val animBlur by animateDpAsState(
                         targetValue = targetBlurDp,
-                        animationSpec = tween(durationMillis = 280),
-                        label = "am_lrc_blur_$index",
+                        animationSpec = tween(durationMillis = 260),
+                        label = "lrc_blur_$index",
                     )
 
                     val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && animBlur > 0.1.dp) {
@@ -440,51 +460,203 @@ fun WearRippleLyricsPage(
                         modifier = Modifier
                             .fillMaxWidth()
                             .graphicsLayer {
-                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                transformOrigin = TransformOrigin(pivotX, 0.5f)
                                 scaleX = animScale
                                 scaleY = animScale
                                 alpha = animAlpha
                             }
                             .then(blurModifier)
-                            .pointerInput(line.timeMs) {
+                            .pointerInput(line.timeMs, settings.tapToSeek) {
                                 detectTapGestures(
                                     onTap = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        manualActive = false
-                                        onSeekTo(line.timeMs)
+                                        if (settings.tapToSeek) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            manualActive = false
+                                            onSeekTo(line.timeMs)
+                                        }
                                     },
-                                    onDoubleTap = {
-                                        onTogglePlayPause()
-                                    },
+                                    onDoubleTap = { onTogglePlayPause() },
                                 )
                             }
                             .padding(vertical = 2.dp),
-                        contentAlignment = Alignment.CenterStart,
+                        contentAlignment = boxAlign,
                     ) {
                         if (isActive) {
-                            val flowing = buildAppleMusicLyricText(line = line, positionMs = positionMs)
-                            Text(
-                                text = flowing,
-                                style = TextStyle(
-                                    fontSize = 18.sp,
-                                    lineHeight = 23.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    textAlign = TextAlign.Start,
-                                    letterSpacing = 0.2.sp,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            if (settings.wordHighlight) {
+                                val flowing = buildLyricHighlightText(
+                                    line = line,
+                                    positionMs = positionMs,
+                                    litColor = Color.White,
+                                    sweepStyle = settings.sweepStyle,
+                                )
+                                Text(
+                                    text = flowing,
+                                    style = TextStyle(
+                                        fontSize = settings.fontSize.activeSp.sp,
+                                        lineHeight = (settings.fontSize.activeSp + 5f).sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        textAlign = textAlign,
+                                        letterSpacing = 0.2.sp,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                Text(
+                                    text = line.text,
+                                    style = TextStyle(
+                                        color = scheme.primary,
+                                        fontSize = settings.fontSize.activeSp.sp,
+                                        lineHeight = (settings.fontSize.activeSp + 5f).sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        textAlign = textAlign,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         } else {
                             Text(
                                 text = line.text,
                                 style = TextStyle(
                                     color = Color.White,
-                                    fontSize = 16.sp,
-                                    lineHeight = 21.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Start,
+                                    fontSize = settings.fontSize.mainSp.sp,
+                                    lineHeight = (settings.fontSize.mainSp + 4.5f).sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = textAlign,
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 1:1 复刻 lx-music-compose `WearLyricsSettingsScreen`
+ */
+@Composable
+fun LyricsSettingsScreen(
+    onBack: () -> Unit,
+) {
+    val settings by LyricsSettingsStore.state.collectAsState()
+    val listState = rememberTransformingLazyColumnState()
+    val spec = rememberTransformationSpec()
+    val scheme = MaterialTheme.colorScheme
+
+    WatchSwipeDismissContainer(
+        edgeOnly = false,
+        onDismiss = onBack,
+    ) {
+        Box(modifier = Modifier.fillMaxSize().background(scheme.background)) {
+            AmbientBackdropCanvas(accentColor = scheme.primary, intensity = 0.55f)
+
+            ScreenScaffold(
+                scrollState = listState,
+                contentPadding = PaddingValues(top = 36.dp, start = 10.dp, end = 10.dp, bottom = 18.dp),
+                edgeButton = {
+                    EdgeButton(
+                        onClick = onBack,
+                        buttonSize = EdgeButtonSize.Small,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = scheme.primary,
+                            contentColor = scheme.onPrimary,
+                        ),
+                    ) {
+                        Text(text = "完成", fontWeight = FontWeight.SemiBold)
+                    }
+                },
+            ) { contentPadding ->
+                TransformingLazyColumn(
+                    state = listState,
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    item {
+                        ListHeader(
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec),
+                        ) {
+                            Text(text = "歌词显示设置", color = scheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    item {
+                        WearM3SwitchRow(
+                            label = "逐字高亮",
+                            secondaryLabel = if (settings.wordHighlight) "已开启卡拉OK逐字渲染" else "整行主题色高亮",
+                            checked = settings.wordHighlight,
+                            onCheckedChange = { v -> LyricsSettingsStore.update { it.copy(wordHighlight = v) } },
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                        )
+                    }
+
+                    if (settings.wordHighlight) {
+                        item {
+                            WearM3RadioRow(
+                                label = "平滑扫光风格",
+                                selected = settings.sweepStyle,
+                                onSelect = { LyricsSettingsStore.update { it.copy(sweepStyle = true) } },
+                                transformation = SurfaceTransformation(spec),
+                                modifier = Modifier.transformedHeight(this, spec),
+                            )
+                        }
+                        item {
+                            WearM3RadioRow(
+                                label = "逐词切换风格",
+                                selected = !settings.sweepStyle,
+                                onSelect = { LyricsSettingsStore.update { it.copy(sweepStyle = false) } },
+                                transformation = SurfaceTransformation(spec),
+                                modifier = Modifier.transformedHeight(this, spec),
+                            )
+                        }
+                    }
+
+                    item {
+                        WearM3SwitchRow(
+                            label = "景深模糊",
+                            secondaryLabel = "非当前行按距离虚化聚焦",
+                            checked = settings.focusBlur,
+                            onCheckedChange = { v -> LyricsSettingsStore.update { it.copy(focusBlur = v) } },
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                        )
+                    }
+
+                    item {
+                        WearM3SwitchRow(
+                            label = "居中对齐",
+                            secondaryLabel = if (settings.centerAlign) "圆屏对称居中（LX风格）" else "左对齐（Apple Music风格）",
+                            checked = settings.centerAlign,
+                            onCheckedChange = { v -> LyricsSettingsStore.update { it.copy(centerAlign = v) } },
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                        )
+                    }
+
+                    item {
+                        WearM3SwitchRow(
+                            label = "轻点歌词跳转",
+                            checked = settings.tapToSeek,
+                            onCheckedChange = { v -> LyricsSettingsStore.update { it.copy(tapToSeek = v) } },
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                        )
+                    }
+
+                    item { WearM3ListSubHeader(title = "歌词字号") }
+
+                    for (opt in WearLyricFontSize.entries) {
+                        item(key = "font_${opt.id}") {
+                            WearM3RadioRow(
+                                label = opt.label,
+                                selected = settings.fontSize == opt,
+                                onSelect = { LyricsSettingsStore.update { it.copy(fontSize = opt) } },
+                                transformation = SurfaceTransformation(spec),
+                                modifier = Modifier.transformedHeight(this, spec),
                             )
                         }
                     }

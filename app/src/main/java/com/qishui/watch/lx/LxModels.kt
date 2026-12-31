@@ -104,7 +104,7 @@ data class LxSourceRecord(
     val enabled: Boolean = true,
     val priority: Int = 0,
     val capabilities: List<LxPlatformCapability> = emptyList(),
-    val status: String = "ready", // ready / error / idle
+    val status: String = "ready",
     val lastError: String = "",
     val updateLog: String = "",
     val importedAt: Long = 0L,
@@ -176,12 +176,9 @@ data class LxSourceRecord(
     }
 }
 
-/**
- * 跨平台曲目完整元数据（供落雪 musicInfo 协议严格解构使用）
- */
 data class LxTrackMeta(
-    val platform: String,          // tx / wy / kw / kg / mg
-    val songmid: String,           // 主曲目 ID（TX: mid, WY: id, KW: rid, KG: hash, MG: copyrightId）
+    val platform: String,
+    val songmid: String,
     val id: String = "",
     val name: String = "",
     val singer: String = "",
@@ -204,49 +201,67 @@ data class LxTrackMeta(
     }
 
     /**
-     * 构造严格符合落雪音乐 v2.x 协议的 musicInfo JSON 对象
+     * 1:1 对齐 lx-music-compose `UserApiSourceBridge.buildMusicInfoJson`：
+     * - meta.qualitys[] 与 meta._qualitys{} 均携带 hash 字段（众多社区落雪脚本强依赖）
+     * - 顶层同时暴露 songmid / hash / strMediaMid / albumMid / copyrightId，兼顾新旧 v1/v2 脚本
      */
-    fun toLxMusicInfoJson(qualities: List<String> = listOf("128k", "320k", "flac")): JSONObject {
+    fun toLxMusicInfoJson(qualities: List<String> = listOf("128k", "320k", "flac", "flac24bit")): JSONObject {
+        val effectiveSongId = songmid.ifBlank { hash.ifBlank { copyrightId.ifBlank { id } } }
+        val effectiveHash = hash.ifBlank { effectiveSongId }
+        val effectiveQualities = if (qualities.isEmpty()) listOf("128k", "320k", "flac") else qualities
+
         val typesArr = JSONArray()
         val typesMap = JSONObject()
-        val effectiveQualities = if (qualities.isEmpty()) listOf("128k", "320k") else qualities
         for (q in effectiveQualities) {
             typesArr.put(JSONObject().apply {
                 put("type", q)
                 put("size", "")
+                put("hash", effectiveHash)
             })
             typesMap.put(q, JSONObject().apply {
                 put("size", "")
+                put("hash", effectiveHash)
             })
         }
-        val effectiveMid = songmid.ifBlank { hash.ifBlank { copyrightId.ifBlank { id } } }
-        return JSONObject().apply {
-            put("id", id.ifBlank { effectiveMid })
-            put("songmid", effectiveMid)
-            put("name", name)
-            put("singer", singer)
-            put("albumName", albumName)
-            put("albumMid", albumMid)
-            put("albumId", albumId)
-            put("interval", formattedInterval())
-            put("source", platform)
-            put("img", coverUrl)
-            put("types", typesArr)
-            put("_types", typesMap)
+
+        val extraObj = JSONObject().apply {
             if (strMediaMid.isNotBlank()) put("strMediaMid", strMediaMid)
+            if (albumMid.isNotBlank()) put("albumMid", albumMid)
             if (hash.isNotBlank()) put("hash", hash)
             if (copyrightId.isNotBlank()) put("copyrightId", copyrightId)
-            put("meta", JSONObject().apply {
-                put("songId", id.ifBlank { effectiveMid })
-                put("albumName", albumName)
-                put("picUrl", coverUrl)
-                put("qualitys", typesArr)
-                put("_qualitys", typesMap)
-                if (strMediaMid.isNotBlank()) put("strMediaMid", strMediaMid)
-                if (albumMid.isNotBlank()) put("albumMid", albumMid)
-                if (hash.isNotBlank()) put("hash", hash)
-                if (copyrightId.isNotBlank()) put("copyrightId", copyrightId)
-            })
+        }
+
+        val metaObj = JSONObject().apply {
+            put("songId", effectiveSongId)
+            put("albumName", albumName)
+            if (coverUrl.isNotBlank()) put("picUrl", coverUrl)
+            if (albumId.isNotBlank()) put("albumId", albumId)
+            put("qualitys", typesArr)
+            put("_qualitys", typesMap)
+            if (extraObj.length() > 0) put("extra", extraObj)
+            if (strMediaMid.isNotBlank()) put("strMediaMid", strMediaMid)
+            if (albumMid.isNotBlank()) put("albumMid", albumMid)
+            if (hash.isNotBlank()) put("hash", hash)
+            if (copyrightId.isNotBlank()) put("copyrightId", copyrightId)
+        }
+
+        return JSONObject().apply {
+            put("id", id.ifBlank { "${platform}_$effectiveSongId" })
+            put("name", name)
+            put("singer", singer)
+            put("source", platform)
+            put("interval", formattedInterval())
+            put("songmid", effectiveSongId)
+            put("hash", effectiveHash)
+            put("albumName", albumName)
+            if (albumMid.isNotBlank()) put("albumMid", albumMid)
+            if (albumId.isNotBlank()) put("albumId", albumId)
+            if (coverUrl.isNotBlank()) put("img", coverUrl)
+            if (strMediaMid.isNotBlank()) put("strMediaMid", strMediaMid)
+            if (copyrightId.isNotBlank()) put("copyrightId", copyrightId)
+            put("types", typesArr)
+            put("_types", typesMap)
+            put("meta", metaObj)
         }
     }
 
@@ -311,6 +326,7 @@ data class LxResolvedAudio(
     val bitrate: Long = 320_000L,
     val isLossless: Boolean = false,
     val platform: String = "",
+    val sourceId: String = "",
     val sourceName: String = "",
     val error: String = "",
 )
@@ -333,6 +349,7 @@ data class LxManagerState(
     val sources: List<LxSourceRecord> = emptyList(),
     val routePolicy: LxRoutePolicy = LxRoutePolicy.AUTO_FALLBACK,
     val recentLogs: List<String> = emptyList(),
+    val engineLoaded: Boolean = false,
 ) {
     fun enabledSources(): List<LxSourceRecord> =
         sources.filter { it.enabled }.sortedBy { it.priority }

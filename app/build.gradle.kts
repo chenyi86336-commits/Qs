@@ -12,9 +12,10 @@ android {
         applicationId = "com.qishui.watch"
         minSdk = 30
         targetSdk = 34
-        versionCode = 13
-        versionName = "0.8.2.1-fastfail"
+        versionCode = 14
+        versionName = "0.9.0-lx-direct"
 
+        // 强制仅打包 32 位 armeabi-v7a，杜绝 64 位库混入
         ndk {
             abiFilters += listOf("armeabi-v7a")
         }
@@ -46,6 +47,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // 使用永久固定签名（SHA-256 前缀 9E0895216A7D），直接覆盖升级免卸载
             signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -77,16 +79,25 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
+    // Compose UI + Foundation + Animation + Wear OS Material 3 Expressive (MD3 1.6.0)
     implementation("androidx.compose.ui:ui:1.7.5")
     implementation("androidx.compose.foundation:foundation:1.7.5")
     implementation("androidx.compose.animation:animation:1.7.5")
     implementation("androidx.wear.compose:compose-foundation:1.6.0")
     implementation("androidx.wear.compose:compose-material3:1.6.0")
 
+    // Media3 ExoPlayer + DataSource + MediaSessionService（纯 JVM，原生直连 HTTP/HTTPS + 零 Offload 防静音）
     implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-datasource:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
 
+    // OkHttp 4.12（纯 JVM 零 .so，与 lx-music-compose 一致驱动 lx.request：HTTP/2 + 跨协议跳转 + 系统代理 + GZIP）
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // QuickJS Android Wrapper（兼容落雪音乐 v2.x 自定义 .js 音源，自带 32 位 armeabi-v7a）
     implementation("wang.harlon.quickjs:wrapper-android:3.2.3")
+
+    // 纯 Java 原生二维码生成库（无 WebView，无额外 .so）
     implementation("com.google.zxing:core:3.5.3")
 }

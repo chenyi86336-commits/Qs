@@ -1,8 +1,10 @@
 package com.qishui.watch.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -10,23 +12,27 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -52,35 +59,545 @@ import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
 import com.qishui.watch.bridge.TrackItem
 import com.qishui.watch.ui.util.rememberCoverBitmap
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.launch
 
 // ============================================================
-// v8.1 Studio 高定视觉组件体系（Liquid Obsidian + Wear OS 6 Expressive）
+// v9.0 LX Compose 1:1 原生 Wear OS Material 3 Expressive 组件套件
 // ============================================================
 
 /**
- * 全站动态环境光晕背景：
- * 彻底告别死黑平面，在纯黑 AMOLED 底层上方铺设一层随当前封面/主题主色柔和弥散的顶部星云极光，
- * 让列表页与播放页的 6 色流体背景形成统一的高定空间纵深感。
+ * 1:1 对齐 lx-music-compose `WearHomeBrowseScreen` / `Settings` 的原生弧形缩放 Tonal 按钮行
  */
+@Composable
+fun WearM3ListButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    secondaryLabel: String? = null,
+    highlighted: Boolean = false,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+    transformation: SurfaceTransformation? = null,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val colors = when {
+        destructive -> ButtonDefaults.buttonColors(
+            containerColor = scheme.errorContainer,
+            contentColor = scheme.onErrorContainer,
+        )
+        highlighted -> ButtonDefaults.filledTonalButtonColors(
+            containerColor = scheme.primaryContainer,
+            contentColor = scheme.onPrimaryContainer,
+        )
+        else -> ButtonDefaults.filledTonalButtonColors(
+            containerColor = scheme.surfaceContainer,
+            contentColor = scheme.onSurface,
+        )
+    }
+
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.fillMaxWidth(),
+        colors = colors,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+        transformation = transformation,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (leadingIcon != null) {
+                Box(
+                    modifier = Modifier.size(22.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    leadingIcon()
+                }
+                Spacer(modifier = Modifier.width(9.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    color = when {
+                        destructive -> scheme.onErrorContainer
+                        highlighted -> scheme.onPrimaryContainer
+                        else -> scheme.onSurface
+                    },
+                    fontSize = 13.sp,
+                    fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!secondaryLabel.isNullOrBlank()) {
+                    Text(
+                        text = secondaryLabel,
+                        color = when {
+                            destructive -> scheme.onErrorContainer.copy(alpha = 0.80f)
+                            highlighted -> scheme.onPrimaryContainer.copy(alpha = 0.82f)
+                            else -> scheme.onSurfaceVariant
+                        },
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (trailingContent != null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                trailingContent()
+            }
+        }
+    }
+}
+
+/**
+ * 1:1 对齐 lx-music-compose `WearTrackRow.kt`：
+ * - 左侧 36.dp 圆角 10.dp 专辑封面
+ * - 当前播放行自动变为柔和的 primaryContainer 暗色调 + 封面半透黑层叠加 3 柱动态均衡器（暂停态显示暂停符）
+ * - 副标题含状态圆点 + 紧凑平台/离线小标（QQ / WY / KW / KG / MG / 离线 / VIP）+ 歌手名
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun WearTrackRow(
+    track: TrackItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isCurrent: Boolean = false,
+    isPlaying: Boolean = false,
+    isOffline: Boolean = false,
+    sourceBadge: String? = null,
+    transformation: SurfaceTransformation? = null,
+) {
+    val coverBmp = rememberCoverBitmap(track.cover, maxSizePx = 80)
+    val scheme = MaterialTheme.colorScheme
+    val colors = if (isCurrent) {
+        ButtonDefaults.filledTonalButtonColors(
+            containerColor = scheme.primaryContainer,
+            contentColor = scheme.primary,
+        )
+    } else {
+        ButtonDefaults.filledTonalButtonColors(
+            containerColor = scheme.surfaceContainer,
+            contentColor = scheme.onSurface,
+        )
+    }
+
+    Button(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        colors = colors,
+        contentPadding = PaddingValues(start = 8.dp, top = 6.dp, end = 12.dp, bottom = 6.dp),
+        transformation = transformation,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WearTrackCover(
+                bitmap = coverBmp,
+                size = 36.dp,
+                isCurrent = isCurrent,
+                isPlaying = isPlaying,
+            )
+            Spacer(modifier = Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = track.name,
+                        color = if (isCurrent) scheme.primary else if (track.isInvalid) scheme.onSurfaceVariant else scheme.onSurface,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .then(if (isCurrent) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier),
+                    )
+                    if (isOffline) {
+                        WearCompactBadge(
+                            label = "离线",
+                            containerColor = scheme.secondary,
+                            contentColor = scheme.onSecondary,
+                        )
+                    } else if (track.isVip && !track.isLxTrack()) {
+                        WearCompactBadge(
+                            label = "VIP",
+                            containerColor = scheme.surfaceContainerHigh,
+                            contentColor = scheme.primary,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(1.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (isCurrent) {
+                        WearStatusDot(isPlaying = isPlaying)
+                    }
+                    if (!sourceBadge.isNullOrBlank()) {
+                        WearCompactBadge(
+                            label = sourceBadge,
+                            containerColor = scheme.secondaryContainer,
+                            contentColor = scheme.onSecondaryContainer,
+                        )
+                    }
+                    val dur = formatTrackDuration(track.durationMs)
+                    val subtitle = when {
+                        track.artist.isNotBlank() && dur.isNotBlank() -> "${track.artist} · $dur"
+                        track.artist.isNotBlank() -> track.artist
+                        else -> if (isCurrent) (if (isPlaying) "播放中" else "已暂停") else "未知歌手"
+                    }
+                    Text(
+                        text = subtitle,
+                        color = if (isCurrent) scheme.onPrimaryContainer.copy(alpha = 0.86f) else scheme.onSurfaceVariant,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun WearTrackCover(
+    bitmap: Bitmap?,
+    size: Dp = 36.dp,
+    isCurrent: Boolean = false,
+    isPlaying: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val fallbackBg = if (isCurrent) scheme.primary.copy(alpha = 0.22f) else scheme.surfaceContainerHigh
+    val fallbackTint = if (isCurrent) scheme.primary else scheme.onSurfaceVariant
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(10.dp))
+            .background(fallbackBg),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            VectorMusicNoteIcon(color = fallbackTint, size = 17.dp)
+        }
+        if (isCurrent) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.52f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isPlaying) {
+                    WearEqualizerBars(color = scheme.primary)
+                } else {
+                    VectorPauseIcon(color = scheme.primary, size = 16.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun WearEqualizerBars(color: Color = MaterialTheme.colorScheme.primary) {
+    val transition = rememberInfiniteTransition(label = "wear_eq_bars")
+    val bar1 by transition.animateFloat(
+        initialValue = 0.32f,
+        targetValue = 0.96f,
+        animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse),
+        label = "eq_b1",
+    )
+    val bar2 by transition.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 0.28f,
+        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
+        label = "eq_b2",
+    )
+    val bar3 by transition.animateFloat(
+        initialValue = 0.42f,
+        targetValue = 0.88f,
+        animationSpec = infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse),
+        label = "eq_b3",
+    )
+    Row(
+        modifier = Modifier.height(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        listOf(bar1, bar2, bar3).forEach { fraction ->
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight(fraction.coerceIn(0.25f, 1f))
+                    .clip(RoundedCornerShape(1.5.dp))
+                    .background(color),
+            )
+        }
+    }
+}
+
+@Composable
+fun WearStatusDot(isPlaying: Boolean) {
+    val accent = MaterialTheme.colorScheme.primary
+    Box(
+        modifier = Modifier
+            .size(6.dp)
+            .clip(CircleShape)
+            .then(
+                if (isPlaying) {
+                    Modifier.background(accent)
+                } else {
+                    Modifier.border(1.2.dp, accent.copy(alpha = 0.85f), CircleShape)
+                },
+            ),
+    )
+}
+
+@Composable
+fun WearCompactBadge(
+    label: String,
+    containerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
+    contentColor: Color = MaterialTheme.colorScheme.onSecondaryContainer,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(containerColor)
+            .padding(horizontal = 4.dp, vertical = 0.5.dp),
+    ) {
+        Text(
+            text = label,
+            color = contentColor,
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * 轻量自研左滑露出操作行（模拟 WearSwipeToReveal）：
+ * - 向左轻滑露出右侧快捷按钮（如「下一首」或「删除」），向右滑回或点击自动复原，与返回右滑手势零冲突
+ */
+@Composable
+fun WearSwipeActionRow(
+    actionLabel: String,
+    actionContainerColor: Color,
+    actionContentColor: Color,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+    actionWidthDp: Dp = 62.dp,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val maxRevealPx = with(density) { actionWidthDp.toPx() }
+    val offsetX = remember { Animatable(0f) }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(26.dp)),
+    ) {
+        if (offsetX.value < -4f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(actionWidthDp)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(actionContainerColor)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
+                        onAction()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = actionLabel,
+                    color = actionContentColor,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .pointerInput(maxRevealPx) {
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { _, dragAmount ->
+                            val target = (offsetX.value + dragAmount).coerceIn(-maxRevealPx, 0f)
+                            scope.launch { offsetX.snapTo(target) }
+                        },
+                        onDragEnd = {
+                            scope.launch {
+                                if (offsetX.value < -maxRevealPx * 0.45f) {
+                                    offsetX.animateTo(-maxRevealPx, spring(stiffness = Spring.StiffnessMedium))
+                                } else {
+                                    offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
+                        },
+                    )
+                },
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+fun WearM3SwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    secondaryLabel: String? = null,
+    transformation: SurfaceTransformation? = null,
+) {
+    val scheme = MaterialTheme.colorScheme
+    WearM3ListButton(
+        label = label,
+        secondaryLabel = secondaryLabel,
+        highlighted = checked,
+        onClick = { onCheckedChange(!checked) },
+        modifier = modifier,
+        transformation = transformation,
+        trailingContent = {
+            val trackColor = if (checked) scheme.primary else scheme.surfaceContainerHigh
+            val thumbColor = if (checked) scheme.onPrimary else scheme.onSurfaceVariant
+            Box(
+                modifier = Modifier
+                    .size(width = 32.dp, height = 18.dp)
+                    .clip(CircleShape)
+                    .background(trackColor)
+                    .padding(2.dp),
+                contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(thumbColor),
+                )
+            }
+        },
+    )
+}
+
+@Composable
+fun WearM3RadioRow(
+    label: String,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier,
+    secondaryLabel: String? = null,
+    transformation: SurfaceTransformation? = null,
+) {
+    val scheme = MaterialTheme.colorScheme
+    WearM3ListButton(
+        label = label,
+        secondaryLabel = secondaryLabel,
+        highlighted = selected,
+        onClick = onSelect,
+        modifier = modifier,
+        transformation = transformation,
+        trailingContent = {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = 1.8.dp,
+                        color = if (selected) scheme.primary else scheme.outline,
+                        shape = CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(scheme.primary),
+                    )
+                }
+            }
+        },
+    )
+}
+
+@Composable
+fun WearM3ListSubHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = title,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 2.dp),
+    )
+}
+
+// ============================================================
+// 兼容保留组件（供 QrLogin / Queue / RoamingScene / ThemePicker 等页面复用）
+// ============================================================
+
 @Composable
 fun AmbientBackdropCanvas(
     accentColor: Color = MaterialTheme.colorScheme.primary,
     secondaryColor: Color = MaterialTheme.colorScheme.secondary,
-    intensity: Float = 1.0f,
+    intensity: Float = 0.65f,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier.fillMaxSize()) {
@@ -90,51 +607,37 @@ fun AmbientBackdropCanvas(
         drawRect(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    accentColor.copy(alpha = (0.30f * intensity).coerceIn(0f, 0.55f)),
-                    accentColor.copy(alpha = (0.11f * intensity).coerceIn(0f, 0.25f)),
+                    accentColor.copy(alpha = (0.20f * intensity).coerceIn(0f, 0.40f)),
                     Color.Transparent,
                 ),
-                center = Offset(w * 0.30f, h * 0.06f),
-                radius = w * 0.82f,
+                center = Offset(w * 0.50f, h * 0.08f),
+                radius = w * 0.78f,
             )
         )
         drawRect(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    secondaryColor.copy(alpha = (0.20f * intensity).coerceIn(0f, 0.45f)),
-                    secondaryColor.copy(alpha = (0.06f * intensity).coerceIn(0f, 0.16f)),
+                    secondaryColor.copy(alpha = (0.12f * intensity).coerceIn(0f, 0.30f)),
                     Color.Transparent,
                 ),
-                center = Offset(w * 0.80f, h * 0.22f),
-                radius = w * 0.72f,
-            )
-        )
-        drawRect(
-            brush = Brush.verticalGradient(
-                0.00f to Color.Transparent,
-                0.55f to Color(0x66000000),
-                1.00f to Color(0xE8000000),
+                center = Offset(w * 0.80f, h * 0.25f),
+                radius = w * 0.65f,
             )
         )
     }
 }
 
-/**
- * 旗舰液态黑曜石玻璃卡片：
- * - 上亮下暗渐变蓝宝石玻璃高光描边（0.9dp）
- * - 多层半透微磨砂质感渐变底色
- * - 0.96x 弹簧按压回缩 + 线性马达轻震动
- */
 @Composable
 fun ObsidianGlassCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 20.dp,
+    cornerRadius: Dp = 22.dp,
     highlighted: Boolean = false,
     accentGlow: Color = MaterialTheme.colorScheme.primary,
     contentPadding: PaddingValues = PaddingValues(horizontal = 11.dp, vertical = 9.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
@@ -144,29 +647,13 @@ fun ObsidianGlassCard(
         label = "glass_card_scale",
     )
     val shape = RoundedCornerShape(cornerRadius)
-    val bgBrush = if (highlighted) {
-        Brush.linearGradient(
-            colors = listOf(
-                accentGlow.copy(alpha = 0.28f),
-                Color(0xD6181D29),
-            ),
-            start = Offset(0f, 0f),
-            end = Offset(400f, 180f),
-        )
+    val bgColor = if (highlighted) {
+        scheme.primaryContainer
+    } else if (isPressed) {
+        scheme.surfaceContainerHigh
     } else {
-        Brush.verticalGradient(
-            colors = listOf(
-                if (isPressed) Color(0xE6252B3B) else Color(0xD91B202C),
-                if (isPressed) Color(0xE61B202C) else Color(0xCC12151E),
-            ),
-        )
+        scheme.surfaceContainer
     }
-    val borderBrush = Brush.verticalGradient(
-        colors = listOf(
-            if (highlighted) accentGlow.copy(alpha = 0.65f) else Color(0x36FFFFFF),
-            if (highlighted) accentGlow.copy(alpha = 0.16f) else Color(0x0DFFFFFF),
-        ),
-    )
 
     Column(
         modifier = modifier
@@ -176,8 +663,7 @@ fun ObsidianGlassCard(
                 scaleY = scale
             }
             .clip(shape)
-            .background(bgBrush)
-            .border(width = 0.9.dp, brush = borderBrush, shape = shape)
+            .background(bgColor)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -200,34 +686,22 @@ fun SectionLabelRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 1.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 5.dp, bottom = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 3.dp, height = 10.dp)
-                    .clip(CircleShape)
-                    .background(accentColor),
-            )
-            Text(
-                text = title,
-                color = Color(0xFFE6EEF8),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.3.sp,
-                maxLines = 1,
-            )
-        }
+        Text(
+            text = title,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
         if (trailing.isNotBlank()) {
             Text(
                 text = trailing,
-                color = Color(0xFF8C97A8),
-                fontSize = 9.sp,
+                color = accentColor,
+                fontSize = 10.sp,
                 maxLines = 1,
             )
         }
@@ -242,7 +716,7 @@ fun platformBrandColor(platformCode: String): Color {
         "kg" -> Color(0xFF47B2FF)
         "mg" -> Color(0xFFDF7BFF)
         "soda" -> Color(0xFF47FFB8)
-        else -> Color(0xFF8EC5FF)
+        else -> Color(0xFFB9C6FF)
     }
 }
 
@@ -251,10 +725,9 @@ fun PlatformColorBadge(platformCode: String, label: String) {
     val tint = platformBrandColor(platformCode)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(RoundedCornerShape(4.dp))
             .background(tint.copy(alpha = 0.20f))
-            .border(0.6.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(50))
-            .padding(horizontal = 5.5.dp, vertical = 1.dp),
+            .padding(horizontal = 4.5.dp, vertical = 1.dp),
     ) {
         Text(
             text = label,
@@ -286,10 +759,7 @@ fun QishuiLoadingRing(
     )
     Canvas(modifier = modifier.size(size)) {
         val strokePx = strokeWidth.toPx()
-        drawCircle(
-            color = trackColor,
-            style = Stroke(width = strokePx),
-        )
+        drawCircle(color = trackColor, style = Stroke(width = strokePx))
         drawArc(
             color = color,
             startAngle = startAngle,
@@ -303,23 +773,10 @@ fun QishuiLoadingRing(
 @Composable
 fun AccentBadge(
     label: String,
-    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
-    contentColor: Color = MaterialTheme.colorScheme.primary,
+    containerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
+    contentColor: Color = MaterialTheme.colorScheme.onSecondaryContainer,
 ) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(containerColor)
-            .padding(horizontal = 6.dp, vertical = 1.5.dp),
-    ) {
-        Text(
-            text = label,
-            color = contentColor,
-            fontSize = 8.5.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
-    }
+    WearCompactBadge(label = label, containerColor = containerColor, contentColor = contentColor)
 }
 
 @Composable
@@ -327,48 +784,15 @@ fun CoverThumbnail(
     bitmap: Bitmap?,
     fallbackText: String = "♪",
     size: Dp = 38.dp,
-    cornerRadius: Dp = 11.dp,
+    cornerRadius: Dp = 10.dp,
     isPlayingOverlay: Boolean = false,
 ) {
-    val accent = MaterialTheme.colorScheme.primary
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF283042), Color(0xFF171C26)),
-                )
-            )
-            .border(0.7.dp, Color(0x2AFFFFFF), RoundedCornerShape(cornerRadius)),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(size),
-            )
-        } else {
-            Text(
-                text = fallbackText,
-                color = accent,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-        if (isPlayingOverlay) {
-            Box(
-                modifier = Modifier
-                    .size(size)
-                    .background(Color(0x88000000)),
-                contentAlignment = Alignment.Center,
-            ) {
-                MiniEqualizerBars(isPlaying = true, color = accent, width = 14.dp, height = 12.dp)
-            }
-        }
-    }
+    WearTrackCover(
+        bitmap = bitmap,
+        size = size,
+        isCurrent = isPlayingOverlay,
+        isPlaying = isPlayingOverlay,
+    )
 }
 
 @Composable
@@ -400,11 +824,7 @@ fun MiniEqualizerBars(
         val barW = (size.width - gap * (barCount - 1)) / barCount
         val phases = floatArrayOf(0f, 1.9f, 3.6f)
         for (i in 0 until barCount) {
-            val amp = if (isPlaying) {
-                0.28f + 0.72f * abs(sin(phase + phases[i]))
-            } else {
-                0.28f + 0.14f * i
-            }
+            val amp = if (isPlaying) 0.28f + 0.72f * abs(sin(phase + phases[i])) else 0.28f + 0.14f * i
             val barH = size.height * amp
             val x = i * (barW + gap)
             drawRoundRect(
@@ -417,10 +837,6 @@ fun MiniEqualizerBars(
     }
 }
 
-/**
- * 旗舰级封面背景虚化「正在播放」海报卡片：
- * 底层直接铺设封面图 + 电影暗角渐变 + 顶部微亮高光描边，高级感远超普通纯色胶囊。
- */
 @Composable
 fun NowPlayingMiniCard(
     track: TrackItem,
@@ -431,116 +847,14 @@ fun NowPlayingMiniCard(
     onTogglePlayPause: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val coverBmp = rememberCoverBitmap(track.cover, maxSizePx = 96)
-    val primary = MaterialTheme.colorScheme.primary
-    val onPrimary = MaterialTheme.colorScheme.onPrimary
-    val shape = RoundedCornerShape(24.dp)
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(58.dp)
-            .clip(shape)
-            .background(Color(0xFF171C26))
-            .border(
-                width = 0.9.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(primary.copy(alpha = 0.65f), Color(0x18FFFFFF)),
-                ),
-                shape = shape,
-            )
-            .clickable(onClick = onOpenPlayer),
-    ) {
-        if (coverBmp != null) {
-            Image(
-                bitmap = coverBmp.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(0.36f),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(0xCC0D1119),
-                            Color(0x99121722),
-                            primary.copy(alpha = 0.22f),
-                        ),
-                    )
-                ),
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 9.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CoverThumbnail(
-                bitmap = coverBmp,
-                fallbackText = "♪",
-                size = 38.dp,
-                cornerRadius = 11.dp,
-                isPlayingOverlay = isPlaying,
-            )
-            Spacer(modifier = Modifier.width(9.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = track.name,
-                        color = Color.White,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (isRoaming) {
-                        AccentBadge(label = "漫游")
-                    } else if (track.isLxTrack()) {
-                        PlatformColorBadge(track.sourcePlatform, track.sourcePlatform.uppercase())
-                    }
-                }
-                Spacer(modifier = Modifier.height(1.dp))
-                Text(
-                    text = if (isPreparing) "极速加载中..." else track.artist,
-                    color = Color(0xCCDAE4F2),
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(modifier = Modifier.width(6.dp))
-            TactileGlassButton(
-                onClick = onTogglePlayPause,
-                shape = CircleShape,
-                containerColor = primary,
-                pressedColor = primary.copy(alpha = 0.80f),
-                borderColor = Color.White.copy(alpha = 0.30f),
-                modifier = Modifier.size(34.dp),
-            ) {
-                if (isPreparing) {
-                    QishuiLoadingRing(
-                        size = 15.dp,
-                        strokeWidth = 2.dp,
-                        color = onPrimary,
-                        trackColor = onPrimary.copy(alpha = 0.25f),
-                    )
-                } else if (isPlaying) {
-                    VectorPauseIcon(color = onPrimary, size = 14.dp)
-                } else {
-                    VectorPlayIcon(color = onPrimary, size = 14.dp)
-                }
-            }
-        }
-    }
+    WearTrackRow(
+        track = track,
+        onClick = onOpenPlayer,
+        isCurrent = true,
+        isPlaying = isPlaying,
+        sourceBadge = if (isRoaming) "漫游" else if (track.isLxTrack()) track.sourcePlatform.uppercase() else null,
+        modifier = modifier,
+    )
 }
 
 fun formatMillis(ms: Long): String {
@@ -557,8 +871,141 @@ fun formatTrackDuration(durationMs: Long): String {
 }
 
 // ============================================================
-// 精致统一线宽矢量图标库
+// 统一精细线宽矢量图标库
 // ============================================================
+
+@Composable
+fun VectorMusicNoteIcon(color: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.11f
+        drawCircle(color, w * 0.15f, Offset(w * 0.36f, h * 0.72f))
+        drawLine(color, Offset(w * 0.48f, h * 0.70f), Offset(w * 0.48f, h * 0.22f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.48f, h * 0.22f), Offset(w * 0.76f, h * 0.30f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorPlaylistIcon(color: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.10f
+        drawLine(color, Offset(w * 0.16f, h * 0.28f), Offset(w * 0.76f, h * 0.28f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.16f, h * 0.50f), Offset(w * 0.76f, h * 0.50f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.16f, h * 0.72f), Offset(w * 0.52f, h * 0.72f), stroke, StrokeCap.Round)
+        drawCircle(color, w * 0.10f, Offset(w * 0.74f, h * 0.72f))
+    }
+}
+
+@Composable
+fun VectorQueueIcon(color: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.10f
+        drawLine(color, Offset(w * 0.16f, h * 0.26f), Offset(w * 0.84f, h * 0.26f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.16f, h * 0.50f), Offset(w * 0.84f, h * 0.50f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.16f, h * 0.74f), Offset(w * 0.60f, h * 0.74f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorArrowBackIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.11f
+        drawLine(color, Offset(w * 0.22f, h * 0.50f), Offset(w * 0.80f, h * 0.50f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.46f, h * 0.24f), Offset(w * 0.22f, h * 0.50f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.46f, h * 0.76f), Offset(w * 0.22f, h * 0.50f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorLockIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.10f
+        drawArc(
+            color = color,
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(w * 0.30f, h * 0.16f),
+            size = Size(w * 0.40f, h * 0.40f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.22f, h * 0.44f),
+            size = Size(w * 0.56f, h * 0.42f),
+            cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+            style = Stroke(width = stroke),
+        )
+    }
+}
+
+@Composable
+fun VectorLinkIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.11f
+        drawRoundRect(color, Offset(w * 0.12f, h * 0.34f), Size(w * 0.36f, h * 0.32f), CornerRadius(w * 0.16f, w * 0.16f), Stroke(stroke))
+        drawRoundRect(color, Offset(w * 0.52f, h * 0.34f), Size(w * 0.36f, h * 0.32f), CornerRadius(w * 0.16f, w * 0.16f), Stroke(stroke))
+        drawLine(color, Offset(w * 0.36f, h * 0.50f), Offset(w * 0.64f, h * 0.50f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorMemoryIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.10f
+        drawRoundRect(color, Offset(w * 0.26f, h * 0.26f), Size(w * 0.48f, h * 0.48f), CornerRadius(w * 0.08f, w * 0.08f), Stroke(stroke))
+        drawLine(color, Offset(w * 0.40f, h * 0.12f), Offset(w * 0.40f, h * 0.24f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.60f, h * 0.12f), Offset(w * 0.60f, h * 0.24f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.40f, h * 0.76f), Offset(w * 0.40f, h * 0.88f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.60f, h * 0.76f), Offset(w * 0.60f, h * 0.88f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorRefreshIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.11f
+        drawArc(
+            color = color,
+            startAngle = -40f,
+            sweepAngle = 290f,
+            useCenter = false,
+            topLeft = Offset(w * 0.18f, h * 0.18f),
+            size = Size(w * 0.64f, h * 0.64f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        drawLine(color, Offset(w * 0.76f, h * 0.18f), Offset(w * 0.76f, h * 0.40f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.56f, h * 0.40f), Offset(w * 0.76f, h * 0.40f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VectorSwapIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = w * 0.11f
+        drawLine(color, Offset(w * 0.18f, h * 0.36f), Offset(w * 0.82f, h * 0.36f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.64f, h * 0.20f), Offset(w * 0.82f, h * 0.36f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.82f, h * 0.64f), Offset(w * 0.18f, h * 0.64f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.36f, h * 0.80f), Offset(w * 0.18f, h * 0.64f), stroke, StrokeCap.Round)
+    }
+}
 
 @Composable
 fun VectorChevronRightIcon(color: Color, size: Dp = 14.dp) {
@@ -613,11 +1060,7 @@ fun VectorHeartIcon(color: Color, filled: Boolean, size: Dp = 18.dp) {
         if (filled) {
             drawPath(path = path, color = color, style = Fill)
         } else {
-            drawPath(
-                path = path,
-                color = color,
-                style = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
+            drawPath(path = path, color = color, style = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }
@@ -629,24 +1072,8 @@ fun VectorRadioIcon(color: Color, size: Dp = 18.dp) {
         val h = this.size.height
         val stroke = w * 0.10f
         drawCircle(color = color, radius = w * 0.12f, center = Offset(w * 0.50f, h * 0.54f))
-        drawArc(
-            color = color,
-            startAngle = -150f,
-            sweepAngle = 120f,
-            useCenter = false,
-            topLeft = Offset(w * 0.26f, h * 0.30f),
-            size = Size(w * 0.48f, h * 0.48f),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
-        drawArc(
-            color = color.copy(alpha = 0.72f),
-            startAngle = -150f,
-            sweepAngle = 120f,
-            useCenter = false,
-            topLeft = Offset(w * 0.10f, h * 0.14f),
-            size = Size(w * 0.80f, h * 0.80f),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
+        drawArc(color, -150f, 120f, false, Offset(w * 0.26f, h * 0.30f), Size(w * 0.48f, h * 0.48f), style = Stroke(stroke, cap = StrokeCap.Round))
+        drawArc(color.copy(alpha = 0.72f), -150f, 120f, false, Offset(w * 0.10f, h * 0.14f), Size(w * 0.80f, h * 0.80f), style = Stroke(stroke, cap = StrokeCap.Round))
     }
 }
 
@@ -683,12 +1110,7 @@ fun VectorSearchIcon(color: Color, size: Dp = 16.dp) {
         val w = this.size.width
         val h = this.size.height
         val stroke = w * 0.11f
-        drawCircle(
-            color = color,
-            radius = w * 0.28f,
-            center = Offset(w * 0.44f, h * 0.44f),
-            style = Stroke(width = stroke),
-        )
+        drawCircle(color, w * 0.28f, Offset(w * 0.44f, h * 0.44f), style = Stroke(width = stroke))
         drawLine(color, Offset(w * 0.65f, h * 0.65f), Offset(w * 0.84f, h * 0.84f), stroke, StrokeCap.Round)
     }
 }
@@ -714,13 +1136,7 @@ fun VectorTrashIcon(color: Color, size: Dp = 15.dp) {
         val stroke = w * 0.10f
         drawLine(color, Offset(w * 0.20f, h * 0.26f), Offset(w * 0.80f, h * 0.26f), stroke, StrokeCap.Round)
         drawLine(color, Offset(w * 0.38f, h * 0.16f), Offset(w * 0.62f, h * 0.16f), stroke, StrokeCap.Round)
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(w * 0.26f, h * 0.26f),
-            size = Size(w * 0.48f, h * 0.58f),
-            cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
-            style = Stroke(width = stroke),
-        )
+        drawRoundRect(color, Offset(w * 0.26f, h * 0.26f), Size(w * 0.48f, h * 0.58f), CornerRadius(w * 0.08f, w * 0.08f), Stroke(stroke))
         drawLine(color, Offset(w * 0.42f, h * 0.42f), Offset(w * 0.42f, h * 0.68f), stroke * 0.85f, StrokeCap.Round)
         drawLine(color, Offset(w * 0.58f, h * 0.42f), Offset(w * 0.58f, h * 0.68f), stroke * 0.85f, StrokeCap.Round)
     }
@@ -740,11 +1156,7 @@ fun VectorFolderIcon(color: Color, size: Dp = 16.dp) {
             lineTo(w * 0.12f, h * 0.78f)
             close()
         }
-        drawPath(
-            path = path,
-            color = color,
-            style = Stroke(width = w * 0.10f, join = StrokeJoin.Round, cap = StrokeCap.Round),
-        )
+        drawPath(path, color = color, style = Stroke(width = w * 0.10f, join = StrokeJoin.Round, cap = StrokeCap.Round))
     }
 }
 
@@ -754,13 +1166,7 @@ fun VectorFileJsIcon(color: Color, size: Dp = 16.dp) {
         val w = this.size.width
         val h = this.size.height
         val stroke = w * 0.10f
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(w * 0.18f, h * 0.12f),
-            size = Size(w * 0.64f, h * 0.76f),
-            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
-            style = Stroke(width = stroke),
-        )
+        drawRoundRect(color, Offset(w * 0.18f, h * 0.12f), Size(w * 0.64f, h * 0.76f), CornerRadius(w * 0.12f, w * 0.12f), Stroke(stroke))
         drawLine(color, Offset(w * 0.34f, h * 0.42f), Offset(w * 0.66f, h * 0.42f), stroke * 0.9f, StrokeCap.Round)
         drawLine(color, Offset(w * 0.34f, h * 0.62f), Offset(w * 0.58f, h * 0.62f), stroke * 0.9f, StrokeCap.Round)
     }
@@ -774,13 +1180,7 @@ fun VectorPluginIcon(color: Color, size: Dp = 16.dp) {
         val stroke = w * 0.11f
         drawLine(color, Offset(w * 0.36f, h * 0.16f), Offset(w * 0.36f, h * 0.38f), stroke, StrokeCap.Round)
         drawLine(color, Offset(w * 0.64f, h * 0.16f), Offset(w * 0.64f, h * 0.38f), stroke, StrokeCap.Round)
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(w * 0.24f, h * 0.38f),
-            size = Size(w * 0.52f, h * 0.30f),
-            cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
-            style = Stroke(width = stroke),
-        )
+        drawRoundRect(color, Offset(w * 0.24f, h * 0.38f), Size(w * 0.52f, h * 0.30f), CornerRadius(w * 0.14f, w * 0.14f), Stroke(stroke))
         drawLine(color, Offset(w * 0.50f, h * 0.68f), Offset(w * 0.50f, h * 0.86f), stroke, StrokeCap.Round)
     }
 }
@@ -845,7 +1245,7 @@ fun VectorPrevOutlineIcon(color: Color, size: Dp = 18.dp) {
             lineTo(w * 0.78f, h * 0.78f)
             close()
         }
-        drawPath(path = path, color = color, style = Stroke(width = stroke, join = StrokeJoin.Round))
+        drawPath(path = path, color = color, style = Fill)
     }
 }
 
@@ -861,7 +1261,7 @@ fun VectorNextOutlineIcon(color: Color, size: Dp = 18.dp) {
             lineTo(w * 0.22f, h * 0.78f)
             close()
         }
-        drawPath(path = path, color = color, style = Stroke(width = stroke, join = StrokeJoin.Round))
+        drawPath(path = path, color = color, style = Fill)
         drawLine(color, Offset(w * 0.80f, h * 0.22f), Offset(w * 0.80f, h * 0.78f), stroke, StrokeCap.Round)
     }
 }
@@ -891,11 +1291,9 @@ fun VectorLoopIcon(color: Color, isSingle: Boolean = false, isShuffle: Boolean =
             drawLine(color, Offset(w * 0.20f, h * 0.34f), Offset(w * 0.78f, h * 0.34f), stroke, StrokeCap.Round)
             drawLine(color, Offset(w * 0.65f, h * 0.22f), Offset(w * 0.78f, h * 0.34f), stroke, StrokeCap.Round)
             drawLine(color, Offset(w * 0.65f, h * 0.46f), Offset(w * 0.78f, h * 0.34f), stroke, StrokeCap.Round)
-
             drawLine(color, Offset(w * 0.80f, h * 0.66f), Offset(w * 0.22f, h * 0.66f), stroke, StrokeCap.Round)
             drawLine(color, Offset(w * 0.35f, h * 0.54f), Offset(w * 0.22f, h * 0.66f), stroke, StrokeCap.Round)
             drawLine(color, Offset(w * 0.35f, h * 0.78f), Offset(w * 0.22f, h * 0.66f), stroke, StrokeCap.Round)
-
             if (isSingle) {
                 drawCircle(color = color, radius = w * 0.08f, center = Offset(w * 0.50f, h * 0.50f))
             }
@@ -919,25 +1317,9 @@ fun VectorVolumeIcon(color: Color, loud: Boolean, size: Dp = 20.dp) {
         }
         drawPath(speaker, color = color, style = Fill)
         val stroke = w * 0.08f
-        drawArc(
-            color = color,
-            startAngle = -45f,
-            sweepAngle = 90f,
-            useCenter = false,
-            topLeft = Offset(w * 0.52f, h * 0.34f),
-            size = Size(w * 0.22f, h * 0.32f),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
+        drawArc(color, -45f, 90f, false, Offset(w * 0.52f, h * 0.34f), Size(w * 0.22f, h * 0.32f), style = Stroke(stroke, cap = StrokeCap.Round))
         if (loud) {
-            drawArc(
-                color = color,
-                startAngle = -50f,
-                sweepAngle = 100f,
-                useCenter = false,
-                topLeft = Offset(w * 0.56f, h * 0.22f),
-                size = Size(w * 0.32f, h * 0.56f),
-                style = Stroke(width = stroke, cap = StrokeCap.Round),
-            )
+            drawArc(color, -50f, 100f, false, Offset(w * 0.56f, h * 0.22f), Size(w * 0.32f, h * 0.56f), style = Stroke(stroke, cap = StrokeCap.Round))
         }
     }
 }
@@ -949,15 +1331,7 @@ fun VectorWatchDeviceIcon(color: Color, isBluetooth: Boolean, size: Dp = 22.dp) 
         val h = this.size.height
         val stroke = w * 0.09f
         if (isBluetooth) {
-            drawArc(
-                color = color,
-                startAngle = 180f,
-                sweepAngle = 180f,
-                useCenter = false,
-                topLeft = Offset(w * 0.18f, h * 0.18f),
-                size = Size(w * 0.64f, h * 0.58f),
-                style = Stroke(width = stroke, cap = StrokeCap.Round),
-            )
+            drawArc(color, 180f, 180f, false, Offset(w * 0.18f, h * 0.18f), Size(w * 0.64f, h * 0.58f), style = Stroke(stroke, cap = StrokeCap.Round))
             drawRoundRect(color, Offset(w * 0.14f, h * 0.50f), Size(w * 0.18f, h * 0.32f), CornerRadius(w * 0.08f, w * 0.08f))
             drawRoundRect(color, Offset(w * 0.68f, h * 0.50f), Size(w * 0.18f, h * 0.32f), CornerRadius(w * 0.08f, w * 0.08f))
         } else {
@@ -1013,13 +1387,7 @@ fun VectorDecoderIcon(color: Color, size: Dp = 14.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(w * 0.22f, h * 0.12f),
-            size = Size(w * 0.56f, h * 0.76f),
-            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
-            style = Stroke(width = w * 0.10f),
-        )
+        drawRoundRect(color, Offset(w * 0.22f, h * 0.12f), Size(w * 0.56f, h * 0.76f), CornerRadius(w * 0.12f, w * 0.12f), Stroke(w * 0.10f))
         drawCircle(color = color, radius = w * 0.06f, center = Offset(w * 0.50f, h * 0.32f))
         drawCircle(color = color, radius = w * 0.14f, center = Offset(w * 0.50f, h * 0.62f), style = Stroke(width = w * 0.09f))
     }
