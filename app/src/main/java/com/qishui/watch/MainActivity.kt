@@ -348,13 +348,14 @@ private fun QishuiWatchApp(
                     }
 
                     AppRoute.TopLevel -> {
-                        val effectivePalette = remember(fluidPalette, MaterialTheme.colorScheme.primary) {
-                            if (fluidPalette.size >= 6) fluidPalette else DynamicColorExtractor.buildSixColorsFromSeed(MaterialTheme.colorScheme.primary)
+                        val topPrimaryColor = MaterialTheme.colorScheme.primary
+                        val effectivePalette = remember(fluidPalette, topPrimaryColor) {
+                            if (fluidPalette.size >= 6) fluidPalette else DynamicColorExtractor.buildSixColorsFromSeed(topPrimaryColor)
                         }
                         Box(modifier = Modifier.fillMaxSize()) {
                             // Page 1（播控）与 Page 2（歌词）共享同一套动态封面流体背景（与 WearTopLevelPager 一致）
                             if (topPagerState.currentPage == 0) {
-                                AmbientBackdropCanvas(accentColor = MaterialTheme.colorScheme.primary, intensity = 0.55f)
+                                AmbientBackdropCanvas(accentColor = topPrimaryColor, intensity = 0.55f)
                             } else {
                                 FluidCoverBackground(
                                     palette = effectivePalette,

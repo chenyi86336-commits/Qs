@@ -17,13 +17,14 @@ enum class ThemePreset(
     val title: String,
     val subtitle: String,
     val previewPrimary: Color,
+    val previewSecondary: Color,
 ) {
-    DYNAMIC_COVER("dynamic_cover", "封面动态取色", "随专辑封面实时流转全站配色", Color(0xFFB9C6FF)),
-    MINT_SODA("mint_soda", "薄荷汽水", "清爽薄荷绿 · AMOLED 纯黑", Color(0xFF47FFB8)),
-    LX_PERWINKLE("lx_periwinkle", "星夜靛蓝", "LX Compose 原生手表质感", Color(0xFFB9C6FF)),
-    NETEASE_CRIMSON("netease_crimson", "绯红黑胶", "经典唱片红 · 深夜模式", Color(0xFFFF6B7A)),
-    AMBER_VINYL("amber_vinyl", "暖金黑胶", "温润琥珀金 · 复古音色", Color(0xFFFFC86B)),
-    SYSTEM_DYNAMIC("system_dynamic", "跟随手表系统", "读取 Wear OS 系统强调色", Color(0xFF9AC7FF));
+    DYNAMIC_COVER("dynamic_cover", "封面动态取色", "随专辑封面实时流转全站配色", Color(0xFFB9C6FF), Color(0xFF47FFB8)),
+    MINT_SODA("mint_soda", "薄荷汽水", "清爽薄荷绿 · AMOLED 纯黑", Color(0xFF47FFB8), Color(0xFF5CE1FF)),
+    LX_PERWINKLE("lx_periwinkle", "星夜靛蓝", "LX Compose 原生手表质感", Color(0xFFB9C6FF), Color(0xFF8CA4FF)),
+    NETEASE_CRIMSON("netease_crimson", "绯红黑胶", "经典唱片红 · 深夜模式", Color(0xFFFF6B7A), Color(0xFFFF9E7A)),
+    AMBER_VINYL("amber_vinyl", "暖金黑胶", "温润琥珀金 · 复古音色", Color(0xFFFFC86B), Color(0xFFFF8E6B)),
+    SYSTEM_DYNAMIC("system_dynamic", "跟随手表系统", "读取 Wear OS 系统强调色", Color(0xFF9AC7FF), Color(0xFFC792FF));
 
     companion object {
         fun fromId(id: String?): ThemePreset {
