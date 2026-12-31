@@ -3,6 +3,7 @@ package com.qishui.watch.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -53,14 +54,88 @@ fun DownloadsScreen(
     LaunchedEffect(Unit) { DownloadManager.refresh() }
     val trackItems = remember(dlState.tracks) { dlState.tracks.map { it.toTrackItem() } }
 
+    val listBody: @Composable (PaddingValues) -> Unit = { contentPadding ->
+        TransformingLazyColumn(
+            state = listState,
+            contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item {
+                ListHeader(
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(text = "离线下载")
+                        Text(
+                            text = "${dlState.tracks.size} 首 · ${dlState.formattedTotalSize()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            if (dlState.activeTrackId != null || dlState.queuedIds.isNotEmpty()) {
+                item {
+                    WearM3ListButton(
+                        label = dlState.statusNote.ifBlank { "正在下载..." },
+                        secondaryLabel = if (dlState.queuedIds.isNotEmpty()) "队列剩余 ${dlState.queuedIds.size} 首" else null,
+                        highlighted = true,
+                        onClick = {},
+                        transformation = SurfaceTransformation(spec),
+                        modifier = Modifier.transformedHeight(this, spec),
+                        leadingIcon = { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) },
+                    )
+                }
+            }
+
+            if (dlState.tracks.isEmpty()) {
+                item {
+                    Text(
+                        text = "暂无离线曲目\n播控页上滑或点「···」即可离线保存",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
+                    )
+                }
+            } else {
+                itemsIndexed(dlState.tracks, key = { _, item -> "dl_${item.id}" }) { index, dlItem ->
+                    val track = trackItems[index]
+                    val isCurrent = playback.currentTrack?.id == dlItem.id
+                    WearSwipeActionRow(
+                        actionLabel = "删除",
+                        actionContainerColor = scheme.errorContainer,
+                        actionContentColor = scheme.onErrorContainer,
+                        onAction = { DownloadManager.deleteTrack(dlItem.id) },
+                        modifier = Modifier.transformedHeight(this, spec),
+                    ) {
+                        WearTrackRow(
+                            track = track,
+                            onClick = { onPlayTrack(trackItems, index) },
+                            isCurrent = isCurrent,
+                            isPlaying = isCurrent && playback.isPlaying,
+                            isOffline = true,
+                            sourceBadge = dlItem.formattedSize(),
+                            transformation = SurfaceTransformation(spec),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(modifier = Modifier.fillMaxSize()) {
             WearPageSurfaceBackdrop()
 
-            ScreenScaffold(
-                scrollState = listState,
-                edgeButton = if (trackItems.isNotEmpty()) {
-                    {
+            if (trackItems.isNotEmpty()) {
+                ScreenScaffold(
+                    scrollState = listState,
+                    edgeButton = {
                         EdgeButton(
                             onClick = { onPlayTrack(trackItems, 0) },
                             buttonSize = EdgeButtonSize.Small,
@@ -71,79 +146,13 @@ fun DownloadsScreen(
                         ) {
                             Text(text = "播放全部")
                         }
-                    }
-                } else null,
-            ) { contentPadding ->
-                TransformingLazyColumn(
-                    state = listState,
-                    contentPadding = contentPadding,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    item {
-                        ListHeader(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(text = "离线下载")
-                                Text(
-                                    text = "${dlState.tracks.size} 首 · ${dlState.formattedTotalSize()}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-
-                    if (dlState.activeTrackId != null || dlState.queuedIds.isNotEmpty()) {
-                        item {
-                            WearM3ListButton(
-                                label = dlState.statusNote.ifBlank { "正在下载..." },
-                                secondaryLabel = if (dlState.queuedIds.isNotEmpty()) "队列剩余 ${dlState.queuedIds.size} 首" else null,
-                                highlighted = true,
-                                onClick = {},
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) },
-                            )
-                        }
-                    }
-
-                    if (dlState.tracks.isEmpty()) {
-                        item {
-                            Text(
-                                text = "暂无离线曲目\n播控页上滑或点「···」即可离线保存",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
-                            )
-                        }
-                    } else {
-                        itemsIndexed(dlState.tracks, key = { _, item -> "dl_${item.id}" }) { index, dlItem ->
-                            val track = trackItems[index]
-                            val isCurrent = playback.currentTrack?.id == dlItem.id
-                            WearSwipeActionRow(
-                                actionLabel = "删除",
-                                actionContainerColor = scheme.errorContainer,
-                                actionContentColor = scheme.onErrorContainer,
-                                onAction = { DownloadManager.deleteTrack(dlItem.id) },
-                                modifier = Modifier.transformedHeight(this, spec),
-                            ) {
-                                WearTrackRow(
-                                    track = track,
-                                    onClick = { onPlayTrack(trackItems, index) },
-                                    isCurrent = isCurrent,
-                                    isPlaying = isCurrent && playback.isPlaying,
-                                    isOffline = true,
-                                    sourceBadge = dlItem.formattedSize(),
-                                    transformation = SurfaceTransformation(spec),
-                                )
-                            }
-                        }
-                    }
+                    },
+                ) { contentPadding ->
+                    listBody(contentPadding)
+                }
+            } else {
+                ScreenScaffold(scrollState = listState) { contentPadding ->
+                    listBody(contentPadding)
                 }
             }
         }

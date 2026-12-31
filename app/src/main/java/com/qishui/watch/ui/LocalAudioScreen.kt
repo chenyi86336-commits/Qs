@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -164,14 +165,113 @@ fun LocalAudioScreen(
         loading = false
     }
 
+    val listBody: @Composable (PaddingValues) -> Unit = { contentPadding ->
+        TransformingLazyColumn(
+            state = listState,
+            contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item {
+                ListHeader(
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                ) {
+                    Text(text = toast.ifBlank { "本地音乐" })
+                }
+            }
+
+            if (!permitted) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        VectorWaveformIcon(color = scheme.primaryDim, size = 26.dp)
+                        Text(
+                            text = "需要音频读取权限以扫描手表本地歌曲",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            } else if (loading) {
+                item {
+                    Box(modifier = Modifier.padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    }
+                }
+            } else if (tracks.isEmpty()) {
+                item {
+                    Text(
+                        text = "未扫描到手表本地音乐文件",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    )
+                }
+            } else {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WearM3ListButton(
+                            label = "播放全部 (${tracks.size})",
+                            highlighted = true,
+                            onClick = { onPlayTrack(tracks, 0) },
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.weight(1f),
+                            leadingIcon = { VectorPlayIcon(color = scheme.primary, size = 15.dp) },
+                        )
+                        FilledTonalIconButton(
+                            onClick = { reloadTick += 1 },
+                            modifier = Modifier.size(46.dp),
+                        ) {
+                            VectorRefreshIcon(color = scheme.onSurface, size = 16.dp)
+                        }
+                    }
+                }
+
+                itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { index, track ->
+                    val isCurrent = playback.currentTrack?.id == track.id
+                    WearSwipeActionRow(
+                        actionLabel = "下一首",
+                        actionContainerColor = scheme.primary,
+                        actionContentColor = scheme.onPrimary,
+                        onAction = {
+                            PlaybackManager.addPlayNext(track)
+                            toast = "已加入下一首"
+                        },
+                        modifier = Modifier.transformedHeight(this, spec),
+                    ) {
+                        WearTrackRow(
+                            track = track,
+                            onClick = { onPlayTrack(tracks, index) },
+                            isCurrent = isCurrent,
+                            isPlaying = isCurrent && playback.isPlaying,
+                            sourceBadge = "本地",
+                            transformation = SurfaceTransformation(spec),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(modifier = Modifier.fillMaxSize()) {
             WearPageSurfaceBackdrop()
 
-            ScreenScaffold(
-                scrollState = listState,
-                edgeButton = if (!permitted) {
-                    {
+            if (!permitted) {
+                ScreenScaffold(
+                    scrollState = listState,
+                    edgeButton = {
                         EdgeButton(
                             onClick = { permLauncher.launch(requiredAudioPermission()) },
                             buttonSize = EdgeButtonSize.Small,
@@ -182,104 +282,13 @@ fun LocalAudioScreen(
                         ) {
                             Text(text = "授予音频权限")
                         }
-                    }
-                } else null,
-            ) { contentPadding ->
-                TransformingLazyColumn(
-                    state = listState,
-                    contentPadding = contentPadding,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    item {
-                        ListHeader(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        ) {
-                            Text(text = toast.ifBlank { "本地音乐" })
-                        }
-                    }
-
-                    if (!permitted) {
-                        item {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                VectorWaveformIcon(color = scheme.primaryDim, size = 26.dp)
-                                Text(
-                                    text = "需要音频读取权限以扫描手表本地歌曲",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        }
-                    } else if (loading) {
-                        item {
-                            Box(modifier = Modifier.padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                            }
-                        }
-                    } else if (tracks.isEmpty()) {
-                        item {
-                            Text(
-                                text = "未扫描到手表本地音乐文件",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(18.dp),
-                            )
-                        }
-                    } else {
-                        item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                WearM3ListButton(
-                                    label = "播放全部 (${tracks.size})",
-                                    highlighted = true,
-                                    onClick = { onPlayTrack(tracks, 0) },
-                                    transformation = SurfaceTransformation(spec),
-                                    modifier = Modifier.weight(1f),
-                                    leadingIcon = { VectorPlayIcon(color = scheme.primary, size = 15.dp) },
-                                )
-                                FilledTonalIconButton(
-                                    onClick = { reloadTick += 1 },
-                                    modifier = Modifier.size(46.dp),
-                                ) {
-                                    VectorRefreshIcon(color = scheme.onSurface, size = 16.dp)
-                                }
-                            }
-                        }
-
-                        itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { index, track ->
-                            val isCurrent = playback.currentTrack?.id == track.id
-                            WearSwipeActionRow(
-                                actionLabel = "下一首",
-                                actionContainerColor = scheme.primary,
-                                actionContentColor = scheme.onPrimary,
-                                onAction = {
-                                    PlaybackManager.addPlayNext(track)
-                                    toast = "已加入下一首"
-                                },
-                                modifier = Modifier.transformedHeight(this, spec),
-                            ) {
-                                WearTrackRow(
-                                    track = track,
-                                    onClick = { onPlayTrack(tracks, index) },
-                                    isCurrent = isCurrent,
-                                    isPlaying = isCurrent && playback.isPlaying,
-                                    sourceBadge = "本地",
-                                    transformation = SurfaceTransformation(spec),
-                                )
-                            }
-                        }
-                    }
+                    },
+                ) { contentPadding ->
+                    listBody(contentPadding)
+                }
+            } else {
+                ScreenScaffold(scrollState = listState) { contentPadding ->
+                    listBody(contentPadding)
                 }
             }
         }
