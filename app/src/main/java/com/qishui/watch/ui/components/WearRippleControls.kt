@@ -12,6 +12,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -22,13 +23,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,18 +57,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.MaterialTheme
+import com.qishui.watch.player.PlaybackManager
 import kotlin.math.abs
 import kotlin.math.max
 import kotlinx.coroutines.launch
 
 /**
- * 1:1 复刻 lx-music-compose / Horologist `AnimatedMediaControlButtons`（196×70dp 横向弹性挤压三键组）
+ * 精致黄金比例 Wear OS 播控三键组（彻底修复中心播放键变形与顶边）：
+ * - 左右切歌：42.dp 纯净圆形按钮（半透暗底 + 极细白边），干练不挤边缘
+ * - 居中播放/暂停：64.dp 外圈纤细进度环 + 48.dp 严格同心正圆实心主控键（四周恒定 8dp 呼吸留白，绝不顶破圆环）
+ * - 仅中心进度环局部订阅 PlaybackManager.positionMs，零整屏重组！
  */
 @Composable
 fun LxExpressiveMediaControls(
     isPlaying: Boolean,
     isLoading: Boolean,
-    progress: Float,
+    durationMs: Long,
     canSkipPrev: Boolean,
     canSkipNext: Boolean,
     centerEnabled: Boolean,
@@ -87,64 +92,48 @@ fun LxExpressiveMediaControls(
     val midPressed by midSource.collectIsPressedAsState()
     val nextPressed by nextSource.collectIsPressedAsState()
 
-    val prevWeight by animateFloatAsState(
-        targetValue = when {
-            prevPressed -> 1.24f
-            midPressed -> 0.88f
-            else -> 1.0f
-        },
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 560f),
-        label = "lx_prev_w",
+    val prevScale by animateFloatAsState(
+        targetValue = if (prevPressed) 0.88f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 700f),
+        label = "prev_scale",
     )
-    val midWeight by animateFloatAsState(
-        targetValue = when {
-            midPressed -> 1.38f
-            prevPressed || nextPressed -> 1.12f
-            else -> 1.24f
-        },
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 560f),
-        label = "lx_mid_w",
+    val midScale by animateFloatAsState(
+        targetValue = if (midPressed) 0.91f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 680f),
+        label = "mid_scale",
     )
-    val nextWeight by animateFloatAsState(
-        targetValue = when {
-            nextPressed -> 1.24f
-            midPressed -> 0.88f
-            else -> 1.0f
-        },
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 560f),
-        label = "lx_next_w",
+    val nextScale by animateFloatAsState(
+        targetValue = if (nextPressed) 0.88f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 700f),
+        label = "next_scale",
     )
 
-    val morph by animateFloatAsState(
+    val iconMorph by animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 380f),
-        label = "lx_play_morph",
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        label = "play_icon_morph",
     )
-    val smoothProgress by animateFloatAsState(
-        targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 180, easing = LinearEasing),
-        label = "lx_play_progress",
-    )
-    val spinTransition = rememberInfiniteTransition(label = "lx_spin")
-    val spinAngle by spinTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(950, easing = LinearEasing), RepeatMode.Restart),
-        label = "lx_spin_deg",
-    )
+
+    val sideFill = Color(0x78151923)
+    val sideFillPressed = Color(0xB0252C3D)
+    val sideBorder = Color(0x1EFFFFFF)
 
     Row(
-        modifier = modifier.size(width = 196.dp, height = 70.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // Left: Previous
         Box(
             modifier = Modifier
-                .weight(prevWeight)
-                .fillMaxHeight()
-                .padding(vertical = 8.dp)
-                .clip(RoundedCornerShape(50))
-                .background(if (prevPressed) scheme.surfaceContainerHigh else scheme.surfaceContainer.copy(alpha = 0.85f))
+                .size(42.dp)
+                .graphicsLayer {
+                    scaleX = prevScale
+                    scaleY = prevScale
+                }
+                .clip(CircleShape)
+                .background(if (prevPressed) sideFillPressed else sideFill)
+                .border(0.6.dp, sideBorder, CircleShape)
                 .clickable(
                     interactionSource = prevSource,
                     indication = null,
@@ -157,15 +146,19 @@ fun LxExpressiveMediaControls(
             contentAlignment = Alignment.Center,
         ) {
             VectorPrevOutlineIcon(
-                color = if (canSkipPrev) scheme.onSurface else scheme.onSurface.copy(alpha = 0.35f),
-                size = 20.dp,
+                color = if (canSkipPrev) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.30f),
+                size = 18.dp,
             )
         }
 
+        // Middle: Concentric Progress Ring (64dp) + Pure Circle Play/Pause Button (48dp)
         Box(
             modifier = Modifier
-                .weight(midWeight)
-                .fillMaxHeight()
+                .size(64.dp)
+                .graphicsLayer {
+                    scaleX = midScale
+                    scaleY = midScale
+                }
                 .clickable(
                     interactionSource = midSource,
                     indication = null,
@@ -177,86 +170,53 @@ fun LxExpressiveMediaControls(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val minSide = size.minDimension
-                val center = Offset(size.width / 2f, size.height / 2f)
-                val ringStroke = 3.dp.toPx()
-                val ringInset = 2.dp.toPx()
-                val ringDia = minSide - ringInset * 2f
-                val ringTopLeft = Offset(center.x - ringDia / 2f, center.y - ringDia / 2f)
-                val ringSize = Size(ringDia, ringDia)
+            // 仅此叶节点订阅 positionMs，切帧零开销
+            ConcentricProgressRing(
+                isLoading = isLoading,
+                durationMs = durationMs,
+                ringColor = scheme.primary,
+                trackColor = Color.White.copy(alpha = 0.16f),
+            )
 
-                drawArc(
-                    color = scheme.onSurface.copy(alpha = 0.16f),
-                    startAngle = -90f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = ringTopLeft,
-                    size = ringSize,
-                    style = Stroke(width = ringStroke, cap = StrokeCap.Round),
-                )
-                if (isLoading) {
-                    drawArc(
-                        color = scheme.primary,
-                        startAngle = spinAngle - 90f,
-                        sweepAngle = 95f,
-                        useCenter = false,
-                        topLeft = ringTopLeft,
-                        size = ringSize,
-                        style = Stroke(width = ringStroke, cap = StrokeCap.Round),
-                    )
-                } else if (smoothProgress > 0.002f) {
-                    drawArc(
-                        color = scheme.primary,
-                        startAngle = -90f,
-                        sweepAngle = (smoothProgress * 360f).coerceIn(2f, 360f),
-                        useCenter = false,
-                        topLeft = ringTopLeft,
-                        size = ringSize,
-                        style = Stroke(width = ringStroke, cap = StrokeCap.Round),
-                    )
-                }
-
-                val pad = 6.dp.toPx()
-                val btnW = (size.width - pad * 2f).coerceAtLeast(minSide * 0.70f)
-                val btnH = (minSide - pad * 2f).coerceAtLeast(minSide * 0.70f)
-                val btnTopLeft = Offset(center.x - btnW / 2f, center.y - btnH / 2f)
-                val cornerRatio = lerp(0.50f, 0.30f, morph)
-                val cr = minOf(btnW, btnH) * cornerRatio
-                val fill = if (centerEnabled) {
-                    if (midPressed) scheme.primaryDim else scheme.primary
-                } else {
-                    scheme.surfaceContainerHigh
-                }
-                drawRoundRect(
-                    color = fill,
-                    topLeft = btnTopLeft,
-                    size = Size(btnW, btnH),
-                    cornerRadius = CornerRadius(cr, cr),
-                )
+            // 严格 48.dp 正圆实心按钮，与 64.dp 外圈保持 8dp 优雅同心间距，永不变形！
+            val btnFill = when {
+                !centerEnabled -> scheme.surfaceContainerHigh
+                midPressed -> scheme.primaryDim
+                else -> scheme.primary
             }
-
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
-                    strokeWidth = 2.6.dp,
-                )
-            } else {
-                MorphingPlayPauseIcon(
-                    morph = morph,
-                    color = if (centerEnabled) scheme.onPrimary else scheme.onSurfaceVariant,
-                    size = 24.dp,
-                )
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(btnFill),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.4.dp,
+                    )
+                } else {
+                    MorphingPlayPauseIcon(
+                        morph = iconMorph,
+                        color = if (centerEnabled) scheme.onPrimary else scheme.onSurfaceVariant,
+                        size = 21.dp,
+                    )
+                }
             }
         }
 
+        // Right: Next
         Box(
             modifier = Modifier
-                .weight(nextWeight)
-                .fillMaxHeight()
-                .padding(vertical = 8.dp)
-                .clip(RoundedCornerShape(50))
-                .background(if (nextPressed) scheme.surfaceContainerHigh else scheme.surfaceContainer.copy(alpha = 0.85f))
+                .size(42.dp)
+                .graphicsLayer {
+                    scaleX = nextScale
+                    scaleY = nextScale
+                }
+                .clip(CircleShape)
+                .background(if (nextPressed) sideFillPressed else sideFill)
+                .border(0.6.dp, sideBorder, CircleShape)
                 .clickable(
                     interactionSource = nextSource,
                     indication = null,
@@ -269,8 +229,76 @@ fun LxExpressiveMediaControls(
             contentAlignment = Alignment.Center,
         ) {
             VectorNextOutlineIcon(
-                color = if (canSkipNext) scheme.onSurface else scheme.onSurface.copy(alpha = 0.35f),
-                size = 20.dp,
+                color = if (canSkipNext) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.30f),
+                size = 18.dp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConcentricProgressRing(
+    isLoading: Boolean,
+    durationMs: Long,
+    ringColor: Color,
+    trackColor: Color,
+) {
+    val posMs by PlaybackManager.positionMs.collectAsState()
+    val rawProgress = if (durationMs > 0L) (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val smoothProgress by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = tween(durationMillis = 220, easing = LinearEasing),
+        label = "ring_prog",
+    )
+
+    val spinAngle = if (isLoading) {
+        val spinTransition = rememberInfiniteTransition(label = "ring_spin")
+        val deg by spinTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(950, easing = LinearEasing), RepeatMode.Restart),
+            label = "ring_spin_deg",
+        )
+        deg
+    } else {
+        0f
+    }
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val strokePx = 2.6.dp.toPx()
+        val inset = 2.dp.toPx()
+        val dia = size.minDimension - inset * 2f
+        val tl = Offset((size.width - dia) / 2f, (size.height - dia) / 2f)
+        val arcSize = Size(dia, dia)
+
+        drawArc(
+            color = trackColor,
+            startAngle = -90f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = tl,
+            size = arcSize,
+            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+        )
+        if (isLoading) {
+            drawArc(
+                color = ringColor,
+                startAngle = spinAngle - 90f,
+                sweepAngle = 88f,
+                useCenter = false,
+                topLeft = tl,
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+        } else if (smoothProgress > 0.002f) {
+            drawArc(
+                color = ringColor,
+                startAngle = -90f,
+                sweepAngle = (smoothProgress * 360f).coerceIn(2f, 360f),
+                useCenter = false,
+                topLeft = tl,
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
             )
         }
     }
@@ -303,16 +331,23 @@ fun WatchSwipeDismissContainer(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val widthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
         val heightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
-        val progressX = (offsetX.value / widthPx).coerceIn(0f, 1f)
-        val progressY = (offsetY.value / heightPx).coerceIn(0f, 1f)
-        val dragProgress = max(progressX, progressY)
-        val scale = 1f - dragProgress * 0.14f
-        val contentAlpha = 1f - dragProgress * 0.32f
+        val isDragging = offsetX.value > 0.5f || offsetY.value > 0.5f
+        val dragProgress = if (isDragging) {
+            max((offsetX.value / widthPx).coerceIn(0f, 1f), (offsetY.value / heightPx).coerceIn(0f, 1f))
+        } else {
+            0f
+        }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = (1f - dragProgress * 0.85f).coerceIn(0f, 1f)))
+                .then(
+                    if (isDragging) {
+                        Modifier.background(Color.Black.copy(alpha = (1f - dragProgress * 0.85f).coerceIn(0f, 1f)))
+                    } else {
+                        Modifier
+                    }
+                )
                 .pointerInput(edgeOnly, allowPullDown, topZonePx, widthPx, heightPx) {
                     val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
@@ -337,7 +372,7 @@ fun WatchSwipeDismissContainer(
                                         dismissed = true
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         scope.launch {
-                                            offsetX.animateTo(widthPx, tween(160))
+                                            offsetX.animateTo(widthPx, tween(150))
                                             onDismiss()
                                         }
                                     } else {
@@ -350,7 +385,7 @@ fun WatchSwipeDismissContainer(
                                         dismissed = true
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         scope.launch {
-                                            offsetY.animateTo(heightPx, tween(160))
+                                            offsetY.animateTo(heightPx, tween(150))
                                             onDismiss()
                                         }
                                     } else {
@@ -365,7 +400,7 @@ fun WatchSwipeDismissContainer(
                             val dx = change.position.x - startX
                             val dy = change.position.y - startY
                             if (lockMode == 0) {
-                                if (canHorizontal && dx > touchSlop && dx > abs(dy) * 1.15f) {
+                                if (canHorizontal && dx > touchSlop && dx > abs(dy) * 1.25f) {
                                     lockMode = 1
                                 } else if (canVertical && dy > touchSlop * 1.35f && dy > abs(dx) * 1.35f) {
                                     lockMode = 2
@@ -387,13 +422,20 @@ fun WatchSwipeDismissContainer(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer {
-                        translationX = offsetX.value
-                        translationY = offsetY.value
-                        scaleX = scale
-                        scaleY = scale
-                        alpha = contentAlpha
-                    },
+                    .then(
+                        if (isDragging) {
+                            Modifier.graphicsLayer {
+                                val s = 1f - dragProgress * 0.12f
+                                translationX = offsetX.value
+                                translationY = offsetY.value
+                                scaleX = s
+                                scaleY = s
+                                alpha = 1f - dragProgress * 0.30f
+                            }
+                        } else {
+                            Modifier
+                        }
+                    ),
                 content = content,
             )
         }
@@ -429,6 +471,7 @@ fun TactileGlassButton(
             }
             .clip(shape)
             .background(if (isPressed) pressedColor else containerColor)
+            .then(if (borderColor != Color.Transparent) Modifier.border(0.6.dp, borderColor, shape) else Modifier)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -448,7 +491,7 @@ fun TactileGlassButton(
 fun MorphingPlayPauseIcon(
     morph: Float,
     color: Color,
-    size: Dp = 24.dp,
+    size: Dp = 22.dp,
 ) {
     val t = morph.coerceIn(0f, 1f)
     Canvas(modifier = Modifier.size(size)) {
@@ -456,36 +499,36 @@ fun MorphingPlayPauseIcon(
         val h = this.size.height
         if (t <= 0.03f) {
             val path = Path().apply {
-                moveTo(w * 0.28f, h * 0.17f)
-                quadraticTo(w * 0.28f, h * 0.11f, w * 0.34f, h * 0.15f)
+                moveTo(w * 0.30f, h * 0.17f)
+                quadraticTo(w * 0.30f, h * 0.11f, w * 0.36f, h * 0.15f)
                 lineTo(w * 0.82f, h * 0.46f)
                 quadraticTo(w * 0.88f, h * 0.50f, w * 0.82f, h * 0.54f)
-                lineTo(w * 0.34f, h * 0.85f)
-                quadraticTo(w * 0.28f, h * 0.89f, w * 0.28f, h * 0.83f)
+                lineTo(w * 0.36f, h * 0.85f)
+                quadraticTo(w * 0.30f, h * 0.89f, w * 0.30f, h * 0.83f)
                 close()
             }
             drawPath(path = path, color = color)
         } else if (t >= 0.97f) {
-            val barW = w * 0.23f
-            val barH = h * 0.66f
-            val top = h * 0.17f
+            val barW = w * 0.22f
+            val barH = h * 0.64f
+            val top = h * 0.18f
             val r = CornerRadius(barW * 0.46f, barW * 0.46f)
-            drawRoundRect(color = color, topLeft = Offset(w * 0.20f, top), size = Size(barW, barH), cornerRadius = r)
-            drawRoundRect(color = color, topLeft = Offset(w * 0.57f, top), size = Size(barW, barH), cornerRadius = r)
+            drawRoundRect(color = color, topLeft = Offset(w * 0.22f, top), size = Size(barW, barH), cornerRadius = r)
+            drawRoundRect(color = color, topLeft = Offset(w * 0.56f, top), size = Size(barW, barH), cornerRadius = r)
         } else {
             val overlap = 0.015f * (1f - t)
             val leftPath = Path().apply {
-                moveTo(w * lerp(0.28f, 0.20f, t), h * lerp(0.16f, 0.17f, t))
-                lineTo(w * (lerp(0.55f, 0.43f, t) + overlap), h * lerp(0.32f, 0.17f, t))
-                lineTo(w * (lerp(0.55f, 0.43f, t) + overlap), h * lerp(0.68f, 0.83f, t))
-                lineTo(w * lerp(0.28f, 0.20f, t), h * lerp(0.84f, 0.83f, t))
+                moveTo(w * lerp(0.30f, 0.22f, t), h * lerp(0.16f, 0.18f, t))
+                lineTo(w * (lerp(0.56f, 0.44f, t) + overlap), h * lerp(0.32f, 0.18f, t))
+                lineTo(w * (lerp(0.56f, 0.44f, t) + overlap), h * lerp(0.68f, 0.82f, t))
+                lineTo(w * lerp(0.30f, 0.22f, t), h * lerp(0.84f, 0.82f, t))
                 close()
             }
             val rightPath = Path().apply {
-                moveTo(w * (lerp(0.55f, 0.57f, t) - overlap), h * lerp(0.32f, 0.17f, t))
-                lineTo(w * lerp(0.84f, 0.80f, t), h * lerp(0.50f, 0.17f, t))
-                lineTo(w * lerp(0.84f, 0.80f, t), h * lerp(0.50f, 0.83f, t))
-                lineTo(w * (lerp(0.55f, 0.57f, t) - overlap), h * lerp(0.68f, 0.83f, t))
+                moveTo(w * (lerp(0.56f, 0.56f, t) - overlap), h * lerp(0.32f, 0.18f, t))
+                lineTo(w * lerp(0.84f, 0.78f, t), h * lerp(0.50f, 0.18f, t))
+                lineTo(w * lerp(0.84f, 0.78f, t), h * lerp(0.50f, 0.82f, t))
+                lineTo(w * (lerp(0.56f, 0.56f, t) - overlap), h * lerp(0.68f, 0.82f, t))
                 close()
             }
             drawPath(path = leftPath, color = color)

@@ -55,10 +55,8 @@ import com.qishui.watch.ui.components.VectorWaveformIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListButton
 import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
-import com.qishui.watch.ui.components.WearSwipeActionRow
 import com.qishui.watch.ui.components.WearTrackRow
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private fun requiredAudioPermission(): String {
@@ -142,20 +140,12 @@ fun LocalAudioScreen(
     var loading by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var reloadTick by remember { mutableIntStateOf(0) }
-    var toast by remember { mutableStateOf("") }
 
     val permLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         permitted = granted || hasLocalAudioPermission(context)
         if (permitted) reloadTick += 1
-    }
-
-    LaunchedEffect(toast) {
-        if (toast.isNotBlank()) {
-            delay(1500L)
-            toast = ""
-        }
     }
 
     LaunchedEffect(permitted, reloadTick) {
@@ -178,7 +168,7 @@ fun LocalAudioScreen(
                     modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
                 ) {
-                    Text(text = toast.ifBlank { "本地音乐" })
+                    Text(text = "本地音乐")
                 }
             }
 
@@ -240,25 +230,15 @@ fun LocalAudioScreen(
 
                 itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { index, track ->
                     val isCurrent = playback.currentTrack?.id == track.id
-                    WearSwipeActionRow(
-                        actionLabel = "下一首",
-                        actionContainerColor = scheme.primary,
-                        actionContentColor = scheme.onPrimary,
-                        onAction = {
-                            PlaybackManager.addPlayNext(track)
-                            toast = "已加入下一首"
-                        },
+                    WearTrackRow(
+                        track = track,
+                        onClick = { onPlayTrack(tracks, index) },
+                        isCurrent = isCurrent,
+                        isPlaying = isCurrent && playback.isPlaying,
+                        sourceBadge = "本地",
+                        transformation = SurfaceTransformation(spec),
                         modifier = Modifier.transformedHeight(this, spec),
-                    ) {
-                        WearTrackRow(
-                            track = track,
-                            onClick = { onPlayTrack(tracks, index) },
-                            isCurrent = isCurrent,
-                            isPlaying = isCurrent && playback.isPlaying,
-                            sourceBadge = "本地",
-                            transformation = SurfaceTransformation(spec),
-                        )
-                    }
+                    )
                 }
             }
         }

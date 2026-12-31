@@ -22,7 +22,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,7 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,13 +43,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalContext
@@ -62,12 +66,8 @@ import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
-import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.CircularProgressIndicator
-import androidx.wear.compose.material3.EdgeButton
-import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.FilledTonalIconButton
-import androidx.wear.compose.material3.IconButtonDefaults
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
@@ -88,6 +88,7 @@ import com.qishui.watch.player.PlaybackState
 import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LikedTrackStore
 import com.qishui.watch.ui.components.LxExpressiveMediaControls
+import com.qishui.watch.ui.components.TactileGlassButton
 import com.qishui.watch.ui.components.VectorCheckIcon
 import com.qishui.watch.ui.components.VectorDecoderIcon
 import com.qishui.watch.ui.components.VectorDownloadIcon
@@ -132,10 +133,10 @@ private val PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 private val SLEEP_PRESET_MINUTES = listOf(15, 30, 45, 60)
 
 /**
- * 1:1 复刻 lx-music-compose `NowPlayingScreen.kt`：
- * - 上段：极简双行跑马灯歌名 + 歌手（轻点可看时间，向上滑动可直达当前歌曲详情页）
- * - 中段：196×70dp Wear MD3 Expressive 横向弹性挤压三键控制组 + 外圈进度弧
- * - 下段：3 枚 48.dp 原生 `FilledTonalIconButton`（左：音量 / 中：播放模式，空队列进浏览 / 右：更多）
+ * 精致黄金比例 Wear OS 播控主屏（零变形、留白通透、零高频重组）：
+ * - 上段：柔和渐隐跑马灯歌名 + 歌手（轻点看实时时间，上滑直达歌曲详情）
+ * - 中段：同心正圆播放键（64dp 纤细进度环 + 48dp 纯正圆）+ 42dp 左右切歌键
+ * - 下段：3 枚 38dp 精致辅助圆键（音量 / 播放模式 / 更多），底部预留 22dp 安全距，绝不挤到底部三点指示器！
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -170,35 +171,19 @@ fun LxNowPlayingPage(
 
     LaunchedEffect(transientToast) {
         if (transientToast.isNotBlank()) {
-            delay(1600L)
+            delay(1500L)
             transientToast = ""
         }
     }
 
     LaunchedEffect(showTimeSubtitle) {
         if (showTimeSubtitle) {
-            delay(3000L)
+            delay(3200L)
             showTimeSubtitle = false
         }
     }
 
-    val progress = if (state.durationMs > 0L) {
-        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-
     val hasError = state.errorMsg.isNotBlank() && transientToast.isBlank()
-    val subtitleLine = when {
-        transientToast.isNotBlank() -> transientToast
-        state.errorMsg.isNotBlank() -> state.errorMsg
-        state.roamingFetching && track == null -> "正在加载漫游..."
-        state.isPreparing -> "正在解析音源..."
-        state.isBuffering -> "正在缓冲..."
-        showTimeSubtitle -> "${formatMillis(state.positionMs)} / ${if (state.durationMs > 0L) formatMillis(state.durationMs) else "--:--"}"
-        emptyPlayer -> "右滑浏览歌单或搜歌"
-        else -> track?.artist?.ifBlank { "未知歌手" } ?: state.roamingScene.text
-    }
 
     Column(
         modifier = Modifier
@@ -224,11 +209,8 @@ fun LxNowPlayingPage(
             .pointerInput(track?.id) {
                 detectVerticalDragGestures(
                     onDragStart = { verticalDragAccum = 0f },
-                    onVerticalDrag = { _, dragAmount ->
-                        verticalDragAccum += dragAmount
-                    },
+                    onVerticalDrag = { _, dragAmount -> verticalDragAccum += dragAmount },
                     onDragEnd = {
-                        // 向上滑动呼出「当前歌曲详情页」（对齐 lx-music-compose WearCurrentSongPages）
                         if (verticalDragAccum < -72f && track != null) {
                             onOpenSongDetail()
                         }
@@ -238,17 +220,17 @@ fun LxNowPlayingPage(
             }
             .focusRequester(focusRequester)
             .focusable()
-            .padding(top = 28.dp, bottom = 14.dp, start = 6.dp, end = 6.dp),
+            .padding(top = 29.dp, bottom = 22.dp, start = 8.dp, end = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        // 1. 顶部极简双行信息槽（与 Horologist PlayingTrackInfo 67% / 73% 宽度完全一致）
+        // 1. 顶部双行信息区（带柔和水平渐隐，防止长标题生硬截断）
         AnimatedContent(
             targetState = track?.id.orEmpty() to (track?.name ?: if (state.isRoaming) "私人漫游" else "未在播放"),
             transitionSpec = {
                 val dir = if (state.lastSkipDirection < -0.5f) -1 else 1
-                (slideInHorizontally(tween(220)) { w -> dir * (w / 4) } + fadeIn(tween(180))) togetherWith
-                    (slideOutHorizontally(tween(160)) { w -> -dir * (w / 4) } + fadeOut(tween(140)))
+                (slideInHorizontally(tween(200)) { w -> dir * (w / 4) } + fadeIn(tween(160))) togetherWith
+                    (slideOutHorizontally(tween(150)) { w -> -dir * (w / 4) } + fadeOut(tween(130)))
             },
             label = "now_playing_title",
             modifier = Modifier.fillMaxWidth(),
@@ -259,14 +241,28 @@ fun LxNowPlayingPage(
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.68f)
-                        .height(21.dp),
+                        .fillMaxWidth(0.72f)
+                        .height(21.dp)
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0.00f to Color.Transparent,
+                                    0.07f to Color.Black,
+                                    0.93f to Color.Black,
+                                    1.00f to Color.Transparent,
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = displayTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = scheme.onSurface,
+                        color = Color.White,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.basicMarquee(
@@ -276,11 +272,11 @@ fun LxNowPlayingPage(
                         ),
                     )
                 }
-                Spacer(modifier = Modifier.height(1.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 if (hasError) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.78f)
+                            .fillMaxWidth(0.76f)
                             .clip(RoundedCornerShape(50))
                             .background(scheme.errorContainer)
                             .clickable { PlaybackManager.retryCurrent() }
@@ -288,7 +284,7 @@ fun LxNowPlayingPage(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = subtitleLine,
+                            text = state.errorMsg,
                             color = scheme.onErrorContainer,
                             fontSize = 10.sp,
                             maxLines = 1,
@@ -299,7 +295,7 @@ fun LxNowPlayingPage(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.74f)
-                            .height(18.dp)
+                            .height(17.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -308,24 +304,37 @@ fun LxNowPlayingPage(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = subtitleLine,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (transientToast.isNotBlank() || showTimeSubtitle) scheme.primary else scheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                        )
+                        if (showTimeSubtitle && transientToast.isBlank()) {
+                            LiveTimeSubtitle(durationMs = state.durationMs, color = scheme.primary)
+                        } else {
+                            val subText = when {
+                                transientToast.isNotBlank() -> transientToast
+                                state.roamingFetching && track == null -> "正在加载漫游..."
+                                state.isPreparing -> "正在解析音源..."
+                                state.isBuffering -> "正在缓冲..."
+                                emptyPlayer -> "右滑浏览歌单或搜歌"
+                                else -> track?.artist?.ifBlank { "未知歌手" } ?: state.roamingScene.text
+                            }
+                            Text(
+                                text = subText,
+                                color = if (transientToast.isNotBlank()) scheme.primary else Color.White.copy(alpha = 0.72f),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // 2. 中部 196×70dp 横向弹性挤压三键控制组
+        // 2. 中部严格同心三键控制组（64dp 外环 + 48dp 正圆主控 + 42dp 左右切歌）
         LxExpressiveMediaControls(
             isPlaying = state.isPlaying,
             isLoading = state.isPreparing || state.isBuffering || (state.roamingFetching && track == null),
-            progress = progress,
+            durationMs = state.durationMs,
             canSkipPrev = state.queue.isNotEmpty(),
             canSkipNext = state.queue.isNotEmpty() || state.isRoaming,
             centerEnabled = !emptyPlayer || state.errorMsg.isNotBlank(),
@@ -340,30 +349,28 @@ fun LxNowPlayingPage(
             onNext = { PlaybackManager.skipNext(autoAdvance = false) },
         )
 
-        // 3. 底部三枚原生 48.dp FilledTonalIconButton（1:1 对齐 lx-music-compose BottomPlayerActions）
-        val activeColors = IconButtonDefaults.filledTonalIconButtonColors(
-            containerColor = scheme.secondaryContainer,
-            contentColor = scheme.onSecondaryContainer,
-        )
-        val defaultColors = IconButtonDefaults.filledTonalIconButtonColors(
-            containerColor = scheme.surfaceContainer.copy(alpha = 0.85f),
-            contentColor = scheme.onSurface,
-        )
+        // 3. 底部三枚精致 38dp 圆形辅助键（留出充足安全距，告别拥挤感）
+        val btnBg = Color(0x74151923)
+        val btnBgPressed = Color(0xAE252C3D)
+        val btnBorder = Color(0x1CFFFFFF)
+        val modeHighlighted = !emptyPlayer && (state.isRoaming || state.playMode != PlayMode.LIST_LOOP)
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FilledTonalIconButton(
+            TactileGlassButton(
                 onClick = onOpenVolume,
-                colors = defaultColors,
-                modifier = Modifier.size(46.dp),
+                shape = CircleShape,
+                containerColor = btnBg,
+                pressedColor = btnBgPressed,
+                borderColor = btnBorder,
+                modifier = Modifier.size(38.dp),
             ) {
-                VectorVolumeIcon(color = scheme.onSurface, loud = true, size = 19.dp)
+                VectorVolumeIcon(color = Color.White.copy(alpha = 0.90f), loud = true, size = 16.dp)
             }
 
-            val modeHighlighted = !emptyPlayer && (state.isRoaming || state.playMode != PlayMode.LIST_LOOP)
-            FilledTonalIconButton(
+            TactileGlassButton(
                 onClick = {
                     when {
                         emptyPlayer -> onOpenLibrary()
@@ -374,35 +381,51 @@ fun LxNowPlayingPage(
                         }
                     }
                 },
-                colors = if (modeHighlighted || emptyPlayer) activeColors else defaultColors,
-                modifier = Modifier.size(46.dp),
+                shape = CircleShape,
+                containerColor = if (modeHighlighted || emptyPlayer) scheme.secondaryContainer.copy(alpha = 0.88f) else btnBg,
+                pressedColor = btnBgPressed,
+                borderColor = btnBorder,
+                modifier = Modifier.size(38.dp),
             ) {
                 when {
-                    emptyPlayer -> VectorQueueIcon(color = scheme.onSecondaryContainer, size = 19.dp)
-                    state.isRoaming -> VectorRadioIcon(color = scheme.onSecondaryContainer, size = 19.dp)
+                    emptyPlayer -> VectorQueueIcon(color = scheme.onSecondaryContainer, size = 16.dp)
+                    state.isRoaming -> VectorRadioIcon(color = scheme.onSecondaryContainer, size = 16.dp)
                     else -> VectorLoopIcon(
-                        color = if (modeHighlighted) scheme.onSecondaryContainer else scheme.onSurface,
+                        color = if (modeHighlighted) scheme.onSecondaryContainer else Color.White.copy(alpha = 0.90f),
                         isSingle = state.playMode == PlayMode.SINGLE_LOOP,
                         isShuffle = state.playMode == PlayMode.SHUFFLE,
-                        size = 19.dp,
+                        size = 16.dp,
                     )
                 }
             }
 
-            FilledTonalIconButton(
+            TactileGlassButton(
                 onClick = onOpenMore,
-                colors = defaultColors,
-                modifier = Modifier.size(46.dp),
+                shape = CircleShape,
+                containerColor = btnBg,
+                pressedColor = btnBgPressed,
+                borderColor = btnBorder,
+                modifier = Modifier.size(38.dp),
             ) {
-                VectorMoreDotsIcon(color = scheme.onSurface, size = 19.dp)
+                VectorMoreDotsIcon(color = Color.White.copy(alpha = 0.90f), size = 16.dp)
             }
         }
     }
 }
 
-/**
- * 1:1 复刻独立音量控制页（纯黑 OLED + 原生 FilledTonalIconButton + 弧形音量条 + 表冠支持）
- */
+@Composable
+private fun LiveTimeSubtitle(durationMs: Long, color: Color) {
+    val posMs by PlaybackManager.positionMs.collectAsState()
+    Text(
+        text = "${formatMillis(posMs)} / ${if (durationMs > 0L) formatMillis(durationMs) else "--:--"}",
+        color = color,
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        textAlign = TextAlign.Center,
+    )
+}
+
 @Composable
 fun PlayerVolumeScreen(
     onBack: () -> Unit,
@@ -458,10 +481,7 @@ fun PlayerVolumeScreen(
     )
     val scheme = MaterialTheme.colorScheme
 
-    WatchSwipeDismissContainer(
-        edgeOnly = false,
-        onDismiss = onBack,
-    ) {
+    WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -550,10 +570,6 @@ fun PlayerVolumeScreen(
     }
 }
 
-/**
- * 1:1 复刻 `PlayerOptionsScreen`（从播控页右下角 `···` 进入）：
- * 直达 歌曲详情 / 进度与倍速 / 睡眠定时 / 播放队列 / 换源 / 歌词设置 / 声学音色 / 音频信息
- */
 @Composable
 fun PlayerOptionsScreen(
     qualityKey: String,
@@ -640,7 +656,7 @@ fun PlayerOptionsScreen(
                     item {
                         WearM3ListButton(
                             label = "进度与倍速",
-                            secondaryLabel = "${formatMillis(state.positionMs)} · ${state.playbackSpeed}x",
+                            secondaryLabel = "快进退 · 当前 ${state.playbackSpeed}x",
                             onClick = onOpenSeekSpeed,
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
@@ -687,7 +703,7 @@ fun PlayerOptionsScreen(
                     item {
                         WearM3ListButton(
                             label = "歌词显示设置",
-                            secondaryLabel = "字号 · 景深模糊 · 逐字高亮",
+                            secondaryLabel = "字号 · 逐字高亮 · 对齐",
                             onClick = onOpenLyricsSettings,
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
@@ -760,14 +776,12 @@ fun PlayerOptionsScreen(
     }
 }
 
-/**
- * 1:1 复刻 `PlaybackSeekSpeedScreen`（快退 15s / 快进 15s + 5 档倍速单选）
- */
 @Composable
 fun PlaybackSeekSpeedScreen(
     onBack: () -> Unit,
 ) {
     val state by PlaybackManager.state.collectAsState()
+    val posMs by PlaybackManager.positionMs.collectAsState()
     val listState = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
@@ -795,7 +809,7 @@ fun PlaybackSeekSpeedScreen(
 
                     item {
                         Text(
-                            text = "${formatMillis(state.positionMs)} / ${if (state.durationMs > 0L) formatMillis(state.durationMs) else "--:--"}",
+                            text = "${formatMillis(posMs)} / ${if (state.durationMs > 0L) formatMillis(state.durationMs) else "--:--"}",
                             style = MaterialTheme.typography.labelMedium,
                             color = scheme.primary,
                             textAlign = TextAlign.Center,
@@ -842,9 +856,6 @@ fun PlaybackSeekSpeedScreen(
     }
 }
 
-/**
- * 1:1 复刻 `SleepTimerScreen`（15 / 30 / 45 / 60 分钟 + 播完当前歌曲再停止）
- */
 @Composable
 fun SleepTimerScreen(
     onBack: () -> Unit,
@@ -921,9 +932,6 @@ fun SleepTimerScreen(
     }
 }
 
-/**
- * 1:1 复刻 `SongDetailScreen`（播控页上滑或更多页进入：封面 + 汽水红心 + 下一首 + 可视化换源 + 离线下载）
- */
 @Composable
 fun SongDetailScreen(
     onOpenSourceSwitch: () -> Unit,
@@ -1090,9 +1098,6 @@ fun SongDetailScreen(
     }
 }
 
-/**
- * 1:1 复刻 lx-music-compose `SourceSwitchScreen`（可视化跨平台换源列表，告别盲切 #1/#2/#3）
- */
 @Composable
 fun SourceSwitchScreen(
     onSelectedAndPop: () -> Unit,

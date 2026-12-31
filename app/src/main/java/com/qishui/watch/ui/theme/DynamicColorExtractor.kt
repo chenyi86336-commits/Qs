@@ -25,7 +25,7 @@ object DynamicColorExtractor {
     }
 
     fun extractSeedFromBitmap(bitmap: Bitmap): Color {
-        val palette = extractSixColorPalette(bitmap, Color(0xFF47FFB8))
+        val palette = extractSixColorPalette(bitmap, Color(0xFFB9C6FF))
         return normalizeAmoledAccent(palette.first())
     }
 
@@ -33,8 +33,8 @@ object DynamicColorExtractor {
         if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) {
             return buildSixColorsFromSeed(fallbackSeed)
         }
-        val stepX = (bitmap.width / 22).coerceAtLeast(1)
-        val stepY = (bitmap.height / 22).coerceAtLeast(1)
+        val stepX = (bitmap.width / 20).coerceAtLeast(1)
+        val stepY = (bitmap.height / 20).coerceAtLeast(1)
         val buckets = FloatArray(36)
         val satSum = FloatArray(36)
         val valSum = FloatArray(36)
@@ -52,11 +52,11 @@ object DynamicColorExtractor {
                     val h = hsv[0]
                     val s = hsv[1]
                     val v = hsv[2]
-                    if (s >= 0.22f && v >= 0.18f && v <= 0.97f) {
-                        val isMuddyBrown = h in 20f..58f && s < 0.48f && v < 0.55f
-                        val mudPenalty = if (isMuddyBrown) 0.25f else 1.0f
+                    if (s >= 0.24f && v >= 0.20f && v <= 0.96f) {
+                        val isMuddy = h in 18f..56f && s < 0.62f && v < 0.68f
+                        val mudPenalty = if (isMuddy) 0.18f else 1.0f
                         val bucket = ((h / 10f).toInt()).coerceIn(0, 35)
-                        val weight = (0.10f + s * s * 1.4f) * (0.30f + 0.70f * v) * mudPenalty
+                        val weight = (0.08f + s * s * 1.6f) * (0.28f + 0.72f * v) * mudPenalty
                         buckets[bucket] += weight
                         satSum[bucket] += s * weight
                         valSum[bucket] += v * weight
@@ -86,25 +86,29 @@ object DynamicColorExtractor {
             }
             if (!tooClose || chosen.size < 2) {
                 usedBuckets.add(idx)
-                val hue = idx * 10f + 5f
+                var hue = idx * 10f + 5f
                 val rawSat = satSum[idx] / weightSum[idx]
                 val rawVal = valSum[idx] / weightSum[idx]
-                val purifiedSat = (rawSat * 1.18f).coerceIn(0.46f, 0.88f)
+                // 避免暗沉泥褐色，柔和拉向琥珀金或暖珊瑚色
+                if (hue in 22f..46f && rawSat < 0.58f) {
+                    hue = if (hue < 34f) 18f else 44f
+                }
+                val purifiedSat = (rawSat * 1.24f).coerceIn(0.48f, 0.88f)
                 val purifiedVal = when (chosen.size) {
-                    0 -> (rawVal * 1.05f).coerceIn(0.48f, 0.74f)
-                    1 -> (rawVal * 0.96f).coerceIn(0.40f, 0.66f)
-                    2 -> (rawVal * 0.90f).coerceIn(0.36f, 0.60f)
-                    3 -> (rawVal * 0.82f).coerceIn(0.28f, 0.50f)
-                    else -> (rawVal * 0.72f).coerceIn(0.20f, 0.38f)
+                    0 -> (rawVal * 1.08f).coerceIn(0.46f, 0.72f)
+                    1 -> (rawVal * 0.96f).coerceIn(0.38f, 0.64f)
+                    2 -> (rawVal * 0.88f).coerceIn(0.32f, 0.56f)
+                    3 -> (rawVal * 0.78f).coerceIn(0.24f, 0.44f)
+                    else -> (rawVal * 0.66f).coerceIn(0.16f, 0.32f)
                 }
                 chosen.add(hsvToColor(hue, purifiedSat, purifiedVal))
             }
         }
 
         val base = chosen.firstOrNull() ?: fallbackSeed
-        val offsets = floatArrayOf(0f, 28f, -32f, 62f, -58f, 18f)
-        val sats = floatArrayOf(0.76f, 0.72f, 0.68f, 0.64f, 0.60f, 0.56f)
-        val vals = floatArrayOf(0.62f, 0.50f, 0.54f, 0.36f, 0.30f, 0.22f)
+        val offsets = floatArrayOf(0f, 32f, -34f, 68f, -64f, 20f)
+        val sats = floatArrayOf(0.76f, 0.72f, 0.68f, 0.62f, 0.58f, 0.52f)
+        val vals = floatArrayOf(0.60f, 0.48f, 0.52f, 0.32f, 0.24f, 0.18f)
         while (chosen.size < 6) {
             val i = chosen.size
             chosen.add(shiftHue(base, offsets[i], sats[i], vals[i]))
@@ -113,9 +117,9 @@ object DynamicColorExtractor {
     }
 
     fun buildSixColorsFromSeed(seed: Color): List<Color> {
-        val offsets = floatArrayOf(0f, 24f, -30f, 54f, -52f, 16f)
-        val sats = floatArrayOf(0.76f, 0.70f, 0.72f, 0.64f, 0.60f, 0.54f)
-        val vals = floatArrayOf(0.62f, 0.48f, 0.54f, 0.36f, 0.28f, 0.20f)
+        val offsets = floatArrayOf(0f, 26f, -32f, 58f, -56f, 18f)
+        val sats = floatArrayOf(0.74f, 0.68f, 0.70f, 0.62f, 0.56f, 0.50f)
+        val vals = floatArrayOf(0.60f, 0.46f, 0.52f, 0.32f, 0.24f, 0.18f)
         return List(6) { idx ->
             shiftHue(seed, offsets[idx], sats[idx], vals[idx])
         }
@@ -124,8 +128,8 @@ object DynamicColorExtractor {
     fun normalizeAmoledAccent(seed: Color): Color {
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(seed.toArgb(), hsv)
-        val sat = hsv[1].coerceIn(0.48f, 0.86f)
-        val value = hsv[2].coerceIn(0.78f, 0.96f)
+        val sat = hsv[1].coerceIn(0.46f, 0.84f)
+        val value = hsv[2].coerceIn(0.80f, 0.96f)
         return hsvToColor(hsv[0], sat, value)
     }
 
@@ -133,7 +137,7 @@ object DynamicColorExtractor {
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(seed.toArgb(), hsv)
         val nextHue = (hsv[0] + deltaDegrees + 360f) % 360f
-        return hsvToColor(nextHue, satClamp.coerceIn(0.35f, 0.90f), valClamp.coerceIn(0.16f, 0.85f))
+        return hsvToColor(nextHue, satClamp.coerceIn(0.32f, 0.88f), valClamp.coerceIn(0.14f, 0.86f))
     }
 
     fun hsvToColor(h: Float, s: Float, v: Float): Color {

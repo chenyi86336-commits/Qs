@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -45,12 +46,40 @@ import com.qishui.watch.ui.components.VectorRefreshIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListButton
 import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
-import com.qishui.watch.ui.components.WearSwipeActionRow
 import com.qishui.watch.ui.components.WearTrackRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private data class CachedPlaylistSnapshot(
+    val tracks: List<TrackItem>,
+    val total: Int,
+    val hasMore: Boolean,
+    val anchorIndex: Int = 0,
+)
+
+private object TrackListMemoryCache {
+    private val map = LinkedHashMap<String, CachedPlaylistSnapshot>(8, 0.75f, true)
+
+    @Synchronized
+    fun get(playlistId: String): CachedPlaylistSnapshot? = map[playlistId]
+
+    @Synchronized
+    fun put(playlistId: String, snapshot: CachedPlaylistSnapshot) {
+        map[playlistId] = snapshot
+        while (map.size > 6) {
+            val oldest = map.keys.firstOrNull() ?: break
+            map.remove(oldest)
+        }
+    }
+
+    @Synchronized
+    fun updateAnchor(playlistId: String, anchorIndex: Int) {
+        val prev = map[playlistId] ?: return
+        map[playlistId] = prev.copy(anchorIndex = anchorIndex.coerceAtLeast(0))
+    }
+}
 
 @Composable
 fun TrackListScreen(
@@ -58,24 +87,33 @@ fun TrackListScreen(
     onPlayTrack: (List<TrackItem>, Int) -> Unit,
     onBack: () -> Unit,
 ) {
+    val cached = remember(playlist.id) { TrackListMemoryCache.get(playlist.id) }
     val scope = rememberCoroutineScope()
-    val listState = rememberTransformingLazyColumnState()
+    val listState = rememberTransformingLazyColumnState(
+        initialAnchorItemIndex = cached?.anchorIndex ?: 0,
+    )
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
     val playback by PlaybackManager.state.collectAsState()
     val dlState by DownloadManager.state.collectAsState()
 
-    var tracks by remember(playlist.id) { mutableStateOf<List<TrackItem>>(emptyList()) }
-    var total by remember(playlist.id) { mutableIntStateOf(0) }
-    var hasMore by remember(playlist.id) { mutableStateOf(false) }
-    var loading by remember(playlist.id) { mutableStateOf(true) }
+    var tracks by remember(playlist.id) { mutableStateOf(cached?.tracks ?: emptyList()) }
+    var total by remember(playlist.id) { mutableIntStateOf(cached?.total ?: 0) }
+    var hasMore by remember(playlist.id) { mutableStateOf(cached?.hasMore ?: false) }
+    var loading by remember(playlist.id) { mutableStateOf(cached == null) }
     var loadingMore by remember(playlist.id) { mutableStateOf(false) }
     var errorMsg by remember(playlist.id) { mutableStateOf("") }
     var toastMsg by remember(playlist.id) { mutableStateOf("") }
 
+    DisposableEffect(playlist.id) {
+        onDispose {
+            TrackListMemoryCache.updateAnchor(playlist.id, listState.anchorItemIndex)
+        }
+    }
+
     LaunchedEffect(toastMsg) {
         if (toastMsg.isNotBlank()) {
-            delay(1700L)
+            delay(1600L)
             toastMsg = ""
         }
     }
@@ -89,9 +127,19 @@ fun TrackListScreen(
             }
             if (offset == 0) loading = false else loadingMore = false
             if (page.ok) {
-                tracks = if (offset == 0) page.tracks else tracks + page.tracks
+                val merged = if (offset == 0) page.tracks else tracks + page.tracks
+                tracks = merged
                 total = page.total
                 hasMore = page.hasMore
+                TrackListMemoryCache.put(
+                    playlist.id,
+                    CachedPlaylistSnapshot(
+                        tracks = merged,
+                        total = page.total,
+                        hasMore = page.hasMore,
+                        anchorIndex = listState.anchorItemIndex,
+                    ),
+                )
                 if (playlist.name.contains("我喜欢") || playlist.name.contains("红心")) {
                     if (page.tracks.isNotEmpty()) {
                         LikedTrackStore.recordKnownLikedTracks(page.tracks)
@@ -103,7 +151,11 @@ fun TrackListScreen(
         }
     }
 
-    LaunchedEffect(playlist.id) { loadPage(0, false) }
+    LaunchedEffect(playlist.id) {
+        if (cached == null) {
+            loadPage(0, false)
+        }
+    }
 
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -140,7 +192,12 @@ fun TrackListScreen(
                                 label = if (total > 0) "播放 ($total)" else "播放全部",
                                 highlighted = true,
                                 enabled = tracks.isNotEmpty(),
-                                onClick = { if (tracks.isNotEmpty()) onPlayTrack(tracks, 0) },
+                                onClick = {
+                                    if (tracks.isNotEmpty()) {
+                                        TrackListMemoryCache.updateAnchor(playlist.id, listState.anchorItemIndex)
+                                        onPlayTrack(tracks, 0)
+                                    }
+                                },
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.weight(1f),
                                 leadingIcon = { VectorPlayIcon(color = scheme.primary, size = 15.dp) },
@@ -191,25 +248,18 @@ fun TrackListScreen(
                     } else {
                         itemsIndexed(tracks, key = { idx, item -> "${item.id}_$idx" }) { index, track ->
                             val isCurrent = playback.currentTrack?.id == track.id
-                            WearSwipeActionRow(
-                                actionLabel = "下一首",
-                                actionContainerColor = scheme.primary,
-                                actionContentColor = scheme.onPrimary,
-                                onAction = {
-                                    PlaybackManager.addPlayNext(track)
-                                    toastMsg = "已加入下一首"
+                            WearTrackRow(
+                                track = track,
+                                onClick = {
+                                    TrackListMemoryCache.updateAnchor(playlist.id, listState.anchorItemIndex)
+                                    onPlayTrack(tracks, index)
                                 },
+                                isCurrent = isCurrent,
+                                isPlaying = isCurrent && playback.isPlaying,
+                                isOffline = track.id in dlState.downloadedIds,
+                                transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                            ) {
-                                WearTrackRow(
-                                    track = track,
-                                    onClick = { onPlayTrack(tracks, index) },
-                                    isCurrent = isCurrent,
-                                    isPlaying = isCurrent && playback.isPlaying,
-                                    isOffline = track.id in dlState.downloadedIds,
-                                    transformation = SurfaceTransformation(spec),
-                                )
-                            }
+                            )
                         }
 
                         if (hasMore) {

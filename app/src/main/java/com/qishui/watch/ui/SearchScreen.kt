@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,11 +50,9 @@ import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListButton
 import com.qishui.watch.ui.components.WearM3ListSubHeader
 import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
-import com.qishui.watch.ui.components.WearSwipeActionRow
 import com.qishui.watch.ui.components.WearTextInputOverlay
 import com.qishui.watch.ui.components.WearTrackRow
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -98,15 +95,7 @@ fun SearchScreen(
     var searching by remember { mutableStateOf(false) }
     var searched by remember { mutableStateOf(LibraryStateStore.searchResults.isNotEmpty()) }
     var errorMsg by remember { mutableStateOf("") }
-    var toastMsg by remember { mutableStateOf("") }
     var showInputOverlay by remember { mutableStateOf(false) }
-
-    LaunchedEffect(toastMsg) {
-        if (toastMsg.isNotBlank()) {
-            delay(1600L)
-            toastMsg = ""
-        }
-    }
 
     val hasLxSources = lxState.enabledSources().isNotEmpty()
     val activePlatforms = lxState.activePlatformCodes()
@@ -173,11 +162,10 @@ fun SearchScreen(
                             modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
                         ) {
-                            Text(text = toastMsg.ifBlank { "搜索" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(text = "搜索", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
-                    // 1:1 复刻 WearSearchScreen：主色搜索按钮 + 清空按钮
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
@@ -210,7 +198,6 @@ fun SearchScreen(
                         }
                     }
 
-                    // 1:1 复刻 WearSearchScreen：切换搜索来源按钮
                     item {
                         WearM3ListButton(
                             label = "搜索来源: $currentTabLabel",
@@ -291,26 +278,16 @@ fun SearchScreen(
                         itemsIndexed(results, key = { idx, t -> "s_${t.sourcePlatform}_${t.id}_$idx" }) { index, track ->
                             val isCurrent = playback.currentTrack?.id == track.id
                             val badge = if (track.isLxTrack()) LxPlatform.labelOf(track.sourcePlatform) else if (engineKey == "lx_all") "汽水" else null
-                            WearSwipeActionRow(
-                                actionLabel = "下一首",
-                                actionContainerColor = scheme.primary,
-                                actionContentColor = scheme.onPrimary,
-                                onAction = {
-                                    PlaybackManager.addPlayNext(track)
-                                    toastMsg = "已加入下一首"
-                                },
+                            WearTrackRow(
+                                track = track,
+                                onClick = { onPlayTrack(results, index) },
+                                isCurrent = isCurrent,
+                                isPlaying = isCurrent && playback.isPlaying,
+                                isOffline = track.id in dlState.downloadedIds,
+                                sourceBadge = badge,
+                                transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                            ) {
-                                WearTrackRow(
-                                    track = track,
-                                    onClick = { onPlayTrack(results, index) },
-                                    isCurrent = isCurrent,
-                                    isPlaying = isCurrent && playback.isPlaying,
-                                    isOffline = track.id in dlState.downloadedIds,
-                                    sourceBadge = badge,
-                                    transformation = SurfaceTransformation(spec),
-                                )
-                            }
+                            )
                         }
                     }
                 }

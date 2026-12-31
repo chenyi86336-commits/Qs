@@ -86,6 +86,7 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.LyricLine
+import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.LyricsSettingsStore
 import com.qishui.watch.state.WearLyricFontSize
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
@@ -123,12 +124,12 @@ private fun buildLyricHighlightText(
 ): AnnotatedString {
     val unlitColor = Color(0x62FFFFFF)
     val activeGlow = Shadow(
-        color = litColor.copy(alpha = 0.58f),
+        color = litColor.copy(alpha = 0.56f),
         offset = Offset.Zero,
-        blurRadius = 11f,
+        blurRadius = 10f,
     )
     val settledGlow = Shadow(
-        color = litColor.copy(alpha = 0.28f),
+        color = litColor.copy(alpha = 0.26f),
         offset = Offset.Zero,
         blurRadius = 6f,
     )
@@ -239,10 +240,10 @@ fun WearRippleLyricsPage(
     lyricsLoading: Boolean,
     isPlaying: Boolean,
     isPageActive: Boolean,
-    positionMs: Long,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
 ) {
+    val positionMs by PlaybackManager.positionMs.collectAsState()
     val settings by LyricsSettingsStore.state.collectAsState()
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
@@ -433,12 +434,12 @@ fun WearRippleLyricsPage(
                     )
                     val animAlpha by animateFloatAsState(
                         targetValue = targetAlpha,
-                        animationSpec = tween(durationMillis = 280),
+                        animationSpec = tween(durationMillis = 260),
                         label = "lrc_alpha_$index",
                     )
                     val animBlur by animateDpAsState(
                         targetValue = targetBlurDp,
-                        animationSpec = tween(durationMillis = 260),
+                        animationSpec = tween(durationMillis = 240),
                         label = "lrc_blur_$index",
                     )
                     val blurPx = with(density) { animBlur.toPx() }
@@ -522,9 +523,6 @@ fun WearRippleLyricsPage(
     }
 }
 
-/**
- * 1:1 复刻 lx-music-compose `WearLyricsSettingsScreen`（原生 SwitchButton + RadioButton + ListSubHeader）
- */
 @Composable
 fun LyricsSettingsScreen(
     onBack: () -> Unit,
@@ -588,6 +586,7 @@ fun LyricsSettingsScreen(
                     item {
                         WearM3SwitchRow(
                             label = "景深模糊",
+                            secondaryLabel = "关闭更省电更顺滑",
                             checked = settings.focusBlur,
                             onCheckedChange = { v -> LyricsSettingsStore.update { it.copy(focusBlur = v) } },
                             transformation = SurfaceTransformation(spec),

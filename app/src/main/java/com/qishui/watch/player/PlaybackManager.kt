@@ -67,7 +67,7 @@ data class PlaybackState(
     val isPlaying: Boolean = false,
     val isPreparing: Boolean = false,
     val isBuffering: Boolean = false,
-    val positionMs: Long = 0L,
+    val positionMs: Long = 0L, // 仅保留兼容字段；实时高频进度请订阅 PlaybackManager.positionMs
     val durationMs: Long = 0L,
     val audioInfo: PreparedAudio? = null,
     val realSampleRateHz: Int = 0,
@@ -92,6 +92,10 @@ object PlaybackManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
+
+    /** 高频进度独立流：仅进度环、歌词页与倍速页订阅，彻底杜绝主页面与列表页每秒 8 次无效重组卡顿！ */
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
     @Volatile
     var preferredQualityKey: String = "high"
@@ -153,7 +157,9 @@ object PlaybackManager {
             val ctrl = controller
             val activeId = _state.value.currentTrack?.id
             if (activeId != null && ctrl?.currentMediaItem?.mediaId == activeId) {
-                _state.update { it.copy(isPlaying = isPlaying) }
+                if (_state.value.isPlaying != isPlaying) {
+                    _state.update { it.copy(isPlaying = isPlaying) }
+                }
             }
         }
 
@@ -165,11 +171,9 @@ object PlaybackManager {
                 activeTrackEverReady = true
             }
             val dur = ctrl.duration.takeIf { it > 0L } ?: _state.value.durationMs
-            _state.update {
-                it.copy(
-                    isBuffering = playbackState == Player.STATE_BUFFERING,
-                    durationMs = dur,
-                )
+            val buffering = playbackState == Player.STATE_BUFFERING
+            if (_state.value.isBuffering != buffering || _state.value.durationMs != dur) {
+                _state.update { it.copy(isBuffering = buffering, durationMs = dur) }
             }
             if (playbackState == Player.STATE_ENDED) {
                 val timer = _state.value.sleepTimer
@@ -356,7 +360,6 @@ object PlaybackManager {
         loadAndPlayCurrent(candidateRank = 0, forceLxCandidate = false, resetFailoverState = true)
     }
 
-    /** 可视化换源页直接点选任意候选版本播放 */
     fun playSelectedLxAlternative(meta: LxTrackMeta) {
         val altTrack = TrackItem.fromLxMeta(meta)
         val cur = _state.value
@@ -423,6 +426,7 @@ object PlaybackManager {
         prepareJob?.cancel()
         lyricsJob?.cancel()
         controller?.pause()
+        _positionMs.value = 0L
         _state.update {
             it.copy(
                 isRoaming = true,
@@ -430,7 +434,6 @@ object PlaybackManager {
                 roamingFetching = true,
                 isPreparing = true,
                 isPlaying = false,
-                positionMs = 0L,
                 lastSkipDirection = 1f,
                 errorMsg = "",
             )
@@ -540,6 +543,7 @@ object PlaybackManager {
             } else {
                 if (ctrl.playbackState == Player.STATE_ENDED) {
                     ctrl.seekTo(0L)
+                    _positionMs.value = 0L
                 }
                 ctrl.play()
             }
@@ -604,30 +608,34 @@ object PlaybackManager {
         val maxDur = ctrl.duration.takeIf { it > 0L } ?: _state.value.durationMs
         val target = if (maxDur > 0L) positionMs.coerceIn(0L, maxDur) else positionMs.coerceAtLeast(0L)
         ctrl.seekTo(target)
-        _state.update { it.copy(positionMs = target) }
+        _positionMs.value = target
     }
 
     fun seekBy(deltaMs: Long) {
-        val curPos = controller?.currentPosition ?: _state.value.positionMs
+        val curPos = controller?.currentPosition ?: _positionMs.value
         seekTo((curPos + deltaMs).coerceAtLeast(0L))
     }
 
+    /**
+     * 高性能进度同步：仅更新独立的 `positionMs` Flow，绝不触碰 `PlaybackState`（除非时长或播放态真实变化）！
+     */
     fun syncPosition() {
         val ctrl = controller ?: return
-        val currentTrackId = _state.value.currentTrack?.id.orEmpty()
+        val cur = _state.value
+        val currentTrackId = cur.currentTrack?.id.orEmpty()
         if (currentTrackId.isBlank() || ctrl.currentMediaItem?.mediaId != currentTrackId) {
             return
         }
         val pos = ctrl.currentPosition.coerceAtLeast(0L)
-        val dur = ctrl.duration.takeIf { it > 0L } ?: _state.value.durationMs
-        _state.update {
-            it.copy(
-                positionMs = pos,
-                durationMs = dur,
-                isPlaying = ctrl.isPlaying,
-            )
+        if (_positionMs.value != pos) {
+            _positionMs.value = pos
         }
-        if (ctrl.isPlaying && pos >= 15_000L && prefetchedForTrackId != currentTrackId) {
+        val dur = ctrl.duration.takeIf { it > 0L } ?: cur.durationMs
+        val playing = ctrl.isPlaying
+        if (dur != cur.durationMs || playing != cur.isPlaying) {
+            _state.update { it.copy(durationMs = dur, isPlaying = playing) }
+        }
+        if (playing && pos >= 15_000L && prefetchedForTrackId != currentTrackId) {
             prefetchedForTrackId = currentTrackId
             triggerNextTrackPrefetch()
         }
@@ -661,6 +669,7 @@ object PlaybackManager {
         playedHistory.clear()
         controller?.stop()
         controller?.clearMediaItems()
+        _positionMs.value = 0L
         _state.value = PlaybackState(eqPreset = _state.value.eqPreset, playbackSpeed = _state.value.playbackSpeed)
     }
 
@@ -673,7 +682,7 @@ object PlaybackManager {
             PlayedMediaRecord(
                 mediaId = track.id,
                 durationSeconds = durSec,
-                playedMs = cur.positionMs.coerceAtLeast(0L),
+                playedMs = _positionMs.value.coerceAtLeast(0L),
             )
         )
         while (playedHistory.size > 30) {
@@ -769,6 +778,7 @@ object PlaybackManager {
         activeForceLxCandidate = forceLxCandidate
         prefetchedForTrackId = ""
         controller?.pause()
+        _positionMs.value = 0L
 
         val initialDurationMs = if (track.durationMs > 0L) track.durationMs else 0L
         _state.update {
@@ -776,7 +786,6 @@ object PlaybackManager {
                 isPlaying = false,
                 isPreparing = true,
                 isBuffering = false,
-                positionMs = 0L,
                 durationMs = initialDurationMs,
                 audioInfo = null,
                 realSampleRateHz = 0,
@@ -869,7 +878,6 @@ object PlaybackManager {
         forceLxCandidate: Boolean,
         failedSourceQualities: Set<String>,
     ): Pair<PreparedAudio, Int> {
-        // 手表本地存储音频直放（MediaStore / file://）
         if (track.id.startsWith(LOCAL_URI_PREFIX)) {
             val rawUri = track.id.removePrefix(LOCAL_URI_PREFIX)
             val ext = rawUri.substringAfterLast('.', "mp3").lowercase().take(5)

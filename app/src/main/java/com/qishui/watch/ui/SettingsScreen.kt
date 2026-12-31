@@ -241,8 +241,8 @@ fun SettingsScreen(
 
                     item {
                         WearM3SwitchRow(
-                            label = "32-bit 浮点渲染",
-                            secondaryLabel = if (floatPcmEnabled) "实验性 · 重启生效" else "纯净防静音 PCM",
+                            label = "32-bit 浮点直通 (实验)",
+                            secondaryLabel = if (floatPcmEnabled) "已开 · 更高动态范围" else "关闭 · 标准 PCM",
                             checked = floatPcmEnabled,
                             onCheckedChange = { next ->
                                 floatPcmEnabled = next
@@ -291,7 +291,7 @@ fun SettingsScreen(
                     item {
                         WearM3ListButton(
                             label = "歌词显示设置",
-                            secondaryLabel = "字号 · 景深模糊 · 对齐",
+                            secondaryLabel = "字号 · 逐字高亮 · 对齐",
                             onClick = onOpenLyricsSettings,
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
@@ -334,7 +334,7 @@ fun SettingsScreen(
 
                     item {
                         WearM3ListButton(
-                            label = "v0.9.1-lx-pure (32-bit)",
+                            label = "v0.9.2-smooth-polish (32-bit)",
                             secondaryLabel = "OkHttp直连 · 签名 $signShort",
                             onClick = {},
                             transformation = SurfaceTransformation(spec),
