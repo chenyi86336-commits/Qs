@@ -12,8 +12,11 @@ android {
         applicationId = "com.qishui.watch"
         minSdk = 30
         targetSdk = 34
-        versionCode = 18
-        versionName = "0.9.4-craft-polish"
+        versionCode = 19
+        versionName = "0.9.5-studio-coverflow"
+
+        // 仅保留中英文资源，裁剪数十种无关语言包显著瘦身
+        resourceConfigurations += listOf("zh", "zh-rCN", "en")
 
         // 强制仅打包 32 位 armeabi-v7a，杜绝 64 位库混入
         ndk {
@@ -66,7 +69,15 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/*.version",
+                "/META-INF/*.kotlin_module",
+                "/META-INF/LICENSE*",
+                "/META-INF/NOTICE*",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+            )
         }
     }
 }

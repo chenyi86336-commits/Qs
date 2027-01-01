@@ -29,24 +29,19 @@ class QishuiMediaService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        AudioFxController.init(this)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
+        // 快发极速起播缓冲策略：首包 380ms 即开播，断流恢复仅 850ms，手表切歌秒响
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                2000,
-                25000,
-                700,
-                1400,
-            )
+            .setBufferDurationsMs(1500, 22000, 380, 850)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        // 1:1 对齐 lx-music-compose 的 streamHttpFactory：
-        // 走 Android 原生网络栈（支持系统代理、HTTP/2、跨协议重定向、桌面 Chrome UA + Accept-Encoding: identity），
-        // 彻底替代 Rust ureq 转发落雪链接导致的 Cloudflare 522 / TLS 指纹拒访问题！
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36")
             .setDefaultRequestProperties(
@@ -55,13 +50,17 @@ class QishuiMediaService : MediaSessionService() {
                     "Accept-Encoding" to "identity",
                 )
             )
-            .setConnectTimeoutMs(12_000)
-            .setReadTimeoutMs(15_000)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(14_000)
             .setAllowCrossProtocolRedirects(true)
 
         val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
-
         val wantFloatPcm = AudioFxController.isFloatPcmEnabled(this)
+
+        val resampler = HighPrecisionResamplerProcessor()
+        val studioDsp = StudioDspAudioProcessor()
+        val rhythmTap = RhythmTapAudioProcessor()
+
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -71,22 +70,23 @@ class QishuiMediaService : MediaSessionService() {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(wantFloatPcm)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(resampler, studioDsp, rhythmTap))
                     .build()
             }
-        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+        }
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+            .setEnableDecoderFallback(true)
 
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
-            // 允许 Wear OS 在未连蓝牙耳机时直接走手表内置扬声器出声
             .setSuppressPlaybackOnUnsuitableOutput(false)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
-        underlyingPlayer = exoPlayer
 
-        // 永久禁用高危 AudioOffload，彻底消灭手表蓝牙/扬声器“进度条走但静音”黑洞
+        underlyingPlayer = exoPlayer
         disableAudioOffloadPermanently(exoPlayer)
 
         exoPlayer.addListener(object : Player.Listener {
@@ -136,11 +136,7 @@ class QishuiMediaService : MediaSessionService() {
             }
 
             override fun seekToPrevious() {
-                if (currentPosition > 5000L) {
-                    seekTo(0L)
-                } else {
-                    PlaybackManager.skipPrevious()
-                }
+                if (currentPosition > 5000L) seekTo(0L) else PlaybackManager.skipPrevious()
             }
 
             override fun seekToPreviousMediaItem() {
@@ -175,9 +171,7 @@ class QishuiMediaService : MediaSessionService() {
         }
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
-        return mediaSession
-    }
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
@@ -189,12 +183,12 @@ class QishuiMediaService : MediaSessionService() {
     override fun onDestroy() {
         PlaybackManager.clearServiceCallbacks()
         AudioFxController.release()
+        AudioVisualizerBus.reset()
         mediaSession?.run {
             player.release()
             release()
         }
         mediaSession = null
         underlyingPlayer = null
-        super.onDestroy()
     }
 }

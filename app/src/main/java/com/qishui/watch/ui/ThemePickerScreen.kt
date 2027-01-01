@@ -39,75 +39,33 @@ fun ThemePickerScreen(
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(modifier = Modifier.fillMaxSize()) {
             WearPageSurfaceBackdrop()
-
             ScreenScaffold(scrollState = listState) { contentPadding ->
                 TransformingLazyColumn(
-                    state = listState,
-                    contentPadding = contentPadding,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    state = listState, contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    item {
-                        ListHeader(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        ) {
-                            Text(text = "外观与背景")
-                        }
-                    }
+                    item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "外观与动效") } }
 
-                    item {
-                        WearM3SwitchRow(
-                            label = "封面动态取色",
-                            checked = appearance.coverColorsEnabled,
-                            onCheckedChange = { v -> AppearanceSettingsStore.update { it.copy(coverColorsEnabled = v) } },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                        )
-                    }
+                    item { WearM3ListSubHeader("视觉与交互", transformation = SurfaceTransformation(spec)) }
+                    item { WearM3SwitchRow("3D 封面流模式", appearance.coverFlowEnabled, { v -> AppearanceSettingsStore.update { it.copy(coverFlowEnabled = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("封面动态取色", appearance.coverColorsEnabled, { v -> AppearanceSettingsStore.update { it.copy(coverColorsEnabled = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("动态流体背景", appearance.fluidBackgroundEnabled, { v -> AppearanceSettingsStore.update { it.copy(fluidBackgroundEnabled = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("3D 立体翻转动画", appearance.flip3dAnimationEnabled, { v -> AppearanceSettingsStore.update { it.copy(flip3dAnimationEnabled = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("实时律动指示器", appearance.rhythmVisualizerEnabled, { v -> AppearanceSettingsStore.update { it.copy(rhythmVisualizerEnabled = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("Hi-Res 音质角标", appearance.hiResBadgeEnabled, { v -> AppearanceSettingsStore.update { it.copy(hiResBadgeEnabled = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("高清封面缓存", appearance.hdCoverCacheEnabled, { v -> AppearanceSettingsStore.update { it.copy(hdCoverCacheEnabled = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("全站共享背景", appearance.shareBackground, { v -> AppearanceSettingsStore.update { it.copy(shareBackground = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
 
-                    item {
-                        WearM3SwitchRow(
-                            label = "动态流体背景",
-                            checked = appearance.fluidBackgroundEnabled,
-                            onCheckedChange = { v -> AppearanceSettingsStore.update { it.copy(fluidBackgroundEnabled = v) } },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                        )
-                    }
+                    item { WearM3ListSubHeader("显示与省电", transformation = SurfaceTransformation(spec)) }
+                    item { WearM3SwitchRow("AOD 微光常亮", appearance.aodDimModeEnabled, { v -> AppearanceSettingsStore.update { it.copy(aodDimModeEnabled = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("省电模式", appearance.powerSaverEnabled, { v -> AppearanceSettingsStore.update { it.copy(powerSaverEnabled = v, aodDimModeEnabled = if (v) true else it.aodDimModeEnabled) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("顶栏电量", appearance.showBatteryPercent, { v -> AppearanceSettingsStore.update { it.copy(showBatteryPercent = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
 
-                    item {
-                        WearM3SwitchRow(
-                            label = "全站共享背景",
-                            checked = appearance.shareBackground,
-                            onCheckedChange = { v -> AppearanceSettingsStore.update { it.copy(shareBackground = v) } },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                        )
-                    }
-
-                    item {
-                        WearM3SwitchRow(
-                            label = "顶栏电量",
-                            checked = appearance.showBatteryPercent,
-                            onCheckedChange = { v -> AppearanceSettingsStore.update { it.copy(showBatteryPercent = v) } },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                        )
-                    }
-
-                    item { WearM3ListSubHeader(title = "预设配色", transformation = SurfaceTransformation(spec)) }
-
+                    item { WearM3ListSubHeader("预设配色", transformation = SurfaceTransformation(spec)) }
                     for (preset in ThemePreset.entries) {
                         item(key = "preset_${preset.id}") {
-                            WearM3RadioRow(
-                                label = preset.title,
-                                selected = selectedPreset == preset,
-                                onSelect = { onSelectPreset(preset) },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                            )
+                            WearM3RadioRow(preset.title, selectedPreset == preset, { onSelectPreset(preset) }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec))
                         }
                     }
                 }

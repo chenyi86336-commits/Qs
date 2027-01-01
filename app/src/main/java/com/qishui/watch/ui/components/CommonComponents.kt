@@ -108,9 +108,6 @@ import kotlinx.coroutines.launch
 
 val LocalSharedCoverBackdrop = compositionLocalOf<Bitmap?> { null }
 
-/**
- * 贴合圆屏弧度的弯曲 `TimeText`
- */
 @Composable
 fun WearCurvedTimeText(
     showBatteryPercent: Boolean = false,
@@ -126,9 +123,7 @@ fun WearCurvedTimeText(
     if (isRound) {
         val style = TimeTextDefaults.timeTextStyle(color = textColor)
         if (batteryText == null) {
-            TimeText(timeSource = timeSource, backgroundColor = bg) { time ->
-                timeTextCurvedText(time, style)
-            }
+            TimeText(timeSource = timeSource, backgroundColor = bg) { time -> timeTextCurvedText(time, style) }
         } else {
             TimeText(timeSource = timeSource, backgroundColor = bg) { time ->
                 timeTextCurvedText(time, style)
@@ -137,20 +132,14 @@ fun WearCurvedTimeText(
             }
         }
     } else {
-        Box(
-            modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
-            contentAlignment = Alignment.TopCenter,
-        ) {
+        Box(modifier = Modifier.fillMaxWidth().padding(top = 3.dp), contentAlignment = Alignment.TopCenter) {
             val time = timeSource.currentTime()
             Text(
                 text = if (batteryText == null) time else "$time · $batteryText",
                 style = MaterialTheme.typography.labelSmall,
                 color = textColor,
                 maxLines = 1,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(bg)
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 6.dp, vertical = 1.dp),
             )
         }
     }
@@ -165,18 +154,14 @@ private fun rememberWatchBatteryPercent(): Int? {
             if (intent == null) return
             val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-            if (level >= 0 && scale > 0) {
-                percent = ((level * 100f) / scale).roundToInt().coerceIn(0, 100)
-            }
+            if (level >= 0 && scale > 0) percent = ((level * 100f) / scale).roundToInt().coerceIn(0, 100)
         }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) = readIntent(intent)
         }
         val sticky = runCatching { context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
         readIntent(sticky)
-        onDispose {
-            runCatching { context.unregisterReceiver(receiver) }
-        }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
     return percent
 }
@@ -191,6 +176,56 @@ fun WearPageSurfaceBackdrop(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * 专用双段式顶部切换胶囊栏（彻底修复 TransformingLazyColumn 下滑时并排按钮被垂直压扁变形的 Bug！）：
+ * 固定 40dp 圆润高度、不施加非等比 SurfaceTransformation，上下滑动永远保持挺拔对称。
+ */
+@Composable
+fun WearSegmentedTabRow(
+    leftLabel: String,
+    rightLabel: String,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(RoundedCornerShape(50))
+            .background(scheme.surfaceContainerLow)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf(leftLabel, rightLabel).forEachIndexed { idx, label ->
+            val active = selectedIndex == idx
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(50))
+                    .background(if (active) scheme.primaryContainer else Color.Transparent)
+                    .clickable { onSelect(idx) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    color = if (active) scheme.primary else scheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Ripple / Wear OS MD3 Expressive 旗舰列表按钮（支持右侧 `>` 导航箭头与主题色图标槽）
+ */
 @Composable
 fun WearM3ListButton(
     label: String,
@@ -200,6 +235,7 @@ fun WearM3ListButton(
     highlighted: Boolean = false,
     destructive: Boolean = false,
     enabled: Boolean = true,
+    showChevron: Boolean = false,
     transformation: SurfaceTransformation? = null,
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
@@ -218,10 +254,19 @@ fun WearM3ListButton(
             secondaryContentColor = scheme.onPrimaryContainer.copy(alpha = 0.84f),
             iconColor = scheme.primary,
         )
-        else -> ButtonDefaults.filledTonalButtonColors()
+        else -> ButtonDefaults.filledTonalButtonColors(
+            containerColor = scheme.surfaceContainer,
+            contentColor = scheme.onSurface,
+            secondaryContentColor = scheme.onSurfaceVariant,
+            iconColor = scheme.primary,
+        )
     }
 
-    if (trailingContent == null) {
+    val effectiveTrailing: (@Composable () -> Unit)? = trailingContent ?: if (showChevron) {
+        { VectorChevronRightIcon(color = scheme.onSurfaceVariant.copy(alpha = 0.65f), size = 16.dp) }
+    } else null
+
+    if (effectiveTrailing == null) {
         FilledTonalButton(
             onClick = onClick,
             enabled = enabled,
@@ -230,26 +275,12 @@ fun WearM3ListButton(
             transformation = transformation,
             icon = leadingIcon?.let { iconSlot ->
                 {
-                    Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                        iconSlot()
-                    }
+                    Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) { iconSlot() }
                 }
             },
-            label = {
-                Text(
-                    text = label,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
+            label = { Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             secondaryLabel = secondaryLabel?.takeIf { it.isNotBlank() }?.let { sub ->
-                {
-                    Text(
-                        text = sub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                { Text(text = sub, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             },
         )
     } else {
@@ -258,32 +289,33 @@ fun WearM3ListButton(
             enabled = enabled,
             modifier = modifier.fillMaxWidth(),
             colors = colors,
+            contentPadding = PaddingValues(start = 12.dp, top = 9.dp, end = 10.dp, bottom = 9.dp),
             transformation = transformation,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (leadingIcon != null) {
-                    Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                        leadingIcon()
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) { leadingIcon() }
+                    Spacer(modifier = Modifier.width(9.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = label,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     if (!secondaryLabel.isNullOrBlank()) {
                         Text(
                             text = secondaryLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
+                            color = if (highlighted) scheme.onPrimaryContainer.copy(alpha = 0.80f) else scheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(6.dp))
-                trailingContent()
+                Spacer(modifier = Modifier.width(4.dp))
+                effectiveTrailing()
             }
         }
     }
@@ -327,19 +359,9 @@ fun WearTrackRow(
         colors = colors,
         contentPadding = PaddingValues(start = 8.dp, top = 6.dp, end = 14.dp, bottom = 6.dp),
         transformation = transformation,
-        icon = {
-            WearTrackCover(
-                bitmap = coverBmp,
-                size = 36.dp,
-                isCurrent = isCurrent,
-                isPlaying = isPlaying,
-            )
-        },
+        icon = { WearTrackCover(bitmap = coverBmp, size = 36.dp, isCurrent = isCurrent, isPlaying = isPlaying) },
         label = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = track.name,
                     fontWeight = if (isCurrent) FontWeight.SemiBold else null,
@@ -347,61 +369,25 @@ fun WearTrackRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .then(
-                            if (isCurrent) {
-                                Modifier.basicMarquee(
-                                    iterations = Int.MAX_VALUE,
-                                    initialDelayMillis = 1200,
-                                    repeatDelayMillis = 1800,
-                                )
-                            } else {
-                                Modifier
-                            }
-                        ),
+                        .then(if (isCurrent) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1200, repeatDelayMillis = 1800) else Modifier),
                 )
                 if (isOffline) {
-                    WearCompactBadge(
-                        label = "离线",
-                        containerColor = scheme.secondary,
-                        contentColor = scheme.onSecondary,
-                    )
-                } else if (track.isVip && !track.isLxTrack() && !track.id.startsWith("local_uri:")) {
-                    WearCompactBadge(
-                        label = "VIP",
-                        containerColor = scheme.surfaceContainerHigh,
-                        contentColor = scheme.primary,
-                    )
+                    WearCompactBadge("离线", scheme.secondary, scheme.onSecondary)
+                } else if (track.isVip && !track.isLxTrack() && !track.id.startsWith("local_uri:") && !track.id.startsWith("cue_track:")) {
+                    WearCompactBadge("VIP", scheme.surfaceContainerHigh, scheme.primary)
                 }
             }
         },
         secondaryLabel = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (isCurrent) {
-                    WearStatusDot(isPlaying = isPlaying)
-                }
-                if (!sourceBadge.isNullOrBlank()) {
-                    WearCompactBadge(
-                        label = sourceBadge,
-                        containerColor = scheme.secondaryContainer,
-                        contentColor = scheme.onSecondaryContainer,
-                    )
-                }
-                Text(
-                    text = artistText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (isCurrent) WearStatusDot(isPlaying = isPlaying)
+                if (!sourceBadge.isNullOrBlank()) WearCompactBadge(sourceBadge, scheme.secondaryContainer, scheme.onSecondaryContainer)
+                Text(text = artistText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },
     )
 }
 
-/**
- * 专用于多选下载 / 多选离线删除的 MD3 Expressive 可勾选曲目行
- */
 @Composable
 fun WearSelectableTrackRow(
     track: TrackItem,
@@ -416,14 +402,8 @@ fun WearSelectableTrackRow(
     val scheme = MaterialTheme.colorScheme
     val isDisabled = !disabledTag.isNullOrBlank()
     val colors = when {
-        selected && destructiveSelection -> ButtonDefaults.filledTonalButtonColors(
-            containerColor = scheme.errorContainer,
-            contentColor = scheme.onErrorContainer,
-        )
-        selected -> ButtonDefaults.filledTonalButtonColors(
-            containerColor = scheme.primaryContainer,
-            contentColor = scheme.onPrimaryContainer,
-        )
+        selected && destructiveSelection -> ButtonDefaults.filledTonalButtonColors(scheme.errorContainer, scheme.onErrorContainer)
+        selected -> ButtonDefaults.filledTonalButtonColors(scheme.primaryContainer, scheme.onPrimaryContainer)
         else -> ButtonDefaults.filledTonalButtonColors()
     }
 
@@ -435,10 +415,7 @@ fun WearSelectableTrackRow(
         contentPadding = PaddingValues(start = 10.dp, top = 7.dp, end = 12.dp, bottom = 7.dp),
         transformation = transformation,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val checkFill = when {
                 isDisabled -> scheme.surfaceContainerHigh
                 selected && destructiveSelection -> scheme.error
@@ -451,11 +428,7 @@ fun WearSelectableTrackRow(
                 else -> scheme.outline
             }
             Box(
-                modifier = Modifier
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(checkFill)
-                    .border(1.5.dp, checkBorder, CircleShape),
+                modifier = Modifier.size(20.dp).clip(CircleShape).background(checkFill).border(1.5.dp, checkBorder, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 if (selected || isDisabled) {
@@ -471,12 +444,7 @@ fun WearSelectableTrackRow(
             }
             Spacer(modifier = Modifier.width(9.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.name,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontWeight = if (selected) FontWeight.SemiBold else null,
-                )
+                Text(text = track.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (selected) FontWeight.SemiBold else null)
                 val sub = subtitleOverride ?: track.artist.ifBlank { "未知歌手" }
                 Text(
                     text = if (isDisabled) "$disabledTag · $sub" else sub,
@@ -507,34 +475,17 @@ fun WearTrackCover(
     val fallbackTint = if (isCurrent) scheme.primary else scheme.onSurfaceVariant
 
     Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(10.dp))
-            .background(fallbackBg),
+        modifier = modifier.size(size).clip(RoundedCornerShape(10.dp)).background(fallbackBg),
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap != null) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            Image(bitmap = bitmap.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         } else {
             VectorMusicNoteIcon(color = fallbackTint, size = 18.dp)
         }
         if (isCurrent) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.50f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (isPlaying) {
-                    WearEqualizerBars(color = scheme.primary)
-                } else {
-                    VectorPauseIcon(color = scheme.primary, size = 17.dp)
-                }
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.50f)), contentAlignment = Alignment.Center) {
+                if (isPlaying) WearEqualizerBars(color = scheme.primary) else VectorPauseIcon(color = scheme.primary, size = 17.dp)
             }
         }
     }
@@ -543,37 +494,12 @@ fun WearTrackCover(
 @Composable
 fun WearEqualizerBars(color: Color = MaterialTheme.colorScheme.primary) {
     val transition = rememberInfiniteTransition(label = "wear_eq_bars")
-    val bar1 by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse),
-        label = "eq_b1",
-    )
-    val bar2 by transition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 0.30f,
-        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
-        label = "eq_b2",
-    )
-    val bar3 by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.85f,
-        animationSpec = infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse),
-        label = "eq_b3",
-    )
-    Row(
-        modifier = Modifier.height(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
+    val bar1 by transition.animateFloat(0.35f, 0.95f, infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse), label = "eq_b1")
+    val bar2 by transition.animateFloat(0.92f, 0.30f, infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse), label = "eq_b2")
+    val bar3 by transition.animateFloat(0.45f, 0.85f, infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse), label = "eq_b3")
+    Row(modifier = Modifier.height(14.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
         listOf(bar1, bar2, bar3).forEach { fraction ->
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .fillMaxHeight(fraction.coerceIn(0.25f, 1f))
-                    .clip(RoundedCornerShape(1.5.dp))
-                    .background(color),
-            )
+            Box(modifier = Modifier.width(3.dp).fillMaxHeight(fraction.coerceIn(0.25f, 1f)).clip(RoundedCornerShape(1.5.dp)).background(color))
         }
     }
 }
@@ -582,16 +508,9 @@ fun WearEqualizerBars(color: Color = MaterialTheme.colorScheme.primary) {
 fun WearStatusDot(isPlaying: Boolean) {
     val accent = MaterialTheme.colorScheme.primary
     Box(
-        modifier = Modifier
-            .size(6.dp)
-            .clip(CircleShape)
-            .then(
-                if (isPlaying) {
-                    Modifier.background(accent)
-                } else {
-                    Modifier.border(1.2.dp, accent.copy(alpha = 0.85f), CircleShape)
-                },
-            ),
+        modifier = Modifier.size(6.dp).clip(CircleShape).then(
+            if (isPlaying) Modifier.background(accent) else Modifier.border(1.2.dp, accent.copy(alpha = 0.85f), CircleShape)
+        ),
     )
 }
 
@@ -608,10 +527,7 @@ fun WearCompactBadge(
         fontWeight = FontWeight.Medium,
         maxLines = 1,
         color = contentColor,
-        modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(containerColor)
-            .padding(horizontal = 4.dp),
+        modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(containerColor).padding(horizontal = 4.dp),
     )
 }
 
@@ -663,10 +579,7 @@ fun WearM3ListSubHeader(
     modifier: Modifier = Modifier,
     transformation: SurfaceTransformation? = null,
 ) {
-    ListSubHeader(
-        modifier = modifier.fillMaxWidth(),
-        transformation = transformation,
-    ) {
+    ListSubHeader(modifier = modifier.fillMaxWidth(), transformation = transformation) {
         Text(text = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -691,77 +604,29 @@ fun WearTextInputOverlay(
     fun pasteFromClipboard() {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
-        if (!clip.isNullOrBlank()) {
-            text = clip
-            pasteHint = "已粘贴"
-        } else {
-            pasteHint = "剪贴板为空"
-        }
+        if (!clip.isNullOrBlank()) { text = clip; pasteHint = "已粘贴" } else { pasteHint = "剪贴板为空" }
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(scheme.background)
-            .padding(horizontal = 16.dp, vertical = 26.dp),
+        modifier = Modifier.fillMaxSize().background(scheme.background).padding(horizontal = 16.dp, vertical = 26.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = scheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(scheme.surfaceContainerHigh)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                if (text.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant.copy(alpha = 0.70f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+        Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface, textAlign = TextAlign.Center, maxLines = 1)
+            Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(scheme.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 10.dp)) {
+                if (text.isEmpty()) Text(text = placeholder, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant.copy(alpha = 0.70f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 BasicTextField(
                     value = text,
                     onValueChange = { text = it },
                     singleLine = true,
-                    textStyle = TextStyle(
-                        color = scheme.onSurface,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
+                    textStyle = TextStyle(color = scheme.onSurface, fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
                     cursorBrush = SolidColor(scheme.primary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = {
-                        if (text.isNotBlank()) onConfirm(text.trim())
-                    }),
+                    keyboardActions = KeyboardActions(onDone = { if (text.isNotBlank()) onConfirm(text.trim()) }),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-
-            if (pasteHint.isNotBlank()) {
-                Text(
-                    text = pasteHint,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.primary,
-                    maxLines = 1,
-                )
-            }
-
+            if (pasteHint.isNotBlank()) Text(text = pasteHint, style = MaterialTheme.typography.labelSmall, color = scheme.primary, maxLines = 1)
             if (showPasteButton) {
                 FilledTonalButton(
                     onClick = ::pasteFromClipboard,
@@ -770,24 +635,9 @@ fun WearTextInputOverlay(
                     label = { Text("粘贴剪贴板", fontSize = 11.5.sp, maxLines = 1) },
                 )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                FilledTonalButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f).height(38.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    label = { Text("取消", fontSize = 12.sp, maxLines = 1) },
-                )
-                Button(
-                    onClick = { if (text.isNotBlank()) onConfirm(text.trim()) },
-                    enabled = text.isNotBlank(),
-                    modifier = Modifier.weight(1f).height(38.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    label = { Text(confirmLabel, fontSize = 12.sp, maxLines = 1) },
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilledTonalButton(onClick = onDismiss, modifier = Modifier.weight(1f).height(38.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), label = { Text("取消", fontSize = 12.sp, maxLines = 1) })
+                Button(onClick = { if (text.isNotBlank()) onConfirm(text.trim()) }, enabled = text.isNotBlank(), modifier = Modifier.weight(1f).height(38.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), label = { Text(confirmLabel, fontSize = 12.sp, maxLines = 1) })
             }
         }
     }
@@ -809,230 +659,71 @@ fun WearSwipeActionRow(
     val maxRevealPx = with(density) { actionWidthDp.toPx() }
     val offsetX = remember { Animatable(0f) }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp)),
-    ) {
+    Box(modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))) {
         if (offsetX.value < -4f) {
             Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(actionWidthDp)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(actionContainerColor)
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        scope.launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
-                        onAction()
-                    },
+                modifier = Modifier.align(Alignment.CenterEnd).width(actionWidthDp).height(48.dp).clip(RoundedCornerShape(24.dp)).background(actionContainerColor).clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    scope.launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
+                    onAction()
+                },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = actionLabel,
-                    color = actionContentColor,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
+                Text(text = actionLabel, color = actionContentColor, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
         }
-
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .pointerInput(maxRevealPx) {
-                    detectHorizontalDragGestures(
-                        onHorizontalDrag = { _, dragAmount ->
-                            val target = (offsetX.value + dragAmount).coerceIn(-maxRevealPx, 0f)
-                            scope.launch { offsetX.snapTo(target) }
-                        },
-                        onDragEnd = {
-                            scope.launch {
-                                if (offsetX.value < -maxRevealPx * 0.45f) {
-                                    offsetX.animateTo(-maxRevealPx, spring(stiffness = Spring.StiffnessMedium))
-                                } else {
-                                    offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
-                                }
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
-                        },
-                    )
-                },
-        ) {
-            content()
-        }
+            modifier = Modifier.fillMaxWidth().offset { IntOffset(offsetX.value.roundToInt(), 0) }.pointerInput(maxRevealPx) {
+                detectHorizontalDragGestures(
+                    onHorizontalDrag = { _, dragAmount ->
+                        val target = (offsetX.value + dragAmount).coerceIn(-maxRevealPx, 0f)
+                        scope.launch { offsetX.snapTo(target) }
+                    },
+                    onDragEnd = {
+                        scope.launch {
+                            if (offsetX.value < -maxRevealPx * 0.45f) offsetX.animateTo(-maxRevealPx, spring(stiffness = Spring.StiffnessMedium))
+                            else offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
+                        }
+                    },
+                    onDragCancel = { scope.launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) } },
+                )
+            },
+        ) { content() }
     }
 }
 
-// ============================================================
-// 零玻璃兼容层
-// ============================================================
-
+// 精简最小兼容桥接（供未改动的 QrLoginScreen / LxImportQrScreen 使用，未用项由 R8 自动裁剪）
 @Composable
-fun AmbientBackdropCanvas(
-    accentColor: Color = MaterialTheme.colorScheme.primary,
-    secondaryColor: Color = MaterialTheme.colorScheme.secondary,
-    intensity: Float = 0.0f,
-    modifier: Modifier = Modifier,
-) {
+fun AmbientBackdropCanvas(accentColor: Color = MaterialTheme.colorScheme.primary, secondaryColor: Color = MaterialTheme.colorScheme.secondary, intensity: Float = 0f, modifier: Modifier = Modifier) {
     WearPageSurfaceBackdrop(modifier = modifier)
 }
 
 @Composable
-fun ObsidianGlassCard(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    cornerRadius: Dp = 24.dp,
-    highlighted: Boolean = false,
-    accentGlow: Color = MaterialTheme.colorScheme.primary,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-    content: @Composable ColumnScope.() -> Unit,
-) {
+fun ObsidianGlassCard(onClick: () -> Unit, modifier: Modifier = Modifier, cornerRadius: Dp = 24.dp, highlighted: Boolean = false, accentGlow: Color = MaterialTheme.colorScheme.primary, contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp), content: @Composable ColumnScope.() -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val haptic = LocalHapticFeedback.current
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.97f else 1f,
-        animationSpec = spring(dampingRatio = 0.70f, stiffness = 700f),
-        label = "solid_card_scale",
-    )
-    val shape = RoundedCornerShape(cornerRadius)
-    val bgColor = when {
-        highlighted -> scheme.primaryContainer
-        isPressed -> scheme.surfaceContainerHigh
-        else -> scheme.surfaceContainer
-    }
-
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
-            .background(bgColor)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                },
-            )
-            .padding(contentPadding),
+        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(cornerRadius)).background(if (highlighted) scheme.primaryContainer else scheme.surfaceContainer).clickable(onClick = onClick).padding(contentPadding),
         content = content,
     )
 }
 
 @Composable
-fun SectionLabelRow(
-    title: String,
-    trailing: String = "",
-    accentColor: Color = MaterialTheme.colorScheme.primary,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 5.dp, bottom = 1.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-        if (trailing.isNotBlank()) {
-            Text(
-                text = trailing,
-                style = MaterialTheme.typography.labelSmall,
-                color = accentColor,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-fun platformBrandColor(platformCode: String): Color {
-    return when (platformCode.trim().lowercase()) {
-        "tx" -> Color(0xFF7AD6A8)
-        "wy" -> Color(0xFFE08B95)
-        "kw" -> Color(0xFFD9BF82)
-        "kg" -> Color(0xFF82B8E0)
-        "mg" -> Color(0xFFC299DB)
-        "soda" -> Color(0xFF8FD6BE)
-        else -> Color(0xFFA7B6CB)
-    }
+fun QishuiLoadingRing(modifier: Modifier = Modifier, size: Dp = 24.dp, strokeWidth: Dp = 3.dp, color: Color = MaterialTheme.colorScheme.primary, trackColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    CircularProgressIndicator(modifier = modifier.size(size), strokeWidth = strokeWidth)
 }
 
 @Composable
-fun PlatformColorBadge(platformCode: String, label: String) {
-    val tint = platformBrandColor(platformCode)
-    WearCompactBadge(label = label, containerColor = tint.copy(alpha = 0.20f), contentColor = tint)
-}
-
-@Composable
-fun QishuiLoadingRing(
-    modifier: Modifier = Modifier,
-    size: Dp = 24.dp,
-    strokeWidth: Dp = 3.dp,
-    color: Color = MaterialTheme.colorScheme.primary,
-    trackColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
-) {
-    CircularProgressIndicator(
-        modifier = modifier.size(size),
-        strokeWidth = strokeWidth,
-    )
-}
-
-@Composable
-fun AccentBadge(
-    label: String,
-    containerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
-    contentColor: Color = MaterialTheme.colorScheme.onSecondaryContainer,
-) {
+fun AccentBadge(label: String, containerColor: Color = MaterialTheme.colorScheme.secondaryContainer, contentColor: Color = MaterialTheme.colorScheme.onSecondaryContainer) {
     WearCompactBadge(label = label, containerColor = containerColor, contentColor = contentColor)
 }
 
 @Composable
-fun CoverThumbnail(
-    bitmap: Bitmap?,
-    fallbackText: String = "♪",
-    size: Dp = 36.dp,
-    cornerRadius: Dp = 10.dp,
-    isPlayingOverlay: Boolean = false,
-) {
-    WearTrackCover(bitmap = bitmap, size = size, isCurrent = isPlayingOverlay, isPlaying = isPlayingOverlay)
-}
-
-@Composable
-fun MiniEqualizerBars(
-    isPlaying: Boolean,
-    color: Color = MaterialTheme.colorScheme.primary,
-    width: Dp = 14.dp,
-    height: Dp = 12.dp,
-) {
+fun MiniEqualizerBars(isPlaying: Boolean, color: Color = MaterialTheme.colorScheme.primary, width: Dp = 14.dp, height: Dp = 12.dp) {
     val phase = if (isPlaying) {
         val transition = rememberInfiniteTransition(label = "mini_eq")
-        val value by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(tween(1050, easing = LinearEasing), RepeatMode.Restart),
-            label = "mini_eq_phase",
-        )
+        val value by transition.animateFloat(0f, (2.0 * PI).toFloat(), infiniteRepeatable(tween(1050, easing = LinearEasing), RepeatMode.Restart), label = "mini_eq_phase")
         value
-    } else {
-        0f
-    }
-
+    } else 0f
     Canvas(modifier = Modifier.size(width = width, height = height)) {
         val barCount = 3
         val gap = size.width * 0.14f
@@ -1041,79 +732,49 @@ fun MiniEqualizerBars(
         for (i in 0 until barCount) {
             val amp = if (isPlaying) 0.28f + 0.72f * abs(sin(phase + phases[i])) else 0.28f + 0.14f * i
             val barH = size.height * amp
-            val x = i * (barW + gap)
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(x, size.height - barH),
-                size = Size(barW, barH),
-                cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-            )
+            drawRoundRect(color = color, topLeft = Offset(i * (barW + gap), size.height - barH), size = Size(barW, barH), cornerRadius = CornerRadius(barW / 2f, barW / 2f))
         }
     }
-}
-
-@Composable
-fun NowPlayingMiniCard(
-    track: TrackItem,
-    isPlaying: Boolean,
-    isPreparing: Boolean,
-    isRoaming: Boolean,
-    onOpenPlayer: () -> Unit,
-    onTogglePlayPause: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    WearTrackRow(
-        track = track,
-        onClick = onOpenPlayer,
-        isCurrent = true,
-        isPlaying = isPlaying,
-        sourceBadge = if (isRoaming) "漫游" else if (track.isLxTrack()) track.sourcePlatform.uppercase() else null,
-        modifier = modifier,
-    )
 }
 
 fun formatMillis(ms: Long): String {
     if (ms <= 0L) return "0:00"
     val totalSec = ms / 1000L
-    val mins = totalSec / 60L
-    val secs = totalSec % 60L
-    return "%d:%02d".format(mins, secs)
+    return "%d:%02d".format(totalSec / 60L, totalSec % 60L)
 }
 
-fun formatTrackDuration(durationMs: Long): String {
-    if (durationMs <= 0L) return ""
-    return formatMillis(durationMs)
-}
+fun formatTrackDuration(durationMs: Long): String = if (durationMs <= 0L) "" else formatMillis(durationMs)
 
 // ============================================================
-// Google Material Symbols Rounded 24×24 旗舰级高精矢量图标库（零冗余依赖，统一光学圆角）
+// Google Material Symbols Rounded 24×24 全站高精矢量图标库（含 Ripple 级专属彩色图标）
 // ============================================================
 
 private object MaterialSymbolVectors {
-    private fun vec(name: String, pathData: String): ImageVector {
-        return ImageVector.Builder(
-            name = name,
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).addPath(
-            pathData = PathParser().parsePathString(pathData).toNodes(),
-            fill = SolidColor(Color.White),
-        ).build()
-    }
+    private fun vec(name: String, pathData: String): ImageVector = ImageVector.Builder(
+        name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f,
+    ).addPath(pathData = PathParser().parsePathString(pathData).toNodes(), fill = SolidColor(Color.White)).build()
 
     val Plus by lazy { vec("Plus", "M11 13H5q-.425 0-.712-.288T4 12t.288-.712T5 11h6V5q0-.425.288-.712T12 4t.713.288T13 5v6h6q.425 0 .713.288T20 12t-.288.713T19 13h-6v6q0 .425-.288.713T12 20t-.712-.288T11 19z") }
     val MusicNote by lazy { vec("MusicNote", "M10 21q-1.65 0-2.825-1.175T6 17t1.175-2.825T10 13q.575 0 1.063.138t.937.412V4q0-.425.288-.712T13 3h4q.425 0 .713.288T18 4v2q0 .425-.288.713T17 7h-3v10q0 1.65-1.175 2.825T10 21") }
     val Search by lazy { vec("Search", "M9.5 16q-2.725 0-4.612-1.888T3 9.5t1.888-4.612T9.5 3t4.613 1.888T16 9.5q0 1.1-.35 2.075T14.7 13.3l5.6 5.6q.275.275.275.7t-.275.7t-.7.275t-.7-.275l-5.6-5.6q-.75.6-1.725.95T9.5 16m0-2q1.875 0 3.188-1.312T14 9.5t-1.312-3.187T9.5 5T6.313 6.313T5 9.5t1.313 3.188T9.5 14") }
-    val Playlist by lazy { vec("Playlist", "M4 10q-.425 0-.712-.288T3 9t.288-.712T4 8h10q.425 0 .713.288T15 9t-.288.713T14 10zm0-4q-.425 0-.712-.288T3 5t.288-.712T4 4h10q.425 0 .713.288T15 5t-.288.713T14 6zm0 8q-.425 0-.712-.288T3 13t.288-.712T4 12h6q.425 0 .713.288T11 13t-.288.713T10 14zm11 6q-1.25 0-2.125-.875T12 17t.875-2.125T15 14q.3 0 .563.063t.437.187V9q0-.425.288-.712T17 8h3q.425 0 .713.288T21 9t-.288.713T20 10h-2v7q0 1.25-.875 2.125T15 20") }
+    val LibraryMusic by lazy { vec("LibraryMusic", "M8 18q-.825 0-1.412-.587T6 16V4q0-.825.588-1.412T8 2h12q.825 0 1.413.588T22 4v12q0 .825-.587 1.413T20 18zm-4 4q-.825 0-1.412-.587T2 20V6h2v14h14v2zm9.5-7q1.05 0 1.775-.725T16 12.5V7h3V5h-4v5.5q-.325-.25-.7-.375T13.5 10q-1.05 0-1.775.725T11 12.5t.725 1.775T13.5 15") }
     val Queue by lazy { vec("Queue", "M4 10q-.425 0-.712-.288T3 9t.288-.712T4 8h12q.425 0 .713.288T17 9t-.288.713T16 10zm0-4q-.425 0-.712-.288T3 5t.288-.712T4 4h12q.425 0 .713.288T17 5t-.288.713T16 6zm0 8q-.425 0-.712-.288T3 13t.288-.712T4 12h8q.425 0 .713.288T13 13t-.288.713T12 14zm11 5.125v-5.25q0-.35.3-.525t.625.025l4.15 2.625q.3.2.3.5t-.3.5l-4.15 2.625q-.325.2-.625.025t-.3-.525") }
     val Radio by lazy { vec("Radio", "M12 14q-.825 0-1.412-.587T10 12t.588-1.412T12 10t1.413.588T14 12t-.587 1.413T12 14m-4.25 4.25q-.275.275-.7.275t-.7-.275Q5.1 17 4.425 15.425T3.75 12t.675-3.425T6.35 5.75q.275-.275.7-.275t.7.275t.275.7t-.275.7q-.95.95-1.475 2.188T5.75 12t.525 2.663T7.75 16.85q.275.275.275.7t-.275.7m8.5 0q-.275-.275-.275-.7t.275-.7q.95-.95 1.475-2.187T18.25 12t-.525-2.662T16.25 7.15q-.275-.275-.275-.7t.275-.7t.7-.275t.7.275q1.25 1.25 1.925 2.825T20.25 12t-.675 3.425T17.65 18.25q-.275.275-.7.275t-.7-.275m-6.375-2.125q-.3-.275-.3-.7t.275-.7q.55-.55.85-1.263T11 12t-.3-1.462t-.85-1.263q-.275-.275-.275-.7t.3-.7t.7-.275t.7.3q.85.85 1.288 1.963T13 12t-.437 2.138T11.275 16.1q-.275.3-.7.3t-.7-.275") }
     val Download by lazy { vec("Download", "M12 15.575q-.2 0-.375-.062T11.3 15.3l-3.6-3.6q-.3-.3-.288-.7t.288-.7q.3-.3.713-.312t.712.287L11 12.15V5q0-.425.288-.712T12 4t.713.288T13 5v7.15l1.875-1.875q.3-.3.713-.288t.712.313q.275.3.288.7t-.288.7l-3.6 3.6q-.15.15-.325.213t-.375.062M6 20q-.825 0-1.412-.587T4 18v-2q0-.425.288-.712T5 15t.713.288T6 16v2h12v-2q0-.425.288-.712T19 15t.713.288T20 16v2q0 .825-.587 1.413T18 20z") }
     val Check by lazy { vec("Check", "M9.55 15.15l8.475-8.475q.3-.3.7-.3t.7.3t.3.713t-.3.712l-9.175 9.2q-.3.3-.7.3t-.7-.3L4.55 13q-.3-.3-.288-.712t.313-.713t.713-.3t.712.3z") }
     val Checklist by lazy { vec("Checklist", "M5.55 19l-2.8-2.8q-.275-.275-.275-.7t.275-.7t.7-.275t.7.275l1.4 1.4l3.55-3.55q.275-.275.7-.275t.7.275t.275.7t-.275.7zm0-8L2.75 8.2q-.275-.275-.275-.7t.275-.7t.7-.275t.7.275l1.4 1.4l3.55-3.55q.275-.275.7-.275t.7.275t.275.7t-.275.7zM14 17q-.425 0-.712-.288T13 16t.288-.712T14 15h6q.425 0 .713.288T21 16t-.288.713T20 17zm0-8q-.425 0-.712-.288T13 8t.288-.712T14 7h6q.425 0 .713.288T21 8t-.288.713T20 9z") }
     val Settings by lazy { vec("Settings", "M10.825 22q-.675 0-1.162-.45t-.588-1.1L8.85 18.8q-.325-.125-.612-.3t-.563-.375l-1.55.65q-.625.275-1.25.05t-.975-.8l-1.175-2.05q-.35-.575-.2-1.225t.675-1.075l1.325-1Q4.5 12.5 4.5 12.337v-.675q0-.162.025-.337l-1.325-1Q2.675 9.9 2.525 9.25t.2-1.225L3.9 5.975q.35-.575.975-.8t1.25.05l1.55.65q.275-.2.575-.375t.6-.3l.225-1.65q.1-.65.588-1.1T10.825 2h2.35q.675 0 1.163.45t.587 1.1l.225 1.65q.325.125.613.3t.562.375l1.55-.65q.625-.275 1.25-.05t.975.8l1.175 2.05q.35.575.2 1.225t-.675 1.075l-1.325 1q.025.175.025.338v.674q0 .163-.05.338l1.325 1q.525.425.675 1.075t-.2 1.225l-1.2 2.05q-.35.575-.975.8t-1.25-.05l-1.5-.65q-.275.2-.575.375t-.6.3l-.225 1.65q-.1.65-.587 1.1t-1.163.45zm1.225-6.5q1.45 0 2.475-1.025T15.55 12t-1.025-2.475T12.05 8.5q-1.475 0-2.488 1.025T8.55 12t1.013 2.475T12.05 15.5") }
-    val Tune by lazy { vec("Tune", "M4 18q-.425 0-.712-.288T3 17t.288-.712T4 16h5q.425 0 .713.288T10 17t-.288.713T9 18zm11 0q-.425 0-.712-.288T14 17t.288-.712T15 16h5q.425 0 .713.288T21 17t-.288.713T20 18zm-3 2q-.425 0-.712-.288T11 19v-4q0-.425.288-.712T12 14t.713.288T13 15v4q0 .425-.288.713T12 20m-8-7q-.425 0-.712-.288T3 12t.288-.712T4 11h1q.425 0 .713.288T6 12t-.288.713T5 13zm7 0q-.425 0-.712-.288T11 12t.288-.712T12 11h8q.425 0 .713.288T21 12t-.288.713T20 13zm-3 2q-.425 0-.712-.288T7 14v-4q0-.425.288-.712T8 9t.713.288T9 10v4q0 .425-.288.713T8 15M4 8q-.425 0-.712-.288T3 7t.288-.712T4 6h9q.425 0 .713.288T14 7t-.288.713T13 8zm15 0q-.425 0-.712-.288T18 7t.288-.712T19 6h1q.425 0 .713.288T21 7t-.288.713T20 8zm-3 2q-.425 0-.712-.288T15 9V5q0-.425.288-.712T16 4t.713.288T17 5v4q0 .425-.288.713T16 10") }
+    val Equalizer by lazy { vec("Equalizer", "M4 20v-7q0-.425.288-.712T5 12h2q.425 0 .713.288T8 13v7zm6 0V5q0-.425.288-.712T11 4h2q.425 0 .713.288T14 5v15zm6 0v-10q0-.425.288-.712T17 9h2q.425 0 .713.288T20 10v10z") }
+    val HqBadge by lazy { vec("HqBadge", "M5 20q-.825 0-1.412-.587T3 18V6q0-.825.588-1.412T5 4h14q.825 0 1.413.588T21 6v12q0 .825-.587 1.413T19 20zm1.5-5h1.25v-2h2v2H11V9H9.75v2.5h-2V9H6.5zm7.5 0h.75v1h1.5v-1h.75q.425 0 .713-.288T18 14v-4q0-.425-.288-.712T17 9h-3q-.425 0-.712.288T13 10v4q0 .425.288.713T14 15m.5-1.5v-3h2v3z") }
+    val Sparkles by lazy { vec("Sparkles", "M10 19l-2.15-4.85L3 12l4.85-2.15L10 5l2.15 4.85L17 12l-4.85 2.15zm8 2l-1.05-2.45L14.5 17.5l2.45-1.05L18 14l1.05 2.45l2.45 1.05l-2.45 1.05zm0-12l-1.05-2.45L14.5 5.5l2.45-1.05L18 2l1.05 2.45l2.45 1.05l-2.45 1.05z") }
+    val Blur by lazy { vec("Blur", "M12 14q-.825 0-1.412-.587T10 12t.588-1.412T12 10t1.413.588T14 12t-.587 1.413T12 14m0-6q-.625 0-1.062-.437T10.5 6.5t.438-1.062T12 5t1.063.438T13.5 6.5t-.437 1.063T12 8m0 11q-.625 0-1.062-.437T10.5 17.5t.438-1.062T12 16t1.063.438t.437 1.062t-.437 1.063T12 19m-5.5-5.5q-.625 0-1.062-.437T5 12t.438-1.062T6.5 10.5t1.063.438T8 12t-.437 1.063T6.5 13.5m11 0q-.625 0-1.062-.437T16 12t.438-1.062t1.062-.438t1.063.438T19 12t-.437 1.063T17.5 13.5m-9.5-4q-.425 0-.712-.288T7 8.5t.288-.712T8 7.5t.713.288T9 8.5t-.288.713T8 9.5m8 0q-.425 0-.712-.288T15 8.5t.288-.712T16 7.5t.713.288T17 8.5t-.288.713T16 9.5m-8 7q-.425 0-.712-.288T7 15.5t.288-.712T8 14.5t.713.288T9 15.5t-.288.713T8 16.5m8 0q-.425 0-.712-.288T15 15.5t.288-.712T16 14.5t.713.288T17 15.5t-.288.713T16 16.5") }
+    val Flip3d by lazy { vec("Flip3d", "M15 20q-2.5 0-4.25-1.75T9 14t1.75-4.25T15 8t4.25 1.75T21 14t-1.75 4.25T15 20m0-2q1.65 0 2.825-1.175T19 14t-1.175-2.825T15 10t-2.825 1.175T11 14t1.175 2.825T15 18M7.5 16.75q-1.575-.75-2.537-2.212T4 11.25q0-2.5 1.75-4.25T10 5.25q1.825 0 3.288.963T15.5 8.75h-2.325q-.55-.725-1.375-1.112T10 7.25q-1.65 0-2.825 1.175T6 11.25q0 .975.388 1.8t1.112 1.375z") }
+    val FontBox by lazy { vec("FontBox", "M5 21q-.825 0-1.412-.587T3 19V5q0-.825.588-1.412T5 3h14q.825 0 1.413.588T21 5v14q0 .825-.587 1.413T19 21zm2.95-4h1.7l.9-2.4h2.9l.9 2.4h1.7L12.9 7h-1.8zm3.15-3.8l.9-2.5l.9 2.5z") }
+    val Photo by lazy { vec("Photo", "M5 21q-.825 0-1.412-.587T3 19V5q0-.825.588-1.412T5 3h14q.825 0 1.413.588T21 5v14q0 .825-.587 1.413T19 21zm1-4h12l-3.75-5l-3 4L9 13z") }
+    val Moon by lazy { vec("Moon", "M12 21q-3.75 0-6.375-2.625T3 12t2.625-6.375T12 3q.35 0 .688.025t.662.075q-1.025.725-1.638 1.888T11.1 7.5q0 2.25 1.575 3.825T16.5 12.9q1.375 0 2.525-.613T20.9 10.65q.05.325.075.662T21 12q0 3.75-2.625 6.375T12 21") }
+    val BatterySaver by lazy { vec("BatterySaver", "M8 22q-.425 0-.712-.288T7 21V5q0-.425.288-.712T8 4h2V2h4v2h2q.425 0 .713.288T17 5v16q0 .425-.288.713T16 22zm3.5-4l3.5-6h-2.5V8L9 14h2.5z") }
+    val ListView by lazy { vec("ListView", "M4 18q-.425 0-.712-.288T3 17t.288-.712T4 16h16q.425 0 .713.288T21 17t-.288.713T20 18zm0-5q-.425 0-.712-.288T3 12t.288-.712T4 11h16q.425 0 .713.288T21 12t-.288.713T20 13zm0-5q-.425 0-.712-.288T3 7t.288-.712T4 6h16q.425 0 .713.288T21 7t-.288.713T20 8z") }
+    val CoverFlow by lazy { vec("CoverFlow", "M7 19q-.825 0-1.412-.587T5 17V7q0-.825.588-1.412T7 5h10q.825 0 1.413.588T19 7v10q0 .825-.587 1.413T17 19zM2 17V7h2v10zm18 0V7h2v10z") }
     val Folder by lazy { vec("Folder", "M4 20q-.825 0-1.412-.587T2 18V6q0-.825.588-1.412T4 4h5.175q.4 0 .763.15t.637.425L12 6h8q.825 0 1.413.588T22 8v10q0 .825-.587 1.413T20 20z") }
     val FileJs by lazy { vec("FileJs", "M6 22q-.825 0-1.412-.587T4 20V4q0-.825.588-1.412T6 2h7.175q.4 0 .763.15t.637.425l4.85 4.85q.275.275.425.638t.15.762V20q0 .825-.587 1.413T18 22zm7-14h5l-5-5zm-4 9h6q.425 0 .713-.288T16 16t-.288-.712T15 15H9q-.425 0-.712.288T8 16t.288.713T9 17m0-4h6q.425 0 .713-.288T16 12t-.288-.712T15 11H9q-.425 0-.712.288T8 12t.288.713T9 13") }
     val Plugin by lazy { vec("Plugin", "M11 20.5q-.425 0-.712-.288T10 19.5V17q-1.725-.35-2.862-1.713T6 12V9q0-.825.588-1.412T8 7V4q0-.425.288-.712T9 3t.713.288T10 4v3h4V4q0-.425.288-.712T15 3t.713.288T16 4v3q.825 0 1.413.588T18 9v3q0 1.925-1.137 3.288T14 17v2.5q0 .425-.288.713T13 20.5z") }
@@ -1155,25 +816,31 @@ private object MaterialSymbolVectors {
 
 @Composable
 private fun SymbolIcon(vector: ImageVector, color: Color, size: Dp) {
-    Icon(
-        imageVector = vector,
-        contentDescription = null,
-        tint = color,
-        modifier = Modifier.size(size),
-    )
+    Icon(imageVector = vector, contentDescription = null, tint = color, modifier = Modifier.size(size))
 }
 
 @Composable fun VectorPlusIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Plus, color, size)
 @Composable fun VectorMusicNoteIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.MusicNote, color, size)
 @Composable fun VectorSearchIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Search, color, size)
-@Composable fun VectorPlaylistIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Playlist, color, size)
+@Composable fun VectorPlaylistIcon(color: Color, size: Dp = 19.dp) = SymbolIcon(MaterialSymbolVectors.LibraryMusic, color, size)
 @Composable fun VectorQueueIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Queue, color, size)
 @Composable fun VectorRadioIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Radio, color, size)
 @Composable fun VectorDownloadIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Download, color, size)
 @Composable fun VectorCheckIcon(color: Color, size: Dp = 16.dp) = SymbolIcon(MaterialSymbolVectors.Check, color, size)
 @Composable fun VectorChecklistIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Checklist, color, size)
 @Composable fun VectorSettingsIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Settings, color, size)
-@Composable fun VectorTuneIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Tune, color, size)
+@Composable fun VectorTuneIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Equalizer, color, size)
+@Composable fun VectorHqBadgeIcon(color: Color, size: Dp = 19.dp) = SymbolIcon(MaterialSymbolVectors.HqBadge, color, size)
+@Composable fun VectorSparklesIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Sparkles, color, size)
+@Composable fun VectorBlurIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Blur, color, size)
+@Composable fun VectorFlip3dIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Flip3d, color, size)
+@Composable fun VectorFontIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.FontBox, color, size)
+@Composable fun VectorPhotoIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Photo, color, size)
+@Composable fun VectorMoonIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Moon, color, size)
+@Composable fun VectorBatterySaverIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.BatterySaver, color, size)
+@Composable fun VectorListViewIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.ListView, color, size)
+@Composable fun VectorCoverFlowIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.CoverFlow, color, size)
+@Composable fun VectorStatsIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Equalizer, color, size)
 @Composable fun VectorFolderIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Folder, color, size)
 @Composable fun VectorFileJsIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.FileJs, color, size)
 @Composable fun VectorPluginIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Plugin, color, size)

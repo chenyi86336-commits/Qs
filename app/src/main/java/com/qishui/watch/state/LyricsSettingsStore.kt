@@ -6,9 +6,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 enum class WearLyricFontSize(val id: String, val label: String, val mainSp: Float, val activeSp: Float) {
-    SMALL("small", "小号 (显示更多行)", 13.5f, 16f),
-    MEDIUM("medium", "标准 (推荐)", 15f, 17.5f),
-    LARGE("large", "大号 (大字聚焦)", 17f, 20f);
+    SMALL("small", "小号", 13.5f, 16f),
+    MEDIUM("medium", "标准", 15f, 17.5f),
+    LARGE("large", "大号", 17f, 20f);
 
     companion object {
         fun fromId(id: String?): WearLyricFontSize = entries.firstOrNull { it.id == id } ?: MEDIUM
@@ -18,7 +18,8 @@ enum class WearLyricFontSize(val id: String, val label: String, val mainSp: Floa
 data class WearLyricsSettings(
     val wordHighlight: Boolean = true,
     val sweepStyle: Boolean = true,
-    val focusBlur: Boolean = false, // 默认关闭逐行 GPU 离屏模糊，保证手表 60fps 丝滑滚动；可在歌词设置中手动开启
+    val focusBlur: Boolean = false,
+    val edgeFade: Boolean = true,
     val tapToSeek: Boolean = true,
     val centerAlign: Boolean = true,
     val fontSize: WearLyricFontSize = WearLyricFontSize.MEDIUM,
@@ -29,6 +30,7 @@ object LyricsSettingsStore {
     private const val KEY_WORD_HL = "word_hl"
     private const val KEY_SWEEP = "sweep_style"
     private const val KEY_BLUR = "focus_blur_v2"
+    private const val KEY_EDGE_FADE = "edge_fade"
     private const val KEY_TAP_SEEK = "tap_seek"
     private const val KEY_CENTER = "center_align"
     private const val KEY_FONT = "font_size"
@@ -48,6 +50,7 @@ object LyricsSettingsStore {
             wordHighlight = p.getBoolean(KEY_WORD_HL, true),
             sweepStyle = p.getBoolean(KEY_SWEEP, true),
             focusBlur = p.getBoolean(KEY_BLUR, false),
+            edgeFade = p.getBoolean(KEY_EDGE_FADE, true),
             tapToSeek = p.getBoolean(KEY_TAP_SEEK, true),
             centerAlign = p.getBoolean(KEY_CENTER, true),
             fontSize = WearLyricFontSize.fromId(p.getString(KEY_FONT, WearLyricFontSize.MEDIUM.id)),
@@ -62,6 +65,7 @@ object LyricsSettingsStore {
             .putBoolean(KEY_WORD_HL, next.wordHighlight)
             .putBoolean(KEY_SWEEP, next.sweepStyle)
             .putBoolean(KEY_BLUR, next.focusBlur)
+            .putBoolean(KEY_EDGE_FADE, next.edgeFade)
             .putBoolean(KEY_TAP_SEEK, next.tapToSeek)
             .putBoolean(KEY_CENTER, next.centerAlign)
             .putString(KEY_FONT, next.fontSize.id)

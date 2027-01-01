@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -48,6 +49,7 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.TrackItem
+import com.qishui.watch.player.CueSheetParser
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.ui.components.VectorPlayIcon
 import com.qishui.watch.ui.components.VectorRefreshIcon
@@ -55,43 +57,31 @@ import com.qishui.watch.ui.components.VectorWaveformIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListButton
 import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
+import com.qishui.watch.ui.components.WearSegmentedTabRow
 import com.qishui.watch.ui.components.WearTrackRow
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private fun requiredAudioPermission(): String {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        Manifest.permission.READ_MEDIA_AUDIO
-    } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
-    }
-}
+private fun requiredAudioPermission(): String =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.READ_MEDIA_AUDIO
+    else Manifest.permission.READ_EXTERNAL_STORAGE
 
 private fun hasLocalAudioPermission(context: Context): Boolean {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
-        return true
-    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) return true
     return ContextCompat.checkSelfPermission(context, requiredAudioPermission()) == PackageManager.PERMISSION_GRANTED
 }
 
 private fun scanDeviceAudioTracks(context: Context): List<TrackItem> {
     val result = ArrayList<TrackItem>()
     val projection = arrayOf(
-        MediaStore.Audio.Media._ID,
-        MediaStore.Audio.Media.TITLE,
-        MediaStore.Audio.Media.ARTIST,
-        MediaStore.Audio.Media.ALBUM,
-        MediaStore.Audio.Media.DURATION,
+        MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE,
+        MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION,
     )
-    val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
-    val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
     runCatching {
         context.contentResolver.query(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            selection,
-            null,
-            sortOrder,
+            projection, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, "${MediaStore.Audio.Media.DATE_ADDED} DESC",
         )?.use { cursor ->
             val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
             val titleIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
@@ -107,22 +97,21 @@ private fun scanDeviceAudioTracks(context: Context): List<TrackItem> {
                 val durMs = cursor.getLong(durIdx).coerceAtLeast(0L)
                 if (durMs in 1..4999) continue
                 val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()
-                result.add(
-                    TrackItem(
-                        id = PlaybackManager.LOCAL_URI_PREFIX + contentUri,
-                        name = title,
-                        artist = artist,
-                        album = album,
-                        durationMs = durMs,
-                        cover = "",
-                        isVip = false,
-                        isInvalid = false,
-                    )
-                )
+                result.add(TrackItem(PlaybackManager.LOCAL_URI_PREFIX + contentUri, title, artist, album, durMs, "", false, false))
             }
         }
     }
     return result
+}
+
+private fun scanCueTracks(): List<TrackItem> {
+    val sdRoot = Environment.getExternalStorageDirectory()
+    val dirs = listOf(File(sdRoot, "Music"), File(sdRoot, "Download"), File(sdRoot, "Documents"))
+    val all = ArrayList<TrackItem>()
+    for (d in dirs) {
+        if (d.exists() && d.isDirectory) all.addAll(CueSheetParser.scanCueTracksInDirectory(d, maxDepth = 3))
+    }
+    return all.distinctBy { it.id }
 }
 
 @Composable
@@ -137,13 +126,13 @@ fun LocalAudioScreen(
     val playback by PlaybackManager.state.collectAsState()
 
     var permitted by remember { mutableStateOf(hasLocalAudioPermission(context)) }
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = 本地歌曲, 1 = CUE 分轨
     var loading by remember { mutableStateOf(false) }
-    var tracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
+    var localTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
+    var cueTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var reloadTick by remember { mutableIntStateOf(0) }
 
-    val permLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         permitted = granted || hasLocalAudioPermission(context)
         if (permitted) reloadTick += 1
     }
@@ -151,93 +140,77 @@ fun LocalAudioScreen(
     LaunchedEffect(permitted, reloadTick) {
         if (!permitted) return@LaunchedEffect
         loading = true
-        tracks = withContext(Dispatchers.IO) { scanDeviceAudioTracks(context) }
+        val (loc, cue) = withContext(Dispatchers.IO) { scanDeviceAudioTracks(context) to scanCueTracks() }
+        localTracks = loc
+        cueTracks = cue
         loading = false
     }
 
+    val showing = if (activeTab == 0) localTracks else cueTracks
+
     val listBody: @Composable (PaddingValues) -> Unit = { contentPadding ->
         TransformingLazyColumn(
-            state = listState,
-            contentPadding = contentPadding,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            state = listState, contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.fillMaxSize(),
         ) {
             item {
-                ListHeader(
-                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                ) {
-                    Text(text = "本地音乐")
+                ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
+                    Text(text = "本地与 CUE")
+                }
+            }
+
+            if (permitted) {
+                item {
+                    WearSegmentedTabRow(
+                        leftLabel = "音频 (${localTracks.size})",
+                        rightLabel = "CUE (${cueTracks.size})",
+                        selectedIndex = activeTab,
+                        onSelect = { activeTab = it },
+                        modifier = Modifier.padding(vertical = 2.dp),
+                    )
                 }
             }
 
             if (!permitted) {
                 item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        VectorWaveformIcon(color = scheme.primaryDim, size = 26.dp)
-                        Text(
-                            text = "需要音频读取权限以扫描手表本地歌曲",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        VectorWaveformIcon(color = scheme.primary, size = 26.dp)
+                        Text(text = "需要音频权限以扫描本地与 CUE 分轨", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     }
                 }
             } else if (loading) {
-                item {
-                    Box(modifier = Modifier.padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                    }
-                }
-            } else if (tracks.isEmpty()) {
+                item { Box(modifier = Modifier.padding(vertical = 18.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(modifier = Modifier.size(24.dp)) } }
+            } else if (showing.isEmpty()) {
                 item {
                     Text(
-                        text = "未扫描到手表本地音乐文件",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
+                        text = if (activeTab == 0) "未扫描到手表本地音频" else "未在 Music/Download 发现 .cue 分轨文件",
+                        style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().padding(18.dp),
                     )
                 }
             } else {
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth().height(44.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         WearM3ListButton(
-                            label = "播放全部 (${tracks.size})",
-                            highlighted = true,
-                            onClick = { onPlayTrack(tracks, 0) },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.weight(1f),
-                            leadingIcon = { VectorPlayIcon(color = scheme.primary, size = 15.dp) },
+                            label = "播放全部 (${showing.size})", highlighted = true,
+                            onClick = { onPlayTrack(showing, 0) },
+                            modifier = Modifier.weight(1f).height(42.dp),
+                            leadingIcon = { VectorPlayIcon(color = scheme.primary, size = 18.dp) },
                         )
-                        FilledTonalIconButton(
-                            onClick = { reloadTick += 1 },
-                            modifier = Modifier.size(46.dp),
-                        ) {
-                            VectorRefreshIcon(color = scheme.onSurface, size = 16.dp)
+                        FilledTonalIconButton(onClick = { reloadTick += 1 }, modifier = Modifier.size(42.dp)) {
+                            VectorRefreshIcon(color = scheme.onSurface, size = 18.dp)
                         }
                     }
                 }
 
-                itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { index, track ->
+                itemsIndexed(showing, key = { idx, t -> "${t.id}_$idx" }) { index, track ->
                     val isCurrent = playback.currentTrack?.id == track.id
                     WearTrackRow(
-                        track = track,
-                        onClick = { onPlayTrack(tracks, index) },
-                        isCurrent = isCurrent,
-                        isPlaying = isCurrent && playback.isPlaying,
-                        sourceBadge = "本地",
-                        transformation = SurfaceTransformation(spec),
-                        modifier = Modifier.transformedHeight(this, spec),
+                        track = track, onClick = { onPlayTrack(showing, index) },
+                        isCurrent = isCurrent, isPlaying = isCurrent && playback.isPlaying,
+                        sourceBadge = if (activeTab == 1) "CUE" else "本地",
+                        transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                     )
                 }
             }
@@ -247,7 +220,6 @@ fun LocalAudioScreen(
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(modifier = Modifier.fillMaxSize()) {
             WearPageSurfaceBackdrop()
-
             if (!permitted) {
                 ScreenScaffold(
                     scrollState = listState,
@@ -255,21 +227,12 @@ fun LocalAudioScreen(
                         EdgeButton(
                             onClick = { permLauncher.launch(requiredAudioPermission()) },
                             buttonSize = EdgeButtonSize.Small,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = scheme.primary,
-                                contentColor = scheme.onPrimary,
-                            ),
-                        ) {
-                            Text(text = "授予音频权限")
-                        }
+                            colors = ButtonDefaults.buttonColors(scheme.primary, scheme.onPrimary),
+                        ) { Text(text = "授予音频权限") }
                     },
-                ) { contentPadding ->
-                    listBody(contentPadding)
-                }
+                ) { listBody(it) }
             } else {
-                ScreenScaffold(scrollState = listState) { contentPadding ->
-                    listBody(contentPadding)
-                }
+                ScreenScaffold(scrollState = listState) { listBody(it) }
             }
         }
     }

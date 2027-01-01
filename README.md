@@ -1,15 +1,33 @@
-# 汽水手表（Qishui Watch）— v9.0（LX Compose 原生手表 UI × 落雪 OkHttp 直连 × 汽水 32 位双引擎）
+# 汽水手表（Qishui Watch）
 
-面向 Wear OS 圆屏手表（纯 32 位 `armeabi-v7a`）的独立双引擎音乐客户端。
+面向 **Wear OS 圆屏手表** 打造的独立音乐播放器，采用 **Wear OS Material 3 Expressive** 设计语言与纯 32 位（`armeabi-v7a`）精简架构，支持汽水音乐账号同步、落雪自定义音源直连、高精度多播放内核、3D 封面流、本地无损 / CUE 分轨与多选离线下载。
 
-## v9.0 核心升级
+---
 
-1. **1:1 对齐 `lx-music-compose` 的落雪直连引擎（根治 HTTP 522）**：
-   - 移植原版 `user-api-preload.js`（原生 `Uint8Array` Buffer、`lx_setup` / `__lx_native__` 双向桥接）并补齐 `musicInfo` 全平台 `hash` 字段。
-   - `lx.request` 切换为 **OkHttp 4.12**（HTTP/2、跨协议 301/302 自动跳转、透明 GZIP 解压、支持系统代理）；90 秒空闲自动释放 QuickJS 运行时内存。
-   - 落雪音轨改为 **Media3 `DefaultHttpDataSource` 原生直连**（告别 Rust `ureq` 转发导致的 Cloudflare 522），同时继续保持默认禁用高危 `AudioOffload` 与扬声器放行防静音。
-2. **1:1 复刻 `lx-music-compose` Wear OS Material 3 Expressive 全站界面**：
-   - **顶层三屏 Pager（默认落点中页播控）**：左页「浏览主菜单」（整合发现搜歌、汽水歌单、私人漫游、离线库、队列、自定义音源、本地文件、设置） / 中页「横向弹性挤压播控主屏」（底栏：音量 / 播放模式 / 更多） / 右页「共享流体背景沉浸歌词屏」。
-   - **统一 `WearTrackRow` + 左滑快捷操作**：当前播放行柔和 `primaryContainer` 高亮 + 封面动态 3 柱均衡器 + 状态点 + 紧凑平台标；支持左滑「下一首播放 / 移除 / 删除」。
-   - **独立「歌词显示设置」与清爽音源/文件页**：支持逐字高亮风格、景深模糊、居中/左对齐、字号与轻点跳转，音源页支持本地/URL/扫码三通道导入与一键释放 JS 引擎内存。
-3. **固定签名无痛覆盖升级**：保留仓库原有 `.github/workflows/build-watch-32bit.yml` 与 `app/signing/qishui-watch.jks`，`versionCode = 14`（`0.9.0-lx-direct`）。
+## 核心特性
+
+- **Wear OS MD3 Expressive 圆屏视觉与交互**
+  - 播放态 **12 瓣流光旋转花瓣主控键** 与同心波浪进度环，支持表冠旋转调节音量与左缘弧形音量条。
+  - 支持 **3D 封面流转动（带镜像倒影与表冠翻页）**，歌单页顶部一键切换封面流 / 列表模式。
+  - 中心加权高保真动态取色 + 低功耗流体背景，支持 3D 立体翻转过渡、实时 PCM 律动波形、Hi-Res 音质角标与 AOD 熄屏微光模式。
+- **双引擎曲库与自定义音源**
+  - 扫码登录汽水音乐，支持个人歌单、红心喜欢、私人漫游与场景切换。
+  - 兼容落雪音乐（LX Music）`.js` 自定义音源，支持本地导入、剪贴板链接拉取与扫码推源，提供聚合搜索与可视化换源。
+- **多播放内核与 Lanczos-3 高解析声学管线**
+  - 内置 4 套音频播放内核：标准均衡内核、32-bit 浮点直通、**Lanczos-3 高解析抗混叠重采样（48kHz / 96kHz + TPDF 抖动）** 与母带暖声 DSP 内核。
+  - 优化快发缓冲策略缩短切歌与起播等待，支持 5 档声学音色预设与实时 PCM 能量律动采集。
+- **歌词、本地无损与收听统计**
+  - 支持 LRC、逐字歌词与 **TTML 逐字歌词**，提供流光高亮、歌词高斯模糊、轻点跳转与自定义 `.ttf / .otf` 字体导入。
+  - 支持手表本地音乐扫描、**CUE 整轨无损分轨播放**，歌单与搜索支持多选批量下载与批量删除。
+  - 内置深度收听统计（累计时长、今日时长、常听曲目/歌手排行）并支持一键导出 JSON。
+
+---
+
+## 技术栈与构建说明
+
+- **UI 层**：Jetpack Compose + Wear Compose Material 3 Expressive（Material Symbols Rounded 矢量图标库）
+- **播放与网络层**：AndroidX Media3 ExoPlayer + Lanczos-3 重采样 / Studio DSP / 律动采集管线 + OkHttp 4.12
+- **核心桥接层**：Rust 32 位原生桥接库（`armeabi-v7a`）+ QuickJS 运行时
+- **构建产物**：纯 32 位 `armeabi-v7a` Release APK（R8 深度裁剪 + 固定 V1/V2/V3 签名）
+
+> 本仓库主页介绍已固定，后续更新明细详见 Git Commit 与 Actions 产物。

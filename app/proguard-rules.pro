@@ -1,19 +1,26 @@
-# 锁死 JNI 桥接类与 native 方法，防止 R8 混淆/裁剪导致 UnsatisfiedLinkError 闪退
--keep class com.qishui.watch.bridge.NativeBridge { *; }
--keepclasseswithmembernames class * {
+# 保留 Rust JNI 桥接
+-keep class com.qishui.watch.bridge.NativeBridge {
     native <methods>;
 }
 
-# 保护 QuickJS Android Wrapper 反射与 JNI 桥接
+# 保留 QuickJS Android Wrapper 与 JS 回调桥接
 -keep class com.whl.quickjs.** { *; }
--dontwarn com.whl.quickjs.**
+-keepclassmembers class * {
+    @com.whl.quickjs.wrapper.JSMethod <methods>;
+}
+-keep class com.qishui.watch.lx.** { *; }
 
-# OkHttp 4.12 R8 兼容规则
+# 保留 Media3 Session 与音频处理器
+-keep class androidx.media3.** { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
-# 保护后台媒体播放服务
--keep class com.qishui.watch.player.QishuiMediaService { *; }
+# 剥离冗余调试日志，缩小 DEX 体积
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

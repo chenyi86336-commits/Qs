@@ -88,9 +88,11 @@ import com.qishui.watch.lx.LxSearchClient
 import com.qishui.watch.lx.LxSourceManager
 import com.qishui.watch.lx.LxTrackMeta
 import com.qishui.watch.player.AudioFxController
+import com.qishui.watch.player.CueSheetParser
 import com.qishui.watch.player.PlayMode
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.player.PlaybackState
+import com.qishui.watch.state.AppearanceSettingsStore
 import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LikedTrackStore
 import com.qishui.watch.ui.components.LxExpressiveMediaControls
@@ -99,6 +101,7 @@ import com.qishui.watch.ui.components.VectorCheckIcon
 import com.qishui.watch.ui.components.VectorDecoderIcon
 import com.qishui.watch.ui.components.VectorDownloadIcon
 import com.qishui.watch.ui.components.VectorHeartIcon
+import com.qishui.watch.ui.components.VectorHqBadgeIcon
 import com.qishui.watch.ui.components.VectorLoopIcon
 import com.qishui.watch.ui.components.VectorLyricsIcon
 import com.qishui.watch.ui.components.VectorMoreDotsIcon
@@ -113,7 +116,9 @@ import com.qishui.watch.ui.components.VectorTuneIcon
 import com.qishui.watch.ui.components.VectorVolumeIcon
 import com.qishui.watch.ui.components.VectorWatchDeviceIcon
 import com.qishui.watch.ui.components.WatchCurvedVolumeHud
+import com.qishui.watch.ui.components.WatchRhythmVisualizer
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
+import com.qishui.watch.ui.components.WearCompactBadge
 import com.qishui.watch.ui.components.WearM3ListButton
 import com.qishui.watch.ui.components.WearM3ListSubHeader
 import com.qishui.watch.ui.components.WearM3RadioRow
@@ -152,9 +157,9 @@ fun LxNowPlayingPage(
     onOpenRoamingScenes: () -> Unit,
 ) {
     val context = LocalContext.current
-    val audioManager = remember(context) {
-        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    }
+    val appearance by AppearanceSettingsStore.state.collectAsState()
+    val audioCfg by AudioFxController.config.collectAsState()
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val focusRequester = remember { FocusRequester() }
     var rotaryAccum by remember { mutableFloatStateOf(0f) }
     var verticalDragAccum by remember { mutableFloatStateOf(0f) }
@@ -169,30 +174,28 @@ fun LxNowPlayingPage(
     val track = state.currentTrack
     val emptyPlayer = track == null && !state.isRoaming
 
-    LaunchedEffect(isPageActive) {
-        if (isPageActive) runCatching { focusRequester.requestFocus() }
-    }
-    LaunchedEffect(transientToast) {
-        if (transientToast.isNotBlank()) {
-            delay(1500L)
-            transientToast = ""
-        }
-    }
-    LaunchedEffect(showTimeSubtitle) {
-        if (showTimeSubtitle) {
-            delay(3200L)
-            showTimeSubtitle = false
-        }
-    }
-    LaunchedEffect(volumeHudTick) {
-        if (volumeHudTick > 0) {
-            volumeHudVisible = true
-            delay(1400L)
-            volumeHudVisible = false
-        }
-    }
+    LaunchedEffect(isPageActive) { if (isPageActive) runCatching { focusRequester.requestFocus() } }
+    LaunchedEffect(transientToast) { if (transientToast.isNotBlank()) { delay(1500L); transientToast = "" } }
+    LaunchedEffect(showTimeSubtitle) { if (showTimeSubtitle) { delay(3200L); showTimeSubtitle = false } }
+    LaunchedEffect(volumeHudTick) { if (volumeHudTick > 0) { volumeHudVisible = true; delay(1400L); volumeHudVisible = false } }
 
     val hasError = state.errorMsg.isNotBlank() && transientToast.isBlank()
+
+    // Hi-Res / SQ / HQ 音质角标判定
+    val hiResTag = remember(appearance.hiResBadgeEnabled, state.audioInfo, state.realSampleRateHz, audioCfg) {
+        if (!appearance.hiResBadgeEnabled || track == null) ""
+        else {
+            val info = state.audioInfo
+            val targetHz = AudioFxController.effectiveTargetSampleRateHz()
+            val effectiveHz = maxOf(state.realSampleRateHz, targetHz)
+            when {
+                effectiveHz >= 96_000 || (info?.isLossless == true && audioCfg.floatPcmEnabled) -> "Hi-Res"
+                info?.isLossless == true -> "SQ"
+                info != null -> "HQ"
+                else -> ""
+            }
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val compact = maxWidth < 205.dp
@@ -234,7 +237,7 @@ fun LxNowPlayingPage(
                 }
                 .focusRequester(focusRequester)
                 .focusable()
-                .padding(top = 28.dp, bottom = 16.dp, start = 6.dp, end = 6.dp),
+                .padding(top = 27.dp, bottom = 14.dp, start = 6.dp, end = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -248,75 +251,54 @@ fun LxNowPlayingPage(
                 label = "now_playing_title",
                 modifier = Modifier.fillMaxWidth(),
             ) { (_, displayTitle) ->
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.76f)
-                            .height(23.dp)
+                            .height(22.dp)
                             .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                             .drawWithContent {
                                 drawContent()
                                 drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        0.00f to Color.Transparent,
-                                        0.08f to Color.Black,
-                                        0.92f to Color.Black,
-                                        1.00f to Color.Transparent,
-                                    ),
+                                    brush = Brush.horizontalGradient(0.00f to Color.Transparent, 0.08f to Color.Black, 0.92f to Color.Black, 1.00f to Color.Transparent),
                                     blendMode = BlendMode.DstIn,
                                 )
                             },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = displayTitle,
-                            color = Color(0xFFEAEFF7),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.basicMarquee(
-                                iterations = Int.MAX_VALUE,
-                                initialDelayMillis = 1200,
-                                repeatDelayMillis = 1800,
-                            ),
+                            text = displayTitle, color = Color(0xFFEAEFF7), fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, textAlign = TextAlign.Center,
+                            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1200, repeatDelayMillis = 1800),
                         )
                     }
-                    Spacer(modifier = Modifier.height(1.5.dp))
+                    Spacer(modifier = Modifier.height(1.dp))
                     if (hasError) {
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.76f)
-                                .clip(RoundedCornerShape(50))
-                                .background(scheme.errorContainer)
-                                .clickable { PlaybackManager.retryCurrent() }
-                                .padding(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.fillMaxWidth(0.76f).clip(RoundedCornerShape(50)).background(scheme.errorContainer).clickable { PlaybackManager.retryCurrent() }.padding(horizontal = 10.dp, vertical = 2.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = state.errorMsg,
-                                color = scheme.onErrorContainer,
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
-                            )
+                            Text(text = state.errorMsg, color = scheme.onErrorContainer, fontSize = 10.sp, maxLines = 1, modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE))
                         }
                     } else {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .fillMaxWidth(0.74f)
-                                .height(18.dp)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) {
+                                .fillMaxWidth(0.78f)
+                                .height(17.dp)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                     if (!emptyPlayer) showTimeSubtitle = !showTimeSubtitle
                                 },
-                            contentAlignment = Alignment.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                         ) {
+                            if (hiResTag.isNotBlank() && transientToast.isBlank() && !showTimeSubtitle) {
+                                val isGold = hiResTag == "Hi-Res"
+                                WearCompactBadge(
+                                    label = hiResTag,
+                                    containerColor = if (isGold) Color(0x36FFD06B) else scheme.primaryContainer,
+                                    contentColor = if (isGold) Color(0xFFFFD479) else scheme.primary,
+                                )
+                            }
                             if (showTimeSubtitle && transientToast.isBlank()) {
                                 LiveTimeSubtitle(durationMs = state.durationMs, color = scheme.primary)
                             } else {
@@ -331,14 +313,20 @@ fun LxNowPlayingPage(
                                 Text(
                                     text = subText,
                                     color = if (transientToast.isNotBlank()) scheme.primary else Color(0xFFA2AAB8),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
+                                    fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                                 )
                             }
                         }
+                    }
+                    // 实时 7 柱 PCM 律动指示器
+                    if (appearance.rhythmVisualizerEnabled && !appearance.powerSaverEnabled && !emptyPlayer) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        WatchRhythmVisualizer(
+                            enabled = isPageActive && appearance.rhythmVisualizerEnabled && !appearance.powerSaverEnabled,
+                            isPlaying = state.isPlaying,
+                            color = scheme.primary,
+                        )
                     }
                 }
             }
@@ -350,6 +338,7 @@ fun LxNowPlayingPage(
                 canSkipPrev = state.queue.isNotEmpty(),
                 canSkipNext = state.queue.isNotEmpty() || state.isRoaming,
                 centerEnabled = !emptyPlayer || state.errorMsg.isNotBlank(),
+                powerSaverEnabled = appearance.powerSaverEnabled,
                 onPrevious = { PlaybackManager.skipPrevious() },
                 onTogglePlayPause = {
                     when {
@@ -365,29 +354,18 @@ fun LxNowPlayingPage(
             val bottomBgPressed = scheme.surfaceContainerHigh
             val modeHighlighted = !emptyPlayer && (state.isRoaming || state.playMode != PlayMode.LIST_LOOP)
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                 TactileGlassButton(
-                    onClick = onOpenVolume,
-                    shape = RoundedCornerShape(50),
-                    containerColor = bottomBg,
-                    pressedColor = bottomBgPressed,
+                    onClick = onOpenVolume, shape = RoundedCornerShape(50), containerColor = bottomBg, pressedColor = bottomBgPressed,
                     modifier = Modifier.size(width = bottomPillW, height = bottomPillH),
-                ) {
-                    VectorVolumeIcon(color = scheme.primary, loud = true, size = 19.dp)
-                }
+                ) { VectorVolumeIcon(color = scheme.primary, loud = true, size = 19.dp) }
 
                 TactileGlassButton(
                     onClick = {
                         when {
                             emptyPlayer -> onOpenLibrary()
                             state.isRoaming -> onOpenRoamingScenes()
-                            else -> {
-                                PlaybackManager.cyclePlayMode()
-                                transientToast = PlaybackManager.state.value.playMode.label
-                            }
+                            else -> { PlaybackManager.cyclePlayMode(); transientToast = PlaybackManager.state.value.playMode.label }
                         }
                     },
                     shape = RoundedCornerShape(50),
@@ -398,31 +376,18 @@ fun LxNowPlayingPage(
                     when {
                         emptyPlayer -> VectorQueueIcon(color = scheme.onSecondaryContainer, size = 19.dp)
                         state.isRoaming -> VectorRadioIcon(color = scheme.onSecondaryContainer, size = 19.dp)
-                        else -> VectorLoopIcon(
-                            color = if (modeHighlighted) scheme.onSecondaryContainer else scheme.primary,
-                            isSingle = state.playMode == PlayMode.SINGLE_LOOP,
-                            isShuffle = state.playMode == PlayMode.SHUFFLE,
-                            size = 19.dp,
-                        )
+                        else -> VectorLoopIcon(if (modeHighlighted) scheme.onSecondaryContainer else scheme.primary, state.playMode == PlayMode.SINGLE_LOOP, state.playMode == PlayMode.SHUFFLE, 19.dp)
                     }
                 }
 
                 TactileGlassButton(
-                    onClick = onOpenMore,
-                    shape = RoundedCornerShape(50),
-                    containerColor = bottomBg,
-                    pressedColor = bottomBgPressed,
+                    onClick = onOpenMore, shape = RoundedCornerShape(50), containerColor = bottomBg, pressedColor = bottomBgPressed,
                     modifier = Modifier.size(width = bottomPillW, height = bottomPillH),
-                ) {
-                    VectorMoreDotsIcon(color = scheme.primary, size = 20.dp)
-                }
+                ) { VectorMoreDotsIcon(color = scheme.primary, size = 20.dp) }
             }
         }
 
-        WatchCurvedVolumeHud(
-            visible = volumeHudVisible,
-            volumeRatio = volumeHudRatio,
-        )
+        WatchCurvedVolumeHud(visible = volumeHudVisible, volumeRatio = volumeHudRatio)
     }
 }
 
@@ -431,22 +396,14 @@ private fun LiveTimeSubtitle(durationMs: Long, color: Color) {
     val posMs by PlaybackManager.positionMs.collectAsState()
     Text(
         text = "${formatMillis(posMs)} / ${if (durationMs > 0L) formatMillis(durationMs) else "--:--"}",
-        color = color,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
-        textAlign = TextAlign.Center,
+        color = color, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, textAlign = TextAlign.Center,
     )
 }
 
 @Composable
-fun PlayerVolumeScreen(
-    onBack: () -> Unit,
-) {
+fun PlayerVolumeScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val audioManager = remember(context) {
-        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    }
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val focusRequester = remember { FocusRequester() }
     var rotaryAccum by remember { mutableFloatStateOf(0f) }
     var volumeRatio by remember { mutableFloatStateOf(0.5f) }
@@ -460,40 +417,24 @@ fun PlayerVolumeScreen(
         volumeRatio = (curV.toFloat() / maxV.toFloat()).coerceIn(0f, 1f)
         val devices = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull().orEmpty()
         val bt = devices.firstOrNull { d ->
-            d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                d.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                d.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
-                d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || d.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                d.type == AudioDeviceInfo.TYPE_BLE_SPEAKER || d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
         }
-        if (bt != null) {
-            isBluetooth = true
-            deviceLabel = bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "蓝牙设备"
-        } else {
-            isBluetooth = false
-            deviceLabel = "选择设备"
-        }
+        if (bt != null) { isBluetooth = true; deviceLabel = bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "蓝牙设备" }
+        else { isBluetooth = false; deviceLabel = "选择设备" }
     }
 
     fun adjustVolume(direction: Int) {
-        val am = audioManager ?: return
-        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+        audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
         refreshAudioStatus()
     }
 
     fun openBluetoothOutputPicker() {
-        val intents = listOf(
-            Intent("com.android.settings.action.BLUETOOTH_SETTINGS"),
-            Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
-        )
-        var launched = false
-        for (intent in intents) {
+        for (intent in listOf(Intent("com.android.settings.action.BLUETOOTH_SETTINGS"), Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (runCatching { context.startActivity(intent) }.isSuccess) {
-                launched = true
-                break
-            }
+            if (runCatching { context.startActivity(intent) }.isSuccess) return
         }
-        if (!launched) refreshAudioStatus()
+        refreshAudioStatus()
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -504,113 +445,44 @@ fun PlayerVolumeScreen(
         }
     }
 
-    val animatedVol by animateFloatAsState(
-        targetValue = volumeRatio,
-        animationSpec = tween(140),
-        label = "vol_arc_anim",
-    )
+    val animatedVol by animateFloatAsState(volumeRatio, tween(140), label = "vol_arc_anim")
     val scheme = MaterialTheme.colorScheme
 
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
+                .fillMaxSize().background(Color.Black)
                 .onRotaryScrollEvent { event ->
                     rotaryAccum += event.verticalScrollPixels
-                    val threshold = 36f
-                    if (rotaryAccum >= threshold) {
-                        rotaryAccum = 0f
-                        adjustVolume(AudioManager.ADJUST_RAISE)
-                    } else if (rotaryAccum <= -threshold) {
-                        rotaryAccum = 0f
-                        adjustVolume(AudioManager.ADJUST_LOWER)
-                    }
+                    if (rotaryAccum >= 36f) { rotaryAccum = 0f; adjustVolume(AudioManager.ADJUST_RAISE) }
+                    else if (rotaryAccum <= -36f) { rotaryAccum = 0f; adjustVolume(AudioManager.ADJUST_LOWER) }
                     true
                 }
-                .focusRequester(focusRequester)
-                .focusable(),
+                .focusRequester(focusRequester).focusable(),
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val strokePx = 5.dp.toPx()
-                val inset = 6.dp.toPx()
+                val strokePx = 5.dp.toPx(); val inset = 6.dp.toPx()
                 val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
-                drawArc(
-                    color = Color(0xFF232730),
-                    startAngle = 142f,
-                    sweepAngle = 76f,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = arcSize,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                )
+                drawArc(Color(0xFF232730), 142f, 76f, false, Offset(inset, inset), arcSize, style = Stroke(strokePx, cap = StrokeCap.Round))
                 val sweep = 76f * animatedVol
-                if (sweep > 0.5f) {
-                    drawArc(
-                        color = Color(0xFFD5DCE8),
-                        startAngle = 142f,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        topLeft = Offset(inset, inset),
-                        size = arcSize,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                    )
-                }
+                if (sweep > 0.5f) drawArc(Color(0xFFD5DCE8), 142f, sweep, false, Offset(inset, inset), arcSize, style = Stroke(strokePx, cap = StrokeCap.Round))
             }
 
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 18.dp, bottom = 18.dp, start = 20.dp, end = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxSize().padding(top = 18.dp, bottom = 18.dp, start = 20.dp, end = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                TactileGlassButton(
-                    onClick = { adjustVolume(AudioManager.ADJUST_RAISE) },
-                    shape = RoundedCornerShape(50),
-                    containerColor = Color(0xFF1F232C),
-                    pressedColor = Color(0xFF2E3442),
-                    modifier = Modifier.size(width = 62.dp, height = 44.dp),
-                ) {
+                TactileGlassButton(onClick = { adjustVolume(AudioManager.ADJUST_RAISE) }, shape = RoundedCornerShape(50), containerColor = Color(0xFF1F232C), pressedColor = Color(0xFF2E3442), modifier = Modifier.size(62.dp, 44.dp)) {
                     VectorVolumeIcon(color = scheme.primary, loud = true, size = 21.dp)
                 }
-
-                TactileGlassButton(
-                    onClick = ::openBluetoothOutputPicker,
-                    shape = RoundedCornerShape(50),
-                    containerColor = scheme.primary,
-                    pressedColor = scheme.primaryDim,
-                    modifier = Modifier.size(width = 148.dp, height = 52.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                    ) {
-                        if (isBluetooth) {
-                            VectorWatchDeviceIcon(color = scheme.onPrimary, isBluetooth = true, size = 19.dp)
-                        } else {
-                            VectorPlusIcon(color = scheme.onPrimary, size = 19.dp)
-                        }
+                TactileGlassButton(onClick = ::openBluetoothOutputPicker, shape = RoundedCornerShape(50), containerColor = scheme.primary, pressedColor = scheme.primaryDim, modifier = Modifier.size(148.dp, 52.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                        if (isBluetooth) VectorWatchDeviceIcon(scheme.onPrimary, true, 19.dp) else VectorPlusIcon(scheme.onPrimary, 19.dp)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = deviceLabel.ifBlank { "选择设备" },
-                            color = scheme.onPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Text(text = deviceLabel.ifBlank { "选择设备" }, color = scheme.onPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-
-                TactileGlassButton(
-                    onClick = { adjustVolume(AudioManager.ADJUST_LOWER) },
-                    shape = RoundedCornerShape(50),
-                    containerColor = Color(0xFF1F232C),
-                    pressedColor = Color(0xFF2E3442),
-                    modifier = Modifier.size(width = 62.dp, height = 44.dp),
-                ) {
+                TactileGlassButton(onClick = { adjustVolume(AudioManager.ADJUST_LOWER) }, shape = RoundedCornerShape(50), containerColor = Color(0xFF1F232C), pressedColor = Color(0xFF2E3442), modifier = Modifier.size(62.dp, 44.dp)) {
                     VectorVolumeIcon(color = scheme.primary, loud = false, size = 21.dp)
                 }
             }
@@ -629,11 +501,13 @@ fun PlayerOptionsScreen(
     onOpenSourceSwitch: () -> Unit,
     onOpenQueue: () -> Unit,
     onOpenLyricsSettings: () -> Unit,
+    onOpenAudioEngine: () -> Unit,
     onOpenRoamingScenes: () -> Unit,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val state by PlaybackManager.state.collectAsState()
+    val audioCfg by AudioFxController.config.collectAsState()
     val likedIds by LikedTrackStore.likedIds.collectAsState()
     val dlState by DownloadManager.state.collectAsState()
     val listState = rememberTransformingLazyColumnState()
@@ -642,222 +516,125 @@ fun PlayerOptionsScreen(
 
     val track = state.currentTrack
     val info = state.audioInfo
-    val isLiked = track != null && !track.isLxTrack() && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX) && track.id in likedIds
+    val isLocalOrCue = track != null && (track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX) || track.id.startsWith(CueSheetParser.CUE_URI_PREFIX))
+    val isLiked = track != null && !track.isLxTrack() && !isLocalOrCue && track.id in likedIds
     val isDownloaded = track != null && track.id in dlState.downloadedIds
     val isDownloading = track != null && (track.id == dlState.activeTrackId || track.id in dlState.queuedIds)
 
     var feedback by remember { mutableStateOf("") }
-    LaunchedEffect(feedback) {
-        if (feedback.isNotBlank()) {
-            delay(1700L)
-            feedback = ""
-        }
-    }
+    LaunchedEffect(feedback) { if (feedback.isNotBlank()) { delay(1700L); feedback = "" } }
 
-    val sampleRateHz = state.realSampleRateHz.takeIf { it > 0 } ?: 44_100
+    val sampleRateHz = maxOf(state.realSampleRateHz.takeIf { it > 0 } ?: 44_100, AudioFxController.effectiveTargetSampleRateHz())
     val sampleRateLabel = if (sampleRateHz % 1000 == 0) "${sampleRateHz / 1000}" else "%.1f".format(sampleRateHz / 1000.0)
     val realKbps = if (state.realBitrateBps > 0) state.realBitrateBps / 1000 else 0
     val displayKbps = realKbps.takeIf { it > 0 } ?: (info?.bitrateKbps()?.takeIf { it > 0 } ?: 320)
     val currentQualityLabel = QUICK_QUALITY_CHOICES.firstOrNull { it.key == qualityKey }?.label ?: "极高 HQ"
-
-    val sleepSub = when {
-        state.sleepTimer.waitingTrackEnd -> "播完本曲停止"
-        state.sleepTimer.active -> "剩 ${state.sleepTimer.remainingMinutes} 分钟"
-        else -> null
-    }
+    val sleepSub = when { state.sleepTimer.waitingTrackEnd -> "播完本曲停止"; state.sleepTimer.active -> "剩 ${state.sleepTimer.remainingMinutes} 分钟"; else -> null }
 
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(modifier = Modifier.fillMaxSize()) {
             WearPageSurfaceBackdrop()
-
             ScreenScaffold(scrollState = listState) { contentPadding ->
                 TransformingLazyColumn(
-                    state = listState,
-                    contentPadding = contentPadding,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    state = listState, contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item {
-                        ListHeader(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        ) {
-                            Text(
-                                text = feedback.ifBlank { "更多" },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
+                            Text(text = feedback.ifBlank { "更多" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
-                    // 直出高频核心操作：喜欢 + 下载（不再埋藏在深层页面）
-                    if (track != null && !track.isLxTrack() && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX)) {
+                    if (track != null && !track.isLxTrack() && !isLocalOrCue) {
                         item {
                             WearM3ListButton(
-                                label = if (isLiked) "已喜欢" else "喜欢",
-                                highlighted = isLiked,
+                                label = if (isLiked) "已喜欢" else "喜欢", highlighted = isLiked,
                                 onClick = { LikedTrackStore.toggleLike(track) { feedback = it } },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = {
-                                    VectorHeartIcon(
-                                        color = if (isLiked) Color(0xFFFF6B7A) else scheme.onSurface,
-                                        filled = isLiked,
-                                        size = 18.dp,
-                                    )
-                                },
+                                transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
+                                leadingIcon = { VectorHeartIcon(if (isLiked) Color(0xFFFF6B7A) else scheme.primary, isLiked, 18.dp) },
                             )
                         }
                     }
 
-                    if (track != null && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX)) {
+                    if (track != null && !isLocalOrCue) {
                         item {
                             WearM3ListButton(
-                                label = when {
-                                    isDownloading -> "下载中..."
-                                    isDownloaded -> "已离线"
-                                    else -> "离线下载"
-                                },
+                                label = when { isDownloading -> "下载中..."; isDownloaded -> "已离线"; else -> "离线下载" },
                                 highlighted = isDownloaded,
                                 onClick = {
                                     if (isDownloaded) feedback = "已在离线音乐中"
                                     else if (!isDownloading) DownloadManager.enqueueTrack(track) { feedback = it }
                                 },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
+                                transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                                 leadingIcon = {
                                     when {
                                         isDownloading -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        isDownloaded -> VectorCheckIcon(color = scheme.primary, size = 18.dp)
-                                        else -> VectorDownloadIcon(color = scheme.primary, size = 18.dp)
+                                        isDownloaded -> VectorCheckIcon(scheme.primary, 18.dp)
+                                        else -> VectorDownloadIcon(scheme.primary, 18.dp)
                                     }
                                 },
                             )
                         }
-
                         item {
                             WearM3ListButton(
-                                label = "换源",
-                                onClick = onOpenSourceSwitch,
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorSwapIcon(color = scheme.onSurface, size = 18.dp) },
+                                label = "换源", showChevron = true, onClick = onOpenSourceSwitch,
+                                transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
+                                leadingIcon = { VectorSwapIcon(scheme.primary, 18.dp) },
                             )
                         }
                     }
 
                     item {
-                        WearM3ListButton(
-                            label = "播放队列",
-                            secondaryLabel = "${state.queue.size} 首",
-                            onClick = onOpenQueue,
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorQueueIcon(color = scheme.onSurface, size = 18.dp) },
-                        )
+                        WearM3ListButton("播放队列", onOpenQueue, secondaryLabel = "${state.queue.size} 首", showChevron = true, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorQueueIcon(scheme.primary, 18.dp) })
                     }
-
                     item {
-                        WearM3ListButton(
-                            label = "进度与倍速",
-                            secondaryLabel = "${state.playbackSpeed}x",
-                            onClick = onOpenSeekSpeed,
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorSpeedIcon(color = scheme.onSurface, size = 18.dp) },
-                        )
+                        WearM3ListButton("播放内核与重采样", onOpenAudioEngine, secondaryLabel = "${audioCfg.engineMode.shortLabel} · ${audioCfg.resampleTarget.shortLabel}", showChevron = true, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorHqBadgeIcon(scheme.primary, 19.dp) })
                     }
-
                     item {
-                        WearM3ListButton(
-                            label = "睡眠定时",
-                            secondaryLabel = sleepSub,
-                            highlighted = state.sleepTimer.active,
-                            onClick = onOpenSleepTimer,
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTimerIcon(color = if (state.sleepTimer.active) scheme.primary else scheme.onSurface, size = 18.dp) },
-                        )
+                        WearM3ListButton("进度与倍速", onOpenSeekSpeed, secondaryLabel = "${state.playbackSpeed}x", showChevron = true, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorSpeedIcon(scheme.primary, 18.dp) })
                     }
-
+                    item {
+                        WearM3ListButton("睡眠定时", onOpenSleepTimer, secondaryLabel = sleepSub, highlighted = state.sleepTimer.active, showChevron = true, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorTimerIcon(scheme.primary, 18.dp) })
+                    }
                     if (state.isRoaming) {
                         item {
-                            WearM3ListButton(
-                                label = "漫游场景",
-                                secondaryLabel = state.roamingScene.text,
-                                onClick = onOpenRoamingScenes,
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorRadioIcon(color = scheme.primary, size = 18.dp) },
-                            )
+                            WearM3ListButton("漫游场景", onOpenRoamingScenes, secondaryLabel = state.roamingScene.text, showChevron = true, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorRadioIcon(scheme.primary, 18.dp) })
                         }
                     }
-
                     item {
                         WearM3ListButton(
-                            label = "音质",
-                            secondaryLabel = currentQualityLabel,
+                            label = "音质", secondaryLabel = currentQualityLabel,
                             onClick = {
                                 val idx = QUICK_QUALITY_CHOICES.indexOfFirst { it.key == qualityKey }.coerceAtLeast(0)
                                 val next = QUICK_QUALITY_CHOICES[(idx + 1) % QUICK_QUALITY_CHOICES.size].key
                                 scope.launch {
                                     withContext(Dispatchers.IO) { NativeBridge.setPreferences(next, signerModeKey) }
-                                    PlaybackManager.preferredQualityKey = next
-                                    onQualityChanged(next)
-                                    feedback = "已切换音质"
+                                    PlaybackManager.preferredQualityKey = next; onQualityChanged(next); feedback = "已切换音质"
                                 }
                             },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.onSurface, size = 18.dp) },
+                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
+                            leadingIcon = { VectorHqBadgeIcon(scheme.primary, 18.dp) },
                         )
                     }
-
                     item {
                         WearM3ListButton(
-                            label = "音效",
-                            secondaryLabel = state.eqPreset.shortLabel,
-                            onClick = {
-                                PlaybackManager.cycleEqPreset()
-                                feedback = PlaybackManager.state.value.eqPreset.shortLabel
-                            },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.secondary, size = 18.dp) },
+                            label = "音效", secondaryLabel = state.eqPreset.shortLabel,
+                            onClick = { PlaybackManager.cycleEqPreset(); feedback = PlaybackManager.state.value.eqPreset.shortLabel },
+                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
+                            leadingIcon = { VectorTuneIcon(scheme.primary, 18.dp) },
                         )
                     }
-
                     item {
-                        WearM3ListButton(
-                            label = "歌词设置",
-                            onClick = onOpenLyricsSettings,
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorLyricsIcon(color = scheme.onSurface, size = 18.dp) },
-                        )
+                        WearM3ListButton("歌词设置", onOpenLyricsSettings, showChevron = true, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorLyricsIcon(scheme.primary, 18.dp) })
                     }
-
                     if (track != null) {
                         item {
-                            WearM3ListButton(
-                                label = "重新拉流",
-                                onClick = { PlaybackManager.clearCurrentCacheAndReplay { feedback = it } },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorRefreshIcon(color = scheme.onSurface, size = 18.dp) },
-                            )
+                            WearM3ListButton("重新拉流", onClick = { PlaybackManager.clearCurrentCacheAndReplay { feedback = it } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorRefreshIcon(scheme.primary, 18.dp) })
                         }
                         item {
                             val srcText = info?.sourceLabel?.ifBlank { "汽水" } ?: "就绪"
-                            WearM3ListButton(
-                                label = "$srcText · ${sampleRateLabel}kHz",
-                                secondaryLabel = "${displayKbps}kbps · ${info?.format?.uppercase()?.ifBlank { "PCM" } ?: "PCM"}",
-                                onClick = onOpenSongDetail,
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorDecoderIcon(color = scheme.onSurfaceVariant, size = 17.dp) },
-                            )
+                            WearM3ListButton("$srcText · ${sampleRateLabel}kHz", onOpenSongDetail, secondaryLabel = "${displayKbps}kbps · ${if (audioCfg.floatPcmEnabled) "32-bit" else "16-bit"}", showChevron = true, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorDecoderIcon(scheme.primary, 17.dp) })
                         }
                     }
                 }
@@ -867,9 +644,7 @@ fun PlayerOptionsScreen(
 }
 
 @Composable
-fun PlaybackSeekSpeedScreen(
-    onBack: () -> Unit,
-) {
+fun PlaybackSeekSpeedScreen(onBack: () -> Unit) {
     val state by PlaybackManager.state.collectAsState()
     val posMs by PlaybackManager.positionMs.collectAsState()
     val listState = rememberTransformingLazyColumnState()
@@ -879,65 +654,30 @@ fun PlaybackSeekSpeedScreen(
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(modifier = Modifier.fillMaxSize()) {
             WearPageSurfaceBackdrop()
-
             ScreenScaffold(scrollState = listState) { contentPadding ->
                 TransformingLazyColumn(
-                    state = listState,
-                    contentPadding = contentPadding,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    state = listState, contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    item {
-                        ListHeader(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        ) {
-                            Text(text = "进度与倍速")
-                        }
-                    }
-
+                    item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "进度与倍速") } }
                     item {
                         Text(
                             text = "${formatMillis(posMs)} / ${if (state.durationMs > 0L) formatMillis(state.durationMs) else "--:--"}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = scheme.primary,
-                            textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.labelMedium, color = scheme.primary, textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                         )
                     }
-
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            WearM3ListButton(
-                                label = "-15 秒",
-                                onClick = { PlaybackManager.seekBy(-15_000L) },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.weight(1f),
-                            )
-                            WearM3ListButton(
-                                label = "+15 秒",
-                                onClick = { PlaybackManager.seekBy(15_000L) },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.weight(1f),
-                            )
+                        Row(modifier = Modifier.fillMaxWidth().height(42.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            WearM3ListButton("-15 秒", { PlaybackManager.seekBy(-15_000L) }, modifier = Modifier.weight(1f).height(40.dp))
+                            WearM3ListButton("+15 秒", { PlaybackManager.seekBy(15_000L) }, modifier = Modifier.weight(1f).height(40.dp))
                         }
                     }
-
-                    item { WearM3ListSubHeader(title = "倍速", transformation = SurfaceTransformation(spec)) }
-
+                    item { WearM3ListSubHeader("倍速", transformation = SurfaceTransformation(spec)) }
                     for (spd in PLAYBACK_SPEEDS) {
                         item(key = "spd_$spd") {
-                            WearM3RadioRow(
-                                label = "${spd}x${if (abs(spd - 1.0f) < 0.01f) " (默认)" else ""}",
-                                selected = abs(state.playbackSpeed - spd) < 0.05f,
-                                onSelect = { PlaybackManager.setPlaybackSpeed(spd) },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                            )
+                            WearM3RadioRow("${spd}x${if (abs(spd - 1.0f) < 0.01f) " (默认)" else ""}", abs(state.playbackSpeed - spd) < 0.05f, { PlaybackManager.setPlaybackSpeed(spd) }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec))
                         }
                     }
                 }
@@ -947,9 +687,7 @@ fun PlaybackSeekSpeedScreen(
 }
 
 @Composable
-fun SleepTimerScreen(
-    onBack: () -> Unit,
-) {
+fun SleepTimerScreen(onBack: () -> Unit) {
     val state by PlaybackManager.state.collectAsState()
     val listState = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
@@ -959,61 +697,23 @@ fun SleepTimerScreen(
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(modifier = Modifier.fillMaxSize()) {
             WearPageSurfaceBackdrop()
-
             ScreenScaffold(scrollState = listState) { contentPadding ->
                 TransformingLazyColumn(
-                    state = listState,
-                    contentPadding = contentPadding,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    state = listState, contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    item {
-                        ListHeader(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        ) {
-                            Text(text = "睡眠定时")
-                        }
-                    }
-
+                    item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "睡眠定时") } }
                     if (state.sleepTimer.active) {
                         item {
-                            WearM3ListButton(
-                                label = "取消定时",
-                                secondaryLabel = if (state.sleepTimer.waitingTrackEnd) "播完本曲停止" else "剩 ${state.sleepTimer.remainingMinutes} 分钟",
-                                destructive = true,
-                                onClick = { PlaybackManager.cancelSleepTimer() },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                            )
+                            WearM3ListButton("取消定时", { PlaybackManager.cancelSleepTimer() }, secondaryLabel = if (state.sleepTimer.waitingTrackEnd) "播完本曲停止" else "剩 ${state.sleepTimer.remainingMinutes} 分钟", destructive = true, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec))
                         }
                     }
-
-                    item {
-                        WearM3SwitchRow(
-                            label = "播完本曲再停",
-                            checked = finishTrack,
-                            onCheckedChange = { finishTrack = it },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                        )
-                    }
-
-                    item { WearM3ListSubHeader(title = "倒计时", transformation = SurfaceTransformation(spec)) }
-
+                    item { WearM3SwitchRow("播完本曲再停", finishTrack, { finishTrack = it }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3ListSubHeader("倒计时", transformation = SurfaceTransformation(spec)) }
                     for (min in SLEEP_PRESET_MINUTES) {
                         item(key = "sleep_$min") {
-                            WearM3ListButton(
-                                label = "$min 分钟",
-                                onClick = {
-                                    PlaybackManager.startSleepTimer(min, finishTrack)
-                                    onBack()
-                                },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorTimerIcon(color = scheme.primary, size = 18.dp) },
-                            )
+                            WearM3ListButton("$min 分钟", { PlaybackManager.startSleepTimer(min, finishTrack); onBack() }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorTimerIcon(scheme.primary, 18.dp) })
                         }
                     }
                 }
@@ -1023,10 +723,7 @@ fun SleepTimerScreen(
 }
 
 @Composable
-fun SongDetailScreen(
-    onOpenSourceSwitch: () -> Unit,
-    onBack: () -> Unit,
-) {
+fun SongDetailScreen(onOpenSourceSwitch: () -> Unit, onBack: () -> Unit) {
     val state by PlaybackManager.state.collectAsState()
     val likedIds by LikedTrackStore.likedIds.collectAsState()
     val dlState by DownloadManager.state.collectAsState()
@@ -1037,148 +734,57 @@ fun SongDetailScreen(
     val track = state.currentTrack
     val coverBmp = rememberCoverBitmap(track?.cover.orEmpty(), maxSizePx = 120)
     var toast by remember { mutableStateOf("") }
-    LaunchedEffect(toast) {
-        if (toast.isNotBlank()) {
-            delay(1700L)
-            toast = ""
-        }
-    }
+    LaunchedEffect(toast) { if (toast.isNotBlank()) { delay(1700L); toast = "" } }
 
-    val isLiked = track != null && !track.isLxTrack() && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX) && track.id in likedIds
+    val isLocalOrCue = track != null && (track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX) || track.id.startsWith(CueSheetParser.CUE_URI_PREFIX))
+    val isLiked = track != null && !track.isLxTrack() && !isLocalOrCue && track.id in likedIds
     val isDownloaded = track != null && track.id in dlState.downloadedIds
     val isDownloading = track != null && (track.id == dlState.activeTrackId || track.id in dlState.queuedIds)
 
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(modifier = Modifier.fillMaxSize()) {
             WearPageSurfaceBackdrop()
-
             ScreenScaffold(scrollState = listState) { contentPadding ->
                 TransformingLazyColumn(
-                    state = listState,
-                    contentPadding = contentPadding,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    state = listState, contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item {
-                        ListHeader(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        ) {
-                            Text(
-                                text = toast.ifBlank { "歌曲详情" },
-                                color = if (toast.isNotBlank()) scheme.primary else scheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
+                            Text(text = toast.ifBlank { "歌曲详情" }, color = if (toast.isNotBlank()) scheme.primary else scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-
                     if (track == null) {
-                        item {
-                            Text(
-                                text = "当前未播放歌曲",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(16.dp),
-                            )
-                        }
+                        item { Text(text = "当前未播放歌曲", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(16.dp)) }
                     } else {
                         item {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                            ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                                 WearTrackCover(bitmap = coverBmp, size = 54.dp)
-                                Text(
-                                    text = track.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = scheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(horizontal = 12.dp),
-                                )
-                                Text(
-                                    text = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(horizontal = 12.dp),
-                                )
+                                Text(text = track.name, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 12.dp))
+                                Text(text = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 12.dp))
                             }
                         }
-
-                        if (!track.isLxTrack() && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX)) {
+                        if (!track.isLxTrack() && !isLocalOrCue) {
                             item {
-                                WearM3ListButton(
-                                    label = if (isLiked) "已喜欢" else "喜欢",
-                                    highlighted = isLiked,
-                                    onClick = { LikedTrackStore.toggleLike(track) { toast = it } },
-                                    transformation = SurfaceTransformation(spec),
-                                    modifier = Modifier.transformedHeight(this, spec),
-                                    leadingIcon = {
-                                        VectorHeartIcon(
-                                            color = if (isLiked) Color(0xFFFF6B7A) else scheme.onSurface,
-                                            filled = isLiked,
-                                            size = 18.dp,
-                                        )
-                                    },
-                                )
+                                WearM3ListButton(if (isLiked) "已喜欢" else "喜欢", { LikedTrackStore.toggleLike(track) { toast = it } }, highlighted = isLiked, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorHeartIcon(if (isLiked) Color(0xFFFF6B7A) else scheme.primary, isLiked, 18.dp) })
                             }
                         }
-
-                        if (!track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX)) {
+                        if (!isLocalOrCue) {
                             item {
                                 WearM3ListButton(
-                                    label = when {
-                                        isDownloading -> "下载中..."
-                                        isDownloaded -> "已离线"
-                                        else -> "离线下载"
-                                    },
-                                    highlighted = isDownloaded,
-                                    onClick = {
-                                        if (isDownloaded) toast = "已在离线音乐中"
-                                        else if (!isDownloading) DownloadManager.enqueueTrack(track) { toast = it }
-                                    },
-                                    transformation = SurfaceTransformation(spec),
-                                    modifier = Modifier.transformedHeight(this, spec),
-                                    leadingIcon = {
-                                        when {
-                                            isDownloading -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                            isDownloaded -> VectorCheckIcon(color = scheme.primary, size = 18.dp)
-                                            else -> VectorDownloadIcon(color = scheme.onSurface, size = 18.dp)
-                                        }
-                                    },
+                                    label = when { isDownloading -> "下载中..."; isDownloaded -> "已离线"; else -> "离线下载" }, highlighted = isDownloaded,
+                                    onClick = { if (isDownloaded) toast = "已在离线音乐中" else if (!isDownloading) DownloadManager.enqueueTrack(track) { toast = it } },
+                                    transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
+                                    leadingIcon = { when { isDownloading -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp); isDownloaded -> VectorCheckIcon(scheme.primary, 18.dp); else -> VectorDownloadIcon(scheme.primary, 18.dp) } },
                                 )
                             }
-
                             item {
-                                WearM3ListButton(
-                                    label = "换源",
-                                    onClick = onOpenSourceSwitch,
-                                    transformation = SurfaceTransformation(spec),
-                                    modifier = Modifier.transformedHeight(this, spec),
-                                    leadingIcon = { VectorSwapIcon(color = scheme.primary, size = 18.dp) },
-                                )
+                                WearM3ListButton("换源", onOpenSourceSwitch, showChevron = true, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorSwapIcon(scheme.primary, 18.dp) })
                             }
                         }
-
                         item {
-                            WearM3ListButton(
-                                label = "下一首播放",
-                                onClick = {
-                                    PlaybackManager.addPlayNext(track)
-                                    toast = "已加入下一首"
-                                },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorQueueIcon(color = scheme.onSurface, size = 18.dp) },
-                            )
+                            WearM3ListButton("下一首播放", { PlaybackManager.addPlayNext(track); toast = "已加入下一首" }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorQueueIcon(scheme.primary, 18.dp) })
                         }
                     }
                 }
@@ -1188,10 +794,7 @@ fun SongDetailScreen(
 }
 
 @Composable
-fun SourceSwitchScreen(
-    onSelectedAndPop: () -> Unit,
-    onBack: () -> Unit,
-) {
+fun SourceSwitchScreen(onSelectedAndPop: () -> Unit, onBack: () -> Unit) {
     val state by PlaybackManager.state.collectAsState()
     val lxState by LxSourceManager.state.collectAsState()
     val listState = rememberTransformingLazyColumnState()
@@ -1203,90 +806,36 @@ fun SourceSwitchScreen(
     var loading by remember(origin?.id) { mutableStateOf(true) }
 
     LaunchedEffect(origin?.id) {
-        if (origin == null) {
-            loading = false
-            return@LaunchedEffect
-        }
+        if (origin == null) { loading = false; return@LaunchedEffect }
         loading = true
         val platforms = lxState.activePlatformCodes().ifEmpty { LxPlatform.DEFAULT_PRIORITY }
         val keyword = listOf(origin.name, origin.artist).filter { it.isNotBlank() }.joinToString(" ").trim()
-        val found = withContext(Dispatchers.IO) {
-            LxSearchClient.searchAggregated(keyword, platforms = platforms, perPlatformLimit = 5)
-        }
-        alternatives = found
+        alternatives = withContext(Dispatchers.IO) { LxSearchClient.searchAggregated(keyword, platforms, 5) }
         loading = false
     }
 
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(modifier = Modifier.fillMaxSize()) {
             WearPageSurfaceBackdrop()
-
             ScreenScaffold(scrollState = listState) { contentPadding ->
                 TransformingLazyColumn(
-                    state = listState,
-                    contentPadding = contentPadding,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    state = listState, contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    item {
-                        ListHeader(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        ) {
-                            Text(text = "换源")
-                        }
-                    }
-
+                    item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "换源") } }
                     if (origin != null) {
-                        item {
-                            Text(
-                                text = origin.name,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                            )
-                        }
+                        item { Text(text = origin.name, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)) }
                     }
-
                     when {
-                        loading -> {
-                            item {
-                                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                                }
-                            }
-                        }
-
-                        alternatives.isEmpty() -> {
-                            item {
-                                Text(
-                                    text = "未找到其他平台候选",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                )
-                            }
-                        }
-
-                        else -> {
-                            items(alternatives, key = { "${it.platform}_${it.songmid}_${it.id}" }) { meta ->
-                                val itemTrack = TrackItem.fromLxMeta(meta)
-                                WearTrackRow(
-                                    track = itemTrack,
-                                    sourceBadge = LxPlatform.labelOf(meta.platform),
-                                    onClick = {
-                                        PlaybackManager.playSelectedLxAlternative(meta)
-                                        onSelectedAndPop()
-                                    },
-                                    transformation = SurfaceTransformation(spec),
-                                    modifier = Modifier.transformedHeight(this, spec),
-                                )
-                            }
+                        loading -> item { Box(modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(modifier = Modifier.size(24.dp)) } }
+                        alternatives.isEmpty() -> item { Text(text = "未找到其他平台候选", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(16.dp)) }
+                        else -> items(alternatives, key = { "${it.platform}_${it.songmid}_${it.id}" }) { meta ->
+                            WearTrackRow(
+                                track = TrackItem.fromLxMeta(meta), sourceBadge = LxPlatform.labelOf(meta.platform),
+                                onClick = { PlaybackManager.playSelectedLxAlternative(meta); onSelectedAndPop() },
+                                transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
+                            )
                         }
                     }
                 }

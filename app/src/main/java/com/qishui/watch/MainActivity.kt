@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -70,13 +73,19 @@ import com.qishui.watch.bridge.NativeBridge
 import com.qishui.watch.bridge.PlaylistItem
 import com.qishui.watch.lx.LxSourceManager
 import com.qishui.watch.lx.LxTrackMatcher
+import com.qishui.watch.player.AudioFxController
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.AppearanceSettingsStore
+import com.qishui.watch.state.CustomFontStore
 import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
+import com.qishui.watch.state.ListeningStatsStore
 import com.qishui.watch.state.LyricsSettingsStore
 import com.qishui.watch.state.SearchHistoryStore
+import com.qishui.watch.ui.AudioEngineScreen
+import com.qishui.watch.ui.CustomFontScreen
 import com.qishui.watch.ui.DownloadsScreen
+import com.qishui.watch.ui.ListeningStatsScreen
 import com.qishui.watch.ui.LocalAudioScreen
 import com.qishui.watch.ui.LocalFileBrowserScreen
 import com.qishui.watch.ui.LxImportQrScreen
@@ -140,17 +149,15 @@ private sealed interface AppRoute {
     data object SeekSpeed : AppRoute
     data object SleepTimer : AppRoute
     data object LyricsSettings : AppRoute
+    data object AudioEngine : AppRoute
+    data object ListeningStats : AppRoute
+    data object CustomFont : AppRoute
     data object RoamingScenes : AppRoute
     data object ThemePicker : AppRoute
     data object Settings : AppRoute
 }
 
-private enum class NavTransitionKind {
-    PUSH,
-    POP,
-    SWIPE_POP,
-    FADE,
-}
+private enum class NavTransitionKind { PUSH, POP, SWIPE_POP, FADE }
 
 private val ExpressiveDecelEasing = CubicBezierEasing(0.18f, 0.0f, 0.0f, 1.0f)
 
@@ -166,11 +173,14 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        AudioFxController.init(this)
         LxSourceManager.init(this)
         LxTrackMatcher.init(this)
         LyricsSettingsStore.init(this)
         AppearanceSettingsStore.init(this)
         SearchHistoryStore.init(this)
+        ListeningStatsStore.init(this)
+        CustomFontStore.init(this)
         PlaybackManager.ensureConnected(this)
 
         val dataDir = filesDir.absolutePath
@@ -180,10 +190,19 @@ class MainActivity : ComponentActivity() {
         setContent {
             var currentPreset by remember { mutableStateOf(initialPreset) }
             val appearance by AppearanceSettingsStore.state.collectAsState()
+            val fontState by CustomFontStore.state.collectAsState()
+
+            // AOD 熄屏微光常亮控制
+            DisposableEffect(appearance.aodDimModeEnabled) {
+                if (appearance.aodDimModeEnabled) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            }
+
             var coverSeedColor by remember { mutableStateOf<Color?>(null) }
             var coverBitmap by remember { mutableStateOf<Bitmap?>(null) }
             var coverFluidPalette by remember {
-                mutableStateOf(DynamicColorExtractor.buildSixColorsFromSeed(Color(0xFFA7B6CB)))
+                mutableStateOf(DynamicColorExtractor.buildSixColorsFromSeed(Color(0xFF9FB8FF)))
             }
 
             val playingCoverFlow = remember {
@@ -191,9 +210,10 @@ class MainActivity : ComponentActivity() {
             }
             val playingCover by playingCoverFlow.collectAsState(initial = "")
 
-            LaunchedEffect(playingCover) {
+            LaunchedEffect(playingCover, appearance.hdCoverCacheEnabled) {
                 if (playingCover.isNotBlank()) {
-                    val bmp = CoverImageCache.loadBitmap(playingCover, 96)
+                    val targetPx = if (appearance.hdCoverCacheEnabled) 180 else 96
+                    val bmp = CoverImageCache.loadBitmap(playingCover, targetPx)
                     if (bmp != null) {
                         val (seed, sixPalette) = withContext(Dispatchers.Default) {
                             val pal = DynamicColorExtractor.extractSixColorPalette(bmp, currentPreset.previewPrimary)
@@ -215,6 +235,7 @@ class MainActivity : ComponentActivity() {
                 preset = currentPreset,
                 coverColorsEnabled = appearance.coverColorsEnabled,
                 coverSeedColor = coverSeedColor,
+                customFontFamily = fontState.activeFamily,
             ) {
                 CompositionLocalProvider(
                     LocalSharedCoverBackdrop provides (coverBitmap.takeIf { appearance.shareBackground }),
@@ -232,10 +253,7 @@ class MainActivity : ComponentActivity() {
                                 coverFluidPalette = DynamicColorExtractor.buildSixColorsFromSeed(newPreset.previewPrimary)
                             }
                         },
-                        onExitApp = {
-                            // 退出界面回到表盘，后台 MediaSessionService 继续无缝播歌
-                            finish()
-                        },
+                        onExitApp = { finish() },
                     )
                 }
             }
@@ -247,19 +265,13 @@ class MainActivity : ComponentActivity() {
 private fun AutoHidingPageIndicator(pagerState: PagerState) {
     var show by remember { mutableStateOf(false) }
     LaunchedEffect(pagerState.isScrollInProgress, pagerState.currentPage) {
-        if (pagerState.isScrollInProgress) {
-            show = true
-        } else {
-            show = true
+        show = true
+        if (!pagerState.isScrollInProgress) {
             delay(1100L)
             show = false
         }
     }
-    val alpha by animateFloatAsState(
-        targetValue = if (show) 0.92f else 0f,
-        animationSpec = tween(durationMillis = if (show) 120 else 320),
-        label = "auto_hide_page_ind",
-    )
+    val alpha by animateFloatAsState(if (show) 0.92f else 0f, tween(if (show) 120 else 320), label = "auto_hide_page_ind")
     if (alpha > 0.01f) {
         Box(modifier = Modifier.graphicsLayer { this.alpha = alpha }) {
             HorizontalPageIndicator(pagerState = pagerState)
@@ -302,10 +314,6 @@ private fun QishuiWatchApp(
         backStack = backStack + route
     }
 
-    /**
-     * 路由核验 + 380ms 防连弹 `popRoute`：
-     * 彻底杜绝 Wear OS 系统边缘返回与页面内右滑手势同时触发导致“一返回连退两层直跳主页”！
-     */
     fun popRoute(expectedRoute: AppRoute? = null, fromSwipe: Boolean = false) {
         if (backStack.size <= 1) return
         val now = SystemClock.uptimeMillis()
@@ -350,10 +358,7 @@ private fun QishuiWatchApp(
             if (acct.ok && acct.loggedIn) account = acct
             scope.launch(Dispatchers.IO) {
                 val pls = NativeBridge.getMyPlaylists("", 30)
-                if (pls.ok) {
-                    LibraryStateStore.myPlaylists = pls.playlists
-                    LibraryStateStore.myPlaylistsLoaded = true
-                }
+                if (pls.ok) { LibraryStateStore.myPlaylists = pls.playlists; LibraryStateStore.myPlaylistsLoaded = true }
             }
         }
         transitionKind = NavTransitionKind.FADE
@@ -382,7 +387,6 @@ private fun QishuiWatchApp(
         }
     }
 
-    // 子页面返回：严格只退一层（受 380ms 防双弹保护）
     BackHandler(enabled = backStack.size > 1) {
         if (currentRoute == AppRoute.NowPlayingOverlay && overlayPagerState.currentPage == 1) {
             scope.launch { overlayPagerState.animateScrollToPage(0) }
@@ -391,19 +395,15 @@ private fun QishuiWatchApp(
         }
     }
 
-    // 顶层三屏返回逻辑（彻底修复卡死无法退出应用！）：
-    // - 仅在 Page 2（歌词页）拦截返回 -> 回到 Page 1（播控）
-    // - 在 Page 1（播控）和 Page 0（浏览）绝不拦截返回 -> 右滑边缘返回或按实体返回键直接平滑退出应用到表盘！
     BackHandler(enabled = backStack.size == 1 && currentRoute == AppRoute.TopLevel && topPagerState.currentPage == 2) {
         scope.launch { topPagerState.animateScrollToPage(1) }
     }
 
     val isPlayerSurface = (currentRoute == AppRoute.TopLevel && topPagerState.currentPage != 0) ||
         currentRoute == AppRoute.NowPlayingOverlay
+    val showTopTimeText = currentRoute !is AppRoute.Boot && currentRoute !is AppRoute.BootError && currentRoute != AppRoute.PlayerVolume
 
-    val showTopTimeText = currentRoute !is AppRoute.Boot &&
-        currentRoute !is AppRoute.BootError &&
-        currentRoute != AppRoute.PlayerVolume
+    val fluidEnabledNow = appearance.fluidBackgroundEnabled && !appearance.powerSaverEnabled
 
     AppScaffold(
         timeText = {
@@ -416,86 +416,61 @@ private fun QishuiWatchApp(
         },
     ) {
         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            // 旗舰级 Wear OS MD3 Expressive 方向景深过渡动画（前进缩放浮入 / 返回景深退场 / 滑动无感衔接）
             AnimatedContent(
                 targetState = currentRoute,
                 transitionSpec = {
+                    val use3dFlip = appearance.flip3dAnimationEnabled && !appearance.powerSaverEnabled
                     when (transitionKind) {
                         NavTransitionKind.PUSH -> {
-                            (scaleIn(
-                                initialScale = 0.90f,
-                                animationSpec = tween(250, easing = ExpressiveDecelEasing),
-                            ) + slideInHorizontally(
-                                animationSpec = tween(250, easing = ExpressiveDecelEasing),
-                            ) { it / 6 } + fadeIn(tween(200))) togetherWith
-                                (scaleOut(
-                                    targetScale = 0.92f,
-                                    animationSpec = tween(210, easing = ExpressiveDecelEasing),
-                                ) + slideOutHorizontally(
-                                    animationSpec = tween(210, easing = ExpressiveDecelEasing),
-                                ) { -it / 9 } + fadeOut(tween(160)))
+                            if (use3dFlip) {
+                                (scaleIn(0.84f, TransformOrigin(0.5f, 0.5f), tween(280, easing = ExpressiveDecelEasing)) +
+                                    slideInHorizontally(tween(280, easing = ExpressiveDecelEasing)) { it / 3 } +
+                                    fadeIn(tween(200))) togetherWith
+                                    (scaleOut(0.86f, TransformOrigin(0.5f, 0.5f), tween(220, easing = ExpressiveDecelEasing)) +
+                                        slideOutHorizontally(tween(220, easing = ExpressiveDecelEasing)) { -it / 4 } +
+                                        fadeOut(tween(160)))
+                            } else {
+                                (scaleIn(0.90f, animationSpec = tween(250, easing = ExpressiveDecelEasing)) +
+                                    slideInHorizontally(tween(250, easing = ExpressiveDecelEasing)) { it / 6 } +
+                                    fadeIn(tween(200))) togetherWith
+                                    (scaleOut(0.92f, animationSpec = tween(210, easing = ExpressiveDecelEasing)) +
+                                        slideOutHorizontally(tween(210, easing = ExpressiveDecelEasing)) { -it / 9 } +
+                                        fadeOut(tween(160)))
+                            }
                         }
 
                         NavTransitionKind.POP -> {
-                            (scaleIn(
-                                initialScale = 0.92f,
-                                animationSpec = tween(230, easing = ExpressiveDecelEasing),
-                            ) + slideInHorizontally(
-                                animationSpec = tween(230, easing = ExpressiveDecelEasing),
-                            ) { -it / 7 } + fadeIn(tween(190))) togetherWith
-                                (scaleOut(
-                                    targetScale = 0.92f,
-                                    animationSpec = tween(200, easing = ExpressiveDecelEasing),
-                                ) + slideOutHorizontally(
-                                    animationSpec = tween(200, easing = ExpressiveDecelEasing),
-                                ) { it / 4 } + fadeOut(tween(150)))
+                            (scaleIn(0.92f, animationSpec = tween(230, easing = ExpressiveDecelEasing)) +
+                                slideInHorizontally(tween(230, easing = ExpressiveDecelEasing)) { -it / 7 } +
+                                fadeIn(tween(190))) togetherWith
+                                (scaleOut(0.92f, animationSpec = tween(200, easing = ExpressiveDecelEasing)) +
+                                    slideOutHorizontally(tween(200, easing = ExpressiveDecelEasing)) { it / 4 } +
+                                    fadeOut(tween(150)))
                         }
 
                         NavTransitionKind.SWIPE_POP -> {
-                            (scaleIn(
-                                initialScale = 0.95f,
-                                animationSpec = tween(190, easing = ExpressiveDecelEasing),
-                            ) + fadeIn(tween(160))) togetherWith fadeOut(tween(70))
+                            (scaleIn(0.95f, animationSpec = tween(190, easing = ExpressiveDecelEasing)) + fadeIn(tween(160))) togetherWith fadeOut(tween(70))
                         }
 
-                        NavTransitionKind.FADE -> {
-                            fadeIn(tween(200)) togetherWith fadeOut(tween(140))
-                        }
+                        NavTransitionKind.FADE -> fadeIn(tween(200)) togetherWith fadeOut(tween(140))
                     }
                 },
                 label = "app_route_transition",
             ) { route ->
                 when (route) {
                     AppRoute.Boot -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize().background(Color.Black),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                                 CircularProgressIndicator(modifier = Modifier.size(28.dp))
                                 Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = "汽水手表",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.Bold,
-                                )
+                                Text(text = "汽水手表", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
 
                     is AppRoute.BootError -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize().background(Color.Black).padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.Black).padding(24.dp), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("启动失败", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
                                 Text(route.message, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                                 Button(onClick = { bootAttempt += 1 }) { Text("重试") }
@@ -508,16 +483,11 @@ private fun QishuiWatchApp(
                         val effectivePalette = remember(fluidPalette, topPrimaryColor) {
                             if (fluidPalette.size >= 6) fluidPalette else DynamicColorExtractor.buildSixColorsFromSeed(topPrimaryColor)
                         }
-                        // 在最左页（Page 0 浏览页）向右滑动直接跟手平滑退出应用到表盘！
-                        WatchSwipeDismissContainer(
-                            edgeOnly = false,
-                            enabled = topPagerState.currentPage == 0,
-                            onDismiss = onExitApp,
-                        ) {
+                        WatchSwipeDismissContainer(edgeOnly = false, enabled = topPagerState.currentPage == 0, onDismiss = onExitApp) {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 if (topPagerState.currentPage == 0) {
                                     WearPageSurfaceBackdrop()
-                                } else if (appearance.fluidBackgroundEnabled) {
+                                } else if (fluidEnabledNow) {
                                     FluidCoverBackground(
                                         palette = effectivePalette,
                                         transitionKey = playbackState.currentTrack?.id.orEmpty(),
@@ -526,10 +496,7 @@ private fun QishuiWatchApp(
                                         brightness = if (topPagerState.currentPage == 2) 0.84f else 0.82f,
                                     )
                                 } else {
-                                    WearArtworkBackdrop(
-                                        bitmap = coverBitmap,
-                                        scrimAlpha = 0.84f,
-                                    )
+                                    WearArtworkBackdrop(bitmap = coverBitmap, scrimAlpha = 0.86f)
                                 }
 
                                 HorizontalPagerScaffold(
@@ -540,11 +507,8 @@ private fun QishuiWatchApp(
                                         AnimatedPage(pageIndex = page, pagerState = topPagerState) {
                                             when (page) {
                                                 0 -> WearBrowseHomeScreen(
-                                                    account = account,
-                                                    isLoggedIn = isLoggedIn,
-                                                    onOpenNowPlaying = {
-                                                        scope.launch { topPagerState.animateScrollToPage(1) }
-                                                    },
+                                                    account = account, isLoggedIn = isLoggedIn,
+                                                    onOpenNowPlaying = { scope.launch { topPagerState.animateScrollToPage(1) } },
                                                     onOpenDiscoverSearch = { pushRoute(AppRoute.Search) },
                                                     onOpenPlaylists = { pushRoute(AppRoute.Playlists) },
                                                     onStartRoaming = {
@@ -567,17 +531,13 @@ private fun QishuiWatchApp(
                                                     onOpenVolume = { pushRoute(AppRoute.PlayerVolume) },
                                                     onOpenMore = { pushRoute(AppRoute.PlayerOptions) },
                                                     onOpenSongDetail = { pushRoute(AppRoute.SongDetail) },
-                                                    onOpenLibrary = {
-                                                        scope.launch { topPagerState.animateScrollToPage(0) }
-                                                    },
+                                                    onOpenLibrary = { scope.launch { topPagerState.animateScrollToPage(0) } },
                                                     onOpenRoamingScenes = { pushRoute(AppRoute.RoamingScenes) },
                                                 )
 
                                                 else -> WearRippleLyricsPage(
-                                                    lyrics = playbackState.lyrics,
-                                                    lyricsLoading = playbackState.lyricsLoading,
-                                                    isPlaying = playbackState.isPlaying,
-                                                    isPageActive = topPagerState.currentPage == 2,
+                                                    lyrics = playbackState.lyrics, lyricsLoading = playbackState.lyricsLoading,
+                                                    isPlaying = playbackState.isPlaying, isPageActive = topPagerState.currentPage == 2,
                                                     onTogglePlayPause = { PlaybackManager.togglePlayPause() },
                                                     onSeekTo = { ms -> PlaybackManager.seekTo(ms) },
                                                 )
@@ -595,12 +555,11 @@ private fun QishuiWatchApp(
                             if (fluidPalette.size >= 6) fluidPalette else DynamicColorExtractor.buildSixColorsFromSeed(overlayPrimaryColor)
                         }
                         WatchSwipeDismissContainer(
-                            edgeOnly = false,
-                            enabled = overlayPagerState.currentPage == 0,
+                            edgeOnly = false, enabled = overlayPagerState.currentPage == 0,
                             onDismiss = { popRoute(expectedRoute = AppRoute.NowPlayingOverlay, fromSwipe = true) },
                         ) {
                             Box(modifier = Modifier.fillMaxSize()) {
-                                if (appearance.fluidBackgroundEnabled) {
+                                if (fluidEnabledNow) {
                                     FluidCoverBackground(
                                         palette = effectivePalette,
                                         transitionKey = playbackState.currentTrack?.id.orEmpty(),
@@ -609,10 +568,7 @@ private fun QishuiWatchApp(
                                         brightness = if (overlayPagerState.currentPage == 1) 0.84f else 0.82f,
                                     )
                                 } else {
-                                    WearArtworkBackdrop(
-                                        bitmap = coverBitmap,
-                                        scrimAlpha = 0.84f,
-                                    )
+                                    WearArtworkBackdrop(bitmap = coverBitmap, scrimAlpha = 0.86f)
                                 }
 
                                 HorizontalPagerScaffold(
@@ -633,10 +589,8 @@ private fun QishuiWatchApp(
                                                 )
 
                                                 else -> WearRippleLyricsPage(
-                                                    lyrics = playbackState.lyrics,
-                                                    lyricsLoading = playbackState.lyricsLoading,
-                                                    isPlaying = playbackState.isPlaying,
-                                                    isPageActive = overlayPagerState.currentPage == 1,
+                                                    lyrics = playbackState.lyrics, lyricsLoading = playbackState.lyricsLoading,
+                                                    isPlaying = playbackState.isPlaying, isPageActive = overlayPagerState.currentPage == 1,
                                                     onTogglePlayPause = { PlaybackManager.togglePlayPause() },
                                                     onSeekTo = { ms -> PlaybackManager.seekTo(ms) },
                                                 )
@@ -648,187 +602,103 @@ private fun QishuiWatchApp(
                         }
                     }
 
-                    AppRoute.QrLogin -> {
-                        QrLoginScreen(
-                            onLoginSuccess = {
-                                isLoggedIn = true
-                                scope.launch(Dispatchers.IO) {
-                                    val acct = NativeBridge.getAccountInfo()
-                                    if (acct.ok && acct.loggedIn) account = acct
-                                }
-                                popRoute(expectedRoute = AppRoute.QrLogin)
-                            },
-                        )
-                    }
+                    AppRoute.QrLogin -> QrLoginScreen(onLoginSuccess = {
+                        isLoggedIn = true
+                        scope.launch(Dispatchers.IO) {
+                            val acct = NativeBridge.getAccountInfo()
+                            if (acct.ok && acct.loggedIn) account = acct
+                        }
+                        popRoute(expectedRoute = AppRoute.QrLogin)
+                    })
 
-                    AppRoute.Playlists -> {
-                        QishuiPlaylistsScreen(
-                            account = account,
-                            onOpenPlaylist = { pl -> pushRoute(AppRoute.PlaylistDetail(pl)) },
-                            onBack = { popRoute(expectedRoute = AppRoute.Playlists, fromSwipe = true) },
-                        )
-                    }
+                    AppRoute.Playlists -> QishuiPlaylistsScreen(account, { pushRoute(AppRoute.PlaylistDetail(it)) }, { popRoute(AppRoute.Playlists, true) })
 
-                    is AppRoute.PlaylistDetail -> {
-                        TrackListScreen(
-                            playlist = route.playlist,
-                            onPlayTrack = { trackList, idx ->
-                                PlaybackManager.playQueue(trackList, idx)
-                                openNowPlayingPreservingStack()
-                            },
-                            onBack = { popRoute(expectedRoute = route, fromSwipe = true) },
-                        )
-                    }
+                    is AppRoute.PlaylistDetail -> TrackListScreen(
+                        playlist = route.playlist,
+                        onPlayTrack = { list, idx -> PlaybackManager.playQueue(list, idx); openNowPlayingPreservingStack() },
+                        onBack = { popRoute(route, true) },
+                    )
 
-                    AppRoute.Search -> {
-                        SearchScreen(
-                            isEmbeddedLeftPage = false,
-                            onPlayTrack = { trackList, idx ->
-                                PlaybackManager.playQueue(trackList, idx)
-                                openNowPlayingPreservingStack()
-                            },
-                            onOpenLxSources = { pushRoute(AppRoute.LxSources) },
-                            onBack = { popRoute(expectedRoute = AppRoute.Search, fromSwipe = true) },
-                        )
-                    }
+                    AppRoute.Search -> SearchScreen(
+                        isEmbeddedLeftPage = false,
+                        onPlayTrack = { list, idx -> PlaybackManager.playQueue(list, idx); openNowPlayingPreservingStack() },
+                        onOpenLxSources = { pushRoute(AppRoute.LxSources) },
+                        onBack = { popRoute(AppRoute.Search, true) },
+                    )
 
-                    AppRoute.LocalAudio -> {
-                        LocalAudioScreen(
-                            onPlayTrack = { trackList, idx ->
-                                PlaybackManager.playQueue(trackList, idx)
-                                openNowPlayingPreservingStack()
-                            },
-                            onBack = { popRoute(expectedRoute = AppRoute.LocalAudio, fromSwipe = true) },
-                        )
-                    }
+                    AppRoute.LocalAudio -> LocalAudioScreen(
+                        onPlayTrack = { list, idx -> PlaybackManager.playQueue(list, idx); openNowPlayingPreservingStack() },
+                        onBack = { popRoute(AppRoute.LocalAudio, true) },
+                    )
 
-                    AppRoute.Downloads -> {
-                        DownloadsScreen(
-                            onPlayTrack = { trackList, idx ->
-                                PlaybackManager.playQueue(trackList, idx)
-                                openNowPlayingPreservingStack()
-                            },
-                            onBack = { popRoute(expectedRoute = AppRoute.Downloads, fromSwipe = true) },
-                        )
-                    }
+                    AppRoute.Downloads -> DownloadsScreen(
+                        onPlayTrack = { list, idx -> PlaybackManager.playQueue(list, idx); openNowPlayingPreservingStack() },
+                        onBack = { popRoute(AppRoute.Downloads, true) },
+                    )
 
-                    AppRoute.Queue -> {
-                        QueueScreen(onBack = { popRoute(expectedRoute = AppRoute.Queue, fromSwipe = true) })
-                    }
+                    AppRoute.Queue -> QueueScreen { popRoute(AppRoute.Queue, true) }
 
-                    AppRoute.LxSources -> {
-                        LxSourceScreen(
-                            onOpenLocalFileBrowser = { pushRoute(AppRoute.LocalFileBrowser) },
-                            onOpenQrImport = { pushRoute(AppRoute.LxImportQr) },
-                            onBack = { popRoute(expectedRoute = AppRoute.LxSources, fromSwipe = true) },
-                        )
-                    }
+                    AppRoute.LxSources -> LxSourceScreen(
+                        onOpenLocalFileBrowser = { pushRoute(AppRoute.LocalFileBrowser) },
+                        onOpenQrImport = { pushRoute(AppRoute.LxImportQr) },
+                        onBack = { popRoute(AppRoute.LxSources, true) },
+                    )
 
-                    AppRoute.LocalFileBrowser -> {
-                        LocalFileBrowserScreen(onBack = { popRoute(expectedRoute = AppRoute.LocalFileBrowser, fromSwipe = true) })
-                    }
+                    AppRoute.LocalFileBrowser -> LocalFileBrowserScreen { popRoute(AppRoute.LocalFileBrowser, true) }
+                    AppRoute.LxImportQr -> LxImportQrScreen { popRoute(AppRoute.LxImportQr, true) }
+                    AppRoute.PlayerVolume -> PlayerVolumeScreen { popRoute(AppRoute.PlayerVolume, true) }
 
-                    AppRoute.LxImportQr -> {
-                        LxImportQrScreen(onBack = { popRoute(expectedRoute = AppRoute.LxImportQr, fromSwipe = true) })
-                    }
+                    AppRoute.PlayerOptions -> PlayerOptionsScreen(
+                        qualityKey = qualityKey, signerModeKey = signerModeKey,
+                        onQualityChanged = { newQ -> qualityKey = newQ; PlaybackManager.preferredQualityKey = newQ },
+                        onOpenSongDetail = { pushRoute(AppRoute.SongDetail) },
+                        onOpenSeekSpeed = { pushRoute(AppRoute.SeekSpeed) },
+                        onOpenSleepTimer = { pushRoute(AppRoute.SleepTimer) },
+                        onOpenSourceSwitch = { pushRoute(AppRoute.SourceSwitch) },
+                        onOpenQueue = { pushRoute(AppRoute.Queue) },
+                        onOpenLyricsSettings = { pushRoute(AppRoute.LyricsSettings) },
+                        onOpenAudioEngine = { pushRoute(AppRoute.AudioEngine) },
+                        onOpenRoamingScenes = { pushRoute(AppRoute.RoamingScenes) },
+                        onBack = { popRoute(AppRoute.PlayerOptions, true) },
+                    )
 
-                    AppRoute.PlayerVolume -> {
-                        PlayerVolumeScreen(onBack = { popRoute(expectedRoute = AppRoute.PlayerVolume, fromSwipe = true) })
-                    }
+                    AppRoute.SongDetail -> SongDetailScreen({ pushRoute(AppRoute.SourceSwitch) }, { popRoute(AppRoute.SongDetail, true) })
+                    AppRoute.SourceSwitch -> SourceSwitchScreen({ popRoute(AppRoute.SourceSwitch) }, { popRoute(AppRoute.SourceSwitch, true) })
+                    AppRoute.SeekSpeed -> PlaybackSeekSpeedScreen { popRoute(AppRoute.SeekSpeed, true) }
+                    AppRoute.SleepTimer -> SleepTimerScreen { popRoute(AppRoute.SleepTimer, true) }
+                    AppRoute.LyricsSettings -> LyricsSettingsScreen { popRoute(AppRoute.LyricsSettings, true) }
+                    AppRoute.AudioEngine -> AudioEngineScreen { popRoute(AppRoute.AudioEngine, true) }
+                    AppRoute.ListeningStats -> ListeningStatsScreen { popRoute(AppRoute.ListeningStats, true) }
+                    AppRoute.CustomFont -> CustomFontScreen { popRoute(AppRoute.CustomFont, true) }
 
-                    AppRoute.PlayerOptions -> {
-                        PlayerOptionsScreen(
-                            qualityKey = qualityKey,
-                            signerModeKey = signerModeKey,
-                            onQualityChanged = { newQ ->
-                                qualityKey = newQ
-                                PlaybackManager.preferredQualityKey = newQ
-                            },
-                            onOpenSongDetail = { pushRoute(AppRoute.SongDetail) },
-                            onOpenSeekSpeed = { pushRoute(AppRoute.SeekSpeed) },
-                            onOpenSleepTimer = { pushRoute(AppRoute.SleepTimer) },
-                            onOpenSourceSwitch = { pushRoute(AppRoute.SourceSwitch) },
-                            onOpenQueue = { pushRoute(AppRoute.Queue) },
-                            onOpenLyricsSettings = { pushRoute(AppRoute.LyricsSettings) },
-                            onOpenRoamingScenes = { pushRoute(AppRoute.RoamingScenes) },
-                            onBack = { popRoute(expectedRoute = AppRoute.PlayerOptions, fromSwipe = true) },
-                        )
-                    }
+                    AppRoute.RoamingScenes -> RoamingSceneScreen(
+                        selectedScene = LibraryStateStore.selectedRoamingScene,
+                        onSelectScene = { scene ->
+                            LibraryStateStore.selectedRoamingScene = scene
+                            PlaybackManager.startRoaming(scene)
+                            openNowPlayingPreservingStack()
+                        },
+                        onBack = { popRoute(AppRoute.RoamingScenes, true) },
+                    )
 
-                    AppRoute.SongDetail -> {
-                        SongDetailScreen(
-                            onOpenSourceSwitch = { pushRoute(AppRoute.SourceSwitch) },
-                            onBack = { popRoute(expectedRoute = AppRoute.SongDetail, fromSwipe = true) },
-                        )
-                    }
+                    AppRoute.ThemePicker -> ThemePickerScreen(currentPreset, onSelectPreset) { popRoute(AppRoute.ThemePicker, true) }
 
-                    AppRoute.SourceSwitch -> {
-                        SourceSwitchScreen(
-                            onSelectedAndPop = { popRoute(expectedRoute = AppRoute.SourceSwitch) },
-                            onBack = { popRoute(expectedRoute = AppRoute.SourceSwitch, fromSwipe = true) },
-                        )
-                    }
-
-                    AppRoute.SeekSpeed -> {
-                        PlaybackSeekSpeedScreen(onBack = { popRoute(expectedRoute = AppRoute.SeekSpeed, fromSwipe = true) })
-                    }
-
-                    AppRoute.SleepTimer -> {
-                        SleepTimerScreen(onBack = { popRoute(expectedRoute = AppRoute.SleepTimer, fromSwipe = true) })
-                    }
-
-                    AppRoute.LyricsSettings -> {
-                        LyricsSettingsScreen(onBack = { popRoute(expectedRoute = AppRoute.LyricsSettings, fromSwipe = true) })
-                    }
-
-                    AppRoute.RoamingScenes -> {
-                        RoamingSceneScreen(
-                            selectedScene = LibraryStateStore.selectedRoamingScene,
-                            onSelectScene = { scene ->
-                                LibraryStateStore.selectedRoamingScene = scene
-                                PlaybackManager.startRoaming(scene)
-                                openNowPlayingPreservingStack()
-                            },
-                            onBack = { popRoute(expectedRoute = AppRoute.RoamingScenes, fromSwipe = true) },
-                        )
-                    }
-
-                    AppRoute.ThemePicker -> {
-                        ThemePickerScreen(
-                            selectedPreset = currentPreset,
-                            onSelectPreset = onSelectPreset,
-                            onBack = { popRoute(expectedRoute = AppRoute.ThemePicker, fromSwipe = true) },
-                        )
-                    }
-
-                    AppRoute.Settings -> {
-                        SettingsScreen(
-                            account = account,
-                            isLoggedIn = isLoggedIn,
-                            engineInfo = engineInfo,
-                            signShort = signShort,
-                            currentPreset = currentPreset,
-                            qualityKey = qualityKey,
-                            signerModeKey = signerModeKey,
-                            onPreferencesChanged = { newQ, newS ->
-                                qualityKey = newQ
-                                signerModeKey = newS
-                                PlaybackManager.preferredQualityKey = newQ
-                            },
-                            onOpenThemePicker = { pushRoute(AppRoute.ThemePicker) },
-                            onOpenDownloads = { pushRoute(AppRoute.Downloads) },
-                            onOpenLxSources = { pushRoute(AppRoute.LxSources) },
-                            onOpenLyricsSettings = { pushRoute(AppRoute.LyricsSettings) },
-                            onOpenQrLogin = { pushRoute(AppRoute.QrLogin) },
-                            onAccountRefreshed = { acct -> account = acct },
-                            onLoggedOut = {
-                                account = null
-                                isLoggedIn = false
-                                popToBrowse()
-                            },
-                            onBack = { popRoute(expectedRoute = AppRoute.Settings, fromSwipe = true) },
-                        )
-                    }
+                    AppRoute.Settings -> SettingsScreen(
+                        account = account, isLoggedIn = isLoggedIn, engineInfo = engineInfo, signShort = signShort,
+                        currentPreset = currentPreset, qualityKey = qualityKey, signerModeKey = signerModeKey,
+                        onPreferencesChanged = { newQ, newS -> qualityKey = newQ; signerModeKey = newS; PlaybackManager.preferredQualityKey = newQ },
+                        onOpenThemePicker = { pushRoute(AppRoute.ThemePicker) },
+                        onOpenDownloads = { pushRoute(AppRoute.Downloads) },
+                        onOpenLxSources = { pushRoute(AppRoute.LxSources) },
+                        onOpenLyricsSettings = { pushRoute(AppRoute.LyricsSettings) },
+                        onOpenAudioEngine = { pushRoute(AppRoute.AudioEngine) },
+                        onOpenListeningStats = { pushRoute(AppRoute.ListeningStats) },
+                        onOpenCustomFont = { pushRoute(AppRoute.CustomFont) },
+                        onOpenQrLogin = { pushRoute(AppRoute.QrLogin) },
+                        onAccountRefreshed = { account = it },
+                        onLoggedOut = { account = null; isLoggedIn = false; popToBrowse() },
+                        onBack = { popRoute(AppRoute.Settings, true) },
+                    )
                 }
             }
         }
@@ -839,10 +709,7 @@ private fun readSigningSha256Prefix(context: Context): String {
     return runCatching {
         val pm = context.packageManager
         val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.getPackageInfo(
-                context.packageName,
-                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
-            )
+            pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
         } else {
             @Suppress("DEPRECATION")
             pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
@@ -851,7 +718,6 @@ private fun readSigningSha256Prefix(context: Context): String {
         val certBytes = signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
             ?: signingInfo?.signingCertificateHistory?.firstOrNull()?.toByteArray()
             ?: return@runCatching "未知"
-        val digest = MessageDigest.getInstance("SHA-256").digest(certBytes)
-        digest.joinToString(separator = "") { b -> "%02X".format(b) }.take(12)
+        MessageDigest.getInstance("SHA-256").digest(certBytes).joinToString("") { "%02X".format(it) }.take(12)
     }.getOrDefault("读取失败")
 }

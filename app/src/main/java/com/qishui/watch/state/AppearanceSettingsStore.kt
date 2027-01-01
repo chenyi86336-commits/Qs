@@ -10,6 +10,13 @@ data class WearAppearanceSettings(
     val fluidBackgroundEnabled: Boolean = true,
     val shareBackground: Boolean = false,
     val showBatteryPercent: Boolean = false,
+    val coverFlowEnabled: Boolean = true,
+    val hiResBadgeEnabled: Boolean = true,
+    val rhythmVisualizerEnabled: Boolean = true,
+    val flip3dAnimationEnabled: Boolean = false,
+    val hdCoverCacheEnabled: Boolean = true,
+    val aodDimModeEnabled: Boolean = false,
+    val powerSaverEnabled: Boolean = false,
 )
 
 object AppearanceSettingsStore {
@@ -18,6 +25,13 @@ object AppearanceSettingsStore {
     private const val KEY_FLUID_BG = "fluid_bg"
     private const val KEY_SHARE_BG = "share_bg"
     private const val KEY_BATTERY = "show_battery"
+    private const val KEY_COVER_FLOW = "cover_flow_enabled"
+    private const val KEY_HIRES_BADGE = "hires_badge"
+    private const val KEY_RHYTHM_VIZ = "rhythm_viz"
+    private const val KEY_FLIP_3D = "flip_3d"
+    private const val KEY_HD_COVER = "hd_cover"
+    private const val KEY_AOD_DIM = "aod_dim"
+    private const val KEY_POWER_SAVER = "power_saver"
 
     private val _state = MutableStateFlow(WearAppearanceSettings())
     val state: StateFlow<WearAppearanceSettings> = _state.asStateFlow()
@@ -35,6 +49,13 @@ object AppearanceSettingsStore {
             fluidBackgroundEnabled = p.getBoolean(KEY_FLUID_BG, true),
             shareBackground = p.getBoolean(KEY_SHARE_BG, false),
             showBatteryPercent = p.getBoolean(KEY_BATTERY, false),
+            coverFlowEnabled = p.getBoolean(KEY_COVER_FLOW, true),
+            hiResBadgeEnabled = p.getBoolean(KEY_HIRES_BADGE, true),
+            rhythmVisualizerEnabled = p.getBoolean(KEY_RHYTHM_VIZ, true),
+            flip3dAnimationEnabled = p.getBoolean(KEY_FLIP_3D, false),
+            hdCoverCacheEnabled = p.getBoolean(KEY_HD_COVER, true),
+            aodDimModeEnabled = p.getBoolean(KEY_AOD_DIM, false),
+            powerSaverEnabled = p.getBoolean(KEY_POWER_SAVER, false),
         )
     }
 
@@ -47,6 +68,13 @@ object AppearanceSettingsStore {
             .putBoolean(KEY_FLUID_BG, next.fluidBackgroundEnabled)
             .putBoolean(KEY_SHARE_BG, next.shareBackground)
             .putBoolean(KEY_BATTERY, next.showBatteryPercent)
+            .putBoolean(KEY_COVER_FLOW, next.coverFlowEnabled)
+            .putBoolean(KEY_HIRES_BADGE, next.hiResBadgeEnabled)
+            .putBoolean(KEY_RHYTHM_VIZ, next.rhythmVisualizerEnabled)
+            .putBoolean(KEY_FLIP_3D, next.flip3dAnimationEnabled)
+            .putBoolean(KEY_HD_COVER, next.hdCoverCacheEnabled)
+            .putBoolean(KEY_AOD_DIM, next.aodDimModeEnabled)
+            .putBoolean(KEY_POWER_SAVER, next.powerSaverEnabled)
             .apply()
     }
 }

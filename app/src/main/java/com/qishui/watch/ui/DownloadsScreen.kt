@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -43,6 +44,7 @@ import com.qishui.watch.ui.components.VectorPlayIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListButton
 import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
+import com.qishui.watch.ui.components.WearSegmentedTabRow
 import com.qishui.watch.ui.components.WearSelectableTrackRow
 import com.qishui.watch.ui.components.WearTrackRow
 
@@ -62,44 +64,21 @@ fun DownloadsScreen(
 
     LaunchedEffect(Unit) { DownloadManager.refresh() }
     val trackItems = remember(dlState.tracks) { dlState.tracks.map { it.toTrackItem() } }
-
-    LaunchedEffect(dlState.tracks.size) {
-        if (dlState.tracks.isEmpty()) {
-            manageMode = false
-            selectedIds = emptySet()
-        }
-    }
+    LaunchedEffect(dlState.tracks.size) { if (dlState.tracks.isEmpty()) { manageMode = false; selectedIds = emptySet() } }
 
     val showDeleteEdge = manageMode && selectedIds.isNotEmpty()
 
     val listBody: @Composable (PaddingValues) -> Unit = { contentPadding ->
         TransformingLazyColumn(
-            state = listState,
-            contentPadding = contentPadding,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            state = listState, contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.fillMaxSize(),
         ) {
             item {
-                ListHeader(
-                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                ) {
+                ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = when {
-                                manageMode && selectedIds.isNotEmpty() -> "已选 ${selectedIds.size} 首"
-                                manageMode -> "管理离线音乐"
-                                else -> "离线音乐"
-                            },
-                        )
-                        if (!manageMode) {
-                            Text(
-                                text = "${dlState.tracks.size} 首 · ${dlState.formattedTotalSize()}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                            )
-                        }
+                        Text(text = when { manageMode && selectedIds.isNotEmpty() -> "已选 ${selectedIds.size} 首"; manageMode -> "管理离线音乐"; else -> "离线音乐" })
+                        if (!manageMode) Text(text = "${dlState.tracks.size} 首 · ${dlState.formattedTotalSize()}", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
                     }
                 }
             }
@@ -109,66 +88,36 @@ fun DownloadsScreen(
                     WearM3ListButton(
                         label = dlState.statusNote.ifBlank { "下载中..." },
                         secondaryLabel = dlState.queuedIds.size.takeIf { it > 0 }?.let { "剩余 $it 首" },
-                        highlighted = true,
-                        onClick = {},
-                        transformation = SurfaceTransformation(spec),
-                        modifier = Modifier.transformedHeight(this, spec),
+                        highlighted = true, onClick = {},
+                        transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                         leadingIcon = { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) },
                     )
                 }
             }
 
             if (dlState.tracks.isNotEmpty()) {
-                if (manageMode) {
-                    item {
+                item {
+                    if (manageMode) {
                         val allSelected = selectedIds.size >= dlState.tracks.size
-                        Row(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
+                        WearSegmentedTabRow(
+                            leftLabel = if (allSelected) "取消全选" else "全选",
+                            rightLabel = "完成",
+                            selectedIndex = if (allSelected) 0 else -1,
+                            onSelect = { idx ->
+                                if (idx == 0) selectedIds = if (allSelected) emptySet() else dlState.tracks.map { it.id }.toSet()
+                                else { manageMode = false; selectedIds = emptySet() }
+                            },
+                            modifier = Modifier.padding(vertical = 2.dp),
+                        )
+                    } else {
+                        Row(modifier = Modifier.fillMaxWidth().height(44.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                             WearM3ListButton(
-                                label = if (allSelected) "取消全选" else "全选",
-                                highlighted = allSelected,
-                                onClick = {
-                                    selectedIds = if (allSelected) emptySet() else dlState.tracks.map { it.id }.toSet()
-                                },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.weight(1f),
-                            )
-                            WearM3ListButton(
-                                label = "完成",
-                                onClick = {
-                                    manageMode = false
-                                    selectedIds = emptySet()
-                                },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.weight(0.8f),
-                            )
-                        }
-                    }
-                } else {
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            WearM3ListButton(
-                                label = "播放全部",
-                                highlighted = true,
-                                onClick = { onPlayTrack(trackItems, 0) },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.weight(1f),
+                                label = "播放全部", highlighted = true, onClick = { onPlayTrack(trackItems, 0) },
+                                modifier = Modifier.weight(1f).height(42.dp),
                                 leadingIcon = { VectorPlayIcon(color = scheme.primary, size = 18.dp) },
                             )
-                            FilledTonalIconButton(
-                                onClick = {
-                                    manageMode = true
-                                    selectedIds = emptySet()
-                                },
-                                modifier = Modifier.size(46.dp),
-                            ) {
-                                VectorChecklistIcon(color = scheme.onSurface, size = 19.dp)
+                            FilledTonalIconButton(onClick = { manageMode = true; selectedIds = emptySet() }, modifier = Modifier.size(42.dp)) {
+                                VectorChecklistIcon(color = scheme.onSurface, size = 18.dp)
                             }
                         }
                     }
@@ -178,10 +127,8 @@ fun DownloadsScreen(
             if (dlState.tracks.isEmpty()) {
                 item {
                     Text(
-                        text = "暂无离线歌曲\n在歌单或搜索页点多选图标即可批量下载",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
+                        text = "暂无离线歌曲\n在歌单或搜索页点多选即可批量下载",
+                        style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
                     )
                 }
@@ -191,27 +138,17 @@ fun DownloadsScreen(
                     if (manageMode) {
                         val isSelected = dlItem.id in selectedIds
                         WearSelectableTrackRow(
-                            track = track,
-                            selected = isSelected,
-                            subtitleOverride = "${dlItem.artist} · ${dlItem.formattedSize()}",
+                            track = track, selected = isSelected, subtitleOverride = "${dlItem.artist} · ${dlItem.formattedSize()}",
                             destructiveSelection = true,
-                            onToggle = {
-                                selectedIds = if (isSelected) selectedIds - dlItem.id else selectedIds + dlItem.id
-                            },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
+                            onToggle = { selectedIds = if (isSelected) selectedIds - dlItem.id else selectedIds + dlItem.id },
+                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                         )
                     } else {
                         val isCurrent = playback.currentTrack?.id == dlItem.id
                         WearTrackRow(
-                            track = track,
-                            onClick = { onPlayTrack(trackItems, index) },
-                            isCurrent = isCurrent,
-                            isPlaying = isCurrent && playback.isPlaying,
-                            isOffline = true,
-                            sourceBadge = dlItem.formattedSize(),
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
+                            track = track, onClick = { onPlayTrack(trackItems, index) },
+                            isCurrent = isCurrent, isPlaying = isCurrent && playback.isPlaying, isOffline = true,
+                            sourceBadge = dlItem.formattedSize(), transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                         )
                     }
                 }
@@ -221,47 +158,26 @@ fun DownloadsScreen(
 
     WatchSwipeDismissContainer(
         edgeOnly = false,
-        onDismiss = {
-            if (manageMode) {
-                manageMode = false
-                selectedIds = emptySet()
-            } else {
-                onBack()
-            }
-        },
+        onDismiss = { if (manageMode) { manageMode = false; selectedIds = emptySet() } else onBack() },
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             WearPageSurfaceBackdrop()
-
             if (showDeleteEdge) {
                 ScreenScaffold(
                     scrollState = listState,
                     edgeButton = {
                         EdgeButton(
                             onClick = {
-                                val toDelete = selectedIds.toList()
-                                for (id in toDelete) {
-                                    DownloadManager.deleteTrack(id)
-                                }
-                                selectedIds = emptySet()
-                                manageMode = false
+                                for (id in selectedIds.toList()) DownloadManager.deleteTrack(id)
+                                selectedIds = emptySet(); manageMode = false
                             },
                             buttonSize = EdgeButtonSize.Small,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = scheme.errorContainer,
-                                contentColor = scheme.onErrorContainer,
-                            ),
-                        ) {
-                            Text(text = "删除 (${selectedIds.size})")
-                        }
+                            colors = ButtonDefaults.buttonColors(scheme.errorContainer, scheme.onErrorContainer),
+                        ) { Text(text = "删除 (${selectedIds.size})") }
                     },
-                ) { contentPadding ->
-                    listBody(contentPadding)
-                }
+                ) { listBody(it) }
             } else {
-                ScreenScaffold(scrollState = listState) { contentPadding ->
-                    listBody(contentPadding)
-                }
+                ScreenScaffold(scrollState = listState) { listBody(it) }
             }
         }
     }
