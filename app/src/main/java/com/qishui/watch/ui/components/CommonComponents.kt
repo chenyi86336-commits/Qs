@@ -1,5 +1,6 @@
 package com.qishui.watch.ui.components
 
+import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.ClipboardManager
 import android.content.Context
@@ -7,12 +8,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.os.BatteryManager
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -25,8 +28,6 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,16 +65,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -87,6 +86,7 @@ import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ListSubHeader
 import androidx.wear.compose.material3.MaterialTheme
@@ -177,8 +177,49 @@ fun WearPageSurfaceBackdrop(modifier: Modifier = Modifier) {
 }
 
 /**
- * 专用双段式顶部切换胶囊栏（彻底修复 TransformingLazyColumn 下滑时并排按钮被垂直压扁变形的 Bug！）：
- * 固定 40dp 圆润高度、不施加非等比 SurfaceTransformation，上下滑动永远保持挺拔对称。
+ * 纯展示信息卡（无点击态、无假按钮按压反馈）：用于下载状态、版本信息、流参数、统计卡片等。
+ */
+@Composable
+fun WearInfoCard(
+    title: String,
+    subtitle: String? = null,
+    highlighted: Boolean = false,
+    modifier: Modifier = Modifier,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val bg = if (highlighted) scheme.primaryContainer.copy(alpha = 0.72f) else scheme.surfaceContainerLow
+    val titleColor = if (highlighted) scheme.onPrimaryContainer else scheme.onSurface
+    val subColor = if (highlighted) scheme.onPrimaryContainer.copy(alpha = 0.78f) else scheme.onSurfaceVariant
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(bg)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (leading != null) {
+            Box(contentAlignment = Alignment.Center) { leading() }
+            Spacer(modifier = Modifier.width(9.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, color = titleColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!subtitle.isNullOrBlank()) {
+                Text(text = subtitle, color = subColor, fontSize = 10.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (trailing != null) {
+            Spacer(modifier = Modifier.width(6.dp))
+            trailing()
+        }
+    }
+}
+
+/**
+ * 专用双段式顶部切换胶囊栏（固定 44dp 触区、绝不随滚动压扁变形）
  */
 @Composable
 fun WearSegmentedTabRow(
@@ -189,10 +230,11 @@ fun WearSegmentedTabRow(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val view = LocalView.current
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(44.dp)
             .clip(RoundedCornerShape(50))
             .background(scheme.surfaceContainerLow)
             .padding(3.dp),
@@ -207,7 +249,10 @@ fun WearSegmentedTabRow(
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(50))
                     .background(if (active) scheme.primaryContainer else Color.Transparent)
-                    .clickable { onSelect(idx) },
+                    .clickable {
+                        if (!active) WearHaptics.tick(view)
+                        onSelect(idx)
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -224,7 +269,8 @@ fun WearSegmentedTabRow(
 }
 
 /**
- * Ripple / Wear OS MD3 Expressive 旗舰列表按钮（支持右侧 `>` 导航箭头与主题色图标槽）
+ * Wear OS MD3 Expressive 旗舰列表按钮：
+ * - 新增 `leadingSlotSize` 参数（图标默认 22.dp，歌单封面传 36.dp，彻底修复 34dp 封面塞进 22dp 槽被裁切错位的 Bug！）
  */
 @Composable
 fun WearM3ListButton(
@@ -236,6 +282,7 @@ fun WearM3ListButton(
     destructive: Boolean = false,
     enabled: Boolean = true,
     showChevron: Boolean = false,
+    leadingSlotSize: Dp = 22.dp,
     transformation: SurfaceTransformation? = null,
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
@@ -266,7 +313,9 @@ fun WearM3ListButton(
         { VectorChevronRightIcon(color = scheme.onSurfaceVariant.copy(alpha = 0.65f), size = 16.dp) }
     } else null
 
-    if (effectiveTrailing == null) {
+    val useLargeLeadPadding = leadingSlotSize >= 30.dp
+
+    if (effectiveTrailing == null && !useLargeLeadPadding) {
         FilledTonalButton(
             onClick = onClick,
             enabled = enabled,
@@ -275,7 +324,7 @@ fun WearM3ListButton(
             transformation = transformation,
             icon = leadingIcon?.let { iconSlot ->
                 {
-                    Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) { iconSlot() }
+                    Box(modifier = Modifier.size(leadingSlotSize), contentAlignment = Alignment.Center) { iconSlot() }
                 }
             },
             label = { Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -289,13 +338,17 @@ fun WearM3ListButton(
             enabled = enabled,
             modifier = modifier.fillMaxWidth(),
             colors = colors,
-            contentPadding = PaddingValues(start = 12.dp, top = 9.dp, end = 10.dp, bottom = 9.dp),
+            contentPadding = if (useLargeLeadPadding) {
+                PaddingValues(start = 8.dp, top = 7.dp, end = 10.dp, bottom = 7.dp)
+            } else {
+                PaddingValues(start = 12.dp, top = 9.dp, end = 10.dp, bottom = 9.dp)
+            },
             transformation = transformation,
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (leadingIcon != null) {
-                    Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) { leadingIcon() }
-                    Spacer(modifier = Modifier.width(9.dp))
+                    Box(modifier = Modifier.size(leadingSlotSize), contentAlignment = Alignment.Center) { leadingIcon() }
+                    Spacer(modifier = Modifier.width(if (useLargeLeadPadding) 9.dp else 9.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -314,13 +367,19 @@ fun WearM3ListButton(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(4.dp))
-                effectiveTrailing()
+                if (effectiveTrailing != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    effectiveTrailing()
+                }
             }
         }
     }
 }
 
+/**
+ * 精简版歌曲行：
+ * - 单行最多呈现 1 个关键状态徽标（优先级：离线 > sourceBadge > VIP），杜绝 3 个标签挤在一起抢歌名空间。
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WearTrackRow(
@@ -346,18 +405,24 @@ fun WearTrackRow(
         ButtonDefaults.filledTonalButtonColors()
     }
 
-    val dur = formatTrackDuration(track.durationMs)
-    val artistText = when {
-        track.artist.isNotBlank() && dur.isNotBlank() -> "${track.artist} · $dur"
-        track.artist.isNotBlank() -> track.artist
-        else -> if (isCurrent) (if (isPlaying) "播放中" else "已暂停") else "未知歌手"
+    val artistText = track.artist.ifBlank {
+        if (isCurrent) (if (isPlaying) "播放中" else "已暂停") else "未知歌手"
+    }
+
+    // 仅展示当下最关键的 1 枚精简徽标
+    val primaryTag: Triple<String, Color, Color>? = when {
+        !sourceBadge.isNullOrBlank() -> Triple(sourceBadge, scheme.secondaryContainer, scheme.onSecondaryContainer)
+        isOffline -> Triple("离线", scheme.secondary, scheme.onSecondary)
+        track.isVip && !track.isLxTrack() && !track.id.startsWith("local_uri:") && !track.id.startsWith("cue_track:") ->
+            Triple("VIP", scheme.surfaceContainerHigh, scheme.primary)
+        else -> null
     }
 
     Button(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         colors = colors,
-        contentPadding = PaddingValues(start = 8.dp, top = 6.dp, end = 14.dp, bottom = 6.dp),
+        contentPadding = PaddingValues(start = 8.dp, top = 6.dp, end = 12.dp, bottom = 6.dp),
         transformation = transformation,
         icon = { WearTrackCover(bitmap = coverBmp, size = 36.dp, isCurrent = isCurrent, isPlaying = isPlaying) },
         label = {
@@ -371,17 +436,14 @@ fun WearTrackRow(
                         .weight(1f, fill = false)
                         .then(if (isCurrent) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1200, repeatDelayMillis = 1800) else Modifier),
                 )
-                if (isOffline) {
-                    WearCompactBadge("离线", scheme.secondary, scheme.onSecondary)
-                } else if (track.isVip && !track.isLxTrack() && !track.id.startsWith("local_uri:") && !track.id.startsWith("cue_track:")) {
-                    WearCompactBadge("VIP", scheme.surfaceContainerHigh, scheme.primary)
-                }
             }
         },
         secondaryLabel = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (isCurrent) WearStatusDot(isPlaying = isPlaying)
-                if (!sourceBadge.isNullOrBlank()) WearCompactBadge(sourceBadge, scheme.secondaryContainer, scheme.onSecondaryContainer)
+                if (primaryTag != null) {
+                    WearCompactBadge(primaryTag.first, primaryTag.second, primaryTag.third)
+                }
                 Text(text = artistText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },
@@ -400,6 +462,7 @@ fun WearSelectableTrackRow(
     transformation: SurfaceTransformation? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val view = LocalView.current
     val isDisabled = !disabledTag.isNullOrBlank()
     val colors = when {
         selected && destructiveSelection -> ButtonDefaults.filledTonalButtonColors(scheme.errorContainer, scheme.onErrorContainer)
@@ -408,7 +471,12 @@ fun WearSelectableTrackRow(
     }
 
     Button(
-        onClick = { if (!isDisabled) onToggle() },
+        onClick = {
+            if (!isDisabled) {
+                if (selected) WearHaptics.toggleOff(view) else WearHaptics.toggleOn(view)
+                onToggle()
+            }
+        },
         enabled = !isDisabled,
         modifier = modifier.fillMaxWidth(),
         colors = colors,
@@ -481,7 +549,7 @@ fun WearTrackCover(
         if (bitmap != null) {
             Image(bitmap = bitmap.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         } else {
-            VectorMusicNoteIcon(color = fallbackTint, size = 18.dp)
+            VectorMusicNoteIcon(color = fallbackTint, size = (size.value * 0.48f).dp.coerceIn(16.dp, 24.dp))
         }
         if (isCurrent) {
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.50f)), contentAlignment = Alignment.Center) {
@@ -540,9 +608,13 @@ fun WearM3SwitchRow(
     secondaryLabel: String? = null,
     transformation: SurfaceTransformation? = null,
 ) {
+    val view = LocalView.current
     SwitchButton(
         checked = checked,
-        onCheckedChange = onCheckedChange,
+        onCheckedChange = { next ->
+            if (next) WearHaptics.toggleOn(view) else WearHaptics.toggleOff(view)
+            onCheckedChange(next)
+        },
         modifier = modifier.fillMaxWidth(),
         transformation = transformation,
         label = { Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -561,9 +633,13 @@ fun WearM3RadioRow(
     secondaryLabel: String? = null,
     transformation: SurfaceTransformation? = null,
 ) {
+    val view = LocalView.current
     RadioButton(
         selected = selected,
-        onSelect = onSelect,
+        onSelect = {
+            WearHaptics.tick(view)
+            onSelect()
+        },
         modifier = modifier.fillMaxWidth(),
         transformation = transformation,
         label = { Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -584,6 +660,9 @@ fun WearM3ListSubHeader(
     }
 }
 
+/**
+ * 手表文本输入遮罩层（新增原生语音听写快捷入口 + 剪贴板粘贴）
+ */
 @Composable
 fun WearTextInputOverlay(
     visible: Boolean,
@@ -592,23 +671,52 @@ fun WearTextInputOverlay(
     initialText: String = "",
     confirmLabel: String = "确定",
     showPasteButton: Boolean = true,
+    showVoiceButton: Boolean = true,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
     if (!visible) return
     val context = LocalContext.current
+    val view = LocalView.current
     val scheme = MaterialTheme.colorScheme
     var text by remember(visible, initialText) { mutableStateOf(initialText) }
-    var pasteHint by remember(visible) { mutableStateOf("") }
+
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+            if (!spoken.isNullOrBlank()) {
+                WearHaptics.confirm(view)
+                text = spoken
+                onConfirm(spoken)
+            }
+        }
+    }
+
+    fun launchVoice() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, title)
+        }
+        runCatching { voiceLauncher.launch(intent) }.onFailure {
+            WearHaptics.reject(view)
+            WearToastHost.show("手表未启用语音听写", isError = true)
+        }
+    }
 
     fun pasteFromClipboard() {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
-        if (!clip.isNullOrBlank()) { text = clip; pasteHint = "已粘贴" } else { pasteHint = "剪贴板为空" }
+        if (!clip.isNullOrBlank()) {
+            WearHaptics.confirm(view)
+            text = clip
+            WearToastHost.show("已粘贴")
+        } else {
+            WearToastHost.show("剪贴板为空")
+        }
     }
 
     Box(
-        modifier = Modifier.fillMaxSize().background(scheme.background).padding(horizontal = 16.dp, vertical = 26.dp),
+        modifier = Modifier.fillMaxSize().background(scheme.background).padding(horizontal = 16.dp, vertical = 22.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -626,23 +734,38 @@ fun WearTextInputOverlay(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            if (pasteHint.isNotBlank()) Text(text = pasteHint, style = MaterialTheme.typography.labelSmall, color = scheme.primary, maxLines = 1)
-            if (showPasteButton) {
-                FilledTonalButton(
-                    onClick = ::pasteFromClipboard,
-                    modifier = Modifier.fillMaxWidth().height(36.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    label = { Text("粘贴剪贴板", fontSize = 11.5.sp, maxLines = 1) },
-                )
+            if (showVoiceButton || showPasteButton) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (showVoiceButton) {
+                        FilledTonalButton(
+                            onClick = ::launchVoice,
+                            modifier = Modifier.weight(1f).height(40.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            icon = { VectorMicIcon(scheme.primary, 16.dp) },
+                            label = { Text("语音", fontSize = 11.5.sp, maxLines = 1) },
+                        )
+                    }
+                    if (showPasteButton) {
+                        FilledTonalButton(
+                            onClick = ::pasteFromClipboard,
+                            modifier = Modifier.weight(1f).height(40.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            label = { Text("粘贴", fontSize = 11.5.sp, maxLines = 1) },
+                        )
+                    }
+                }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilledTonalButton(onClick = onDismiss, modifier = Modifier.weight(1f).height(38.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), label = { Text("取消", fontSize = 12.sp, maxLines = 1) })
-                Button(onClick = { if (text.isNotBlank()) onConfirm(text.trim()) }, enabled = text.isNotBlank(), modifier = Modifier.weight(1f).height(38.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), label = { Text(confirmLabel, fontSize = 12.sp, maxLines = 1) })
+                FilledTonalButton(onClick = onDismiss, modifier = Modifier.weight(1f).height(40.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), label = { Text("取消", fontSize = 12.sp, maxLines = 1) })
+                Button(onClick = { if (text.isNotBlank()) onConfirm(text.trim()) }, enabled = text.isNotBlank(), modifier = Modifier.weight(1f).height(40.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), label = { Text(confirmLabel, fontSize = 12.sp, maxLines = 1) })
             }
         }
     }
 }
 
+/**
+ * SwipeToReveal 式左滑操作行（跨阈值触发 WearHaptics.gestureThreshold 触感反馈）
+ */
 @Composable
 fun WearSwipeActionRow(
     actionLabel: String,
@@ -650,12 +773,12 @@ fun WearSwipeActionRow(
     actionContentColor: Color,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
-    actionWidthDp: Dp = 62.dp,
+    actionWidthDp: Dp = 64.dp,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val maxRevealPx = with(density) { actionWidthDp.toPx() }
     val offsetX = remember { Animatable(0f) }
 
@@ -663,20 +786,29 @@ fun WearSwipeActionRow(
         if (offsetX.value < -4f) {
             Box(
                 modifier = Modifier.align(Alignment.CenterEnd).width(actionWidthDp).height(48.dp).clip(RoundedCornerShape(24.dp)).background(actionContainerColor).clickable {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    WearHaptics.click(view)
                     scope.launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
                     onAction()
                 },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = actionLabel, color = actionContentColor, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(text = actionLabel, color = actionContentColor, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
         }
         Box(
             modifier = Modifier.fillMaxWidth().offset { IntOffset(offsetX.value.roundToInt(), 0) }.pointerInput(maxRevealPx) {
+                var thresholdFired = false
                 detectHorizontalDragGestures(
+                    onDragStart = { thresholdFired = offsetX.value < -maxRevealPx * 0.45f },
                     onHorizontalDrag = { _, dragAmount ->
                         val target = (offsetX.value + dragAmount).coerceIn(-maxRevealPx, 0f)
+                        val crossed = target < -maxRevealPx * 0.45f
+                        if (crossed && !thresholdFired) {
+                            thresholdFired = true
+                            WearHaptics.gestureThreshold(view)
+                        } else if (!crossed && thresholdFired) {
+                            thresholdFired = false
+                        }
                         scope.launch { offsetX.snapTo(target) }
                     },
                     onDragEnd = {
@@ -692,7 +824,6 @@ fun WearSwipeActionRow(
     }
 }
 
-// 精简最小兼容桥接（供未改动的 QrLoginScreen / LxImportQrScreen 使用，未用项由 R8 自动裁剪）
 @Composable
 fun AmbientBackdropCanvas(accentColor: Color = MaterialTheme.colorScheme.primary, secondaryColor: Color = MaterialTheme.colorScheme.secondary, intensity: Float = 0f, modifier: Modifier = Modifier) {
     WearPageSurfaceBackdrop(modifier = modifier)
@@ -746,7 +877,7 @@ fun formatMillis(ms: Long): String {
 fun formatTrackDuration(durationMs: Long): String = if (durationMs <= 0L) "" else formatMillis(durationMs)
 
 // ============================================================
-// Google Material Symbols Rounded 24×24 全站高精矢量图标库（含 Ripple 级专属彩色图标）
+// Google Material Symbols Rounded 24×24 全站高精矢量图标库
 // ============================================================
 
 private object MaterialSymbolVectors {
@@ -757,6 +888,9 @@ private object MaterialSymbolVectors {
     val Plus by lazy { vec("Plus", "M11 13H5q-.425 0-.712-.288T4 12t.288-.712T5 11h6V5q0-.425.288-.712T12 4t.713.288T13 5v6h6q.425 0 .713.288T20 12t-.288.713T19 13h-6v6q0 .425-.288.713T12 20t-.712-.288T11 19z") }
     val MusicNote by lazy { vec("MusicNote", "M10 21q-1.65 0-2.825-1.175T6 17t1.175-2.825T10 13q.575 0 1.063.138t.937.412V4q0-.425.288-.712T13 3h4q.425 0 .713.288T18 4v2q0 .425-.288.713T17 7h-3v10q0 1.65-1.175 2.825T10 21") }
     val Search by lazy { vec("Search", "M9.5 16q-2.725 0-4.612-1.888T3 9.5t1.888-4.612T9.5 3t4.613 1.888T16 9.5q0 1.1-.35 2.075T14.7 13.3l5.6 5.6q.275.275.275.7t-.275.7t-.7.275t-.7-.275l-5.6-5.6q-.75.6-1.725.95T9.5 16m0-2q1.875 0 3.188-1.312T14 9.5t-1.312-3.187T9.5 5T6.313 6.313T5 9.5t1.313 3.188T9.5 14") }
+    val Mic by lazy { vec("Mic", "M12 14q-1.25 0-2.125-.875T9 11V5q0-1.25.875-2.125T12 2t2.125.875T15 5v6q0 1.25-.875 2.125T12 14m-1 7v-3.075q-2.6-.35-4.3-2.325T5 11h2q0 2.075 1.463 3.538T12 16t3.538-1.463T17 11h2q0 2.625-1.7 4.6t-4.3 2.325V21z") }
+    val Sort by lazy { vec("Sort", "M4 18q-.425 0-.712-.288T3 17t.288-.712T4 16h4q.425 0 .713.288T9 17t-.288.713T8 18zm0-5q-.425 0-.712-.288T3 12t.288-.712T4 11h10q.425 0 .713.288T15 12t-.288.713T14 13zm0-5q-.425 0-.712-.288T3 7t.288-.712T4 6h16q.425 0 .713.288T21 7t-.288.713T20 8z") }
+    val Album by lazy { vec("Album", "M12 20q-3.35 0-5.675-2.325T4 12t2.325-5.675T12 4t5.675 2.325T20 12t-2.325 5.675T12 20m0-5.5q1.05 0 1.775-.725T14.5 12t-.725-1.775T12 9.5t-1.775.725T9.5 12t.725 1.775T12 14.5m0-1.5q-.425 0-.712-.288T11 12t.288-.712T12 11t.713.288T13 12t-.288.713T12 13") }
     val LibraryMusic by lazy { vec("LibraryMusic", "M8 18q-.825 0-1.412-.587T6 16V4q0-.825.588-1.412T8 2h12q.825 0 1.413.588T22 4v12q0 .825-.587 1.413T20 18zm-4 4q-.825 0-1.412-.587T2 20V6h2v14h14v2zm9.5-7q1.05 0 1.775-.725T16 12.5V7h3V5h-4v5.5q-.325-.25-.7-.375T13.5 10q-1.05 0-1.775.725T11 12.5t.725 1.775T13.5 15") }
     val Queue by lazy { vec("Queue", "M4 10q-.425 0-.712-.288T3 9t.288-.712T4 8h12q.425 0 .713.288T17 9t-.288.713T16 10zm0-4q-.425 0-.712-.288T3 5t.288-.712T4 4h12q.425 0 .713.288T17 5t-.288.713T16 6zm0 8q-.425 0-.712-.288T3 13t.288-.712T4 12h8q.425 0 .713.288T13 13t-.288.713T12 14zm11 5.125v-5.25q0-.35.3-.525t.625.025l4.15 2.625q.3.2.3.5t-.3.5l-4.15 2.625q-.325.2-.625.025t-.3-.525") }
     val Radio by lazy { vec("Radio", "M12 14q-.825 0-1.412-.587T10 12t.588-1.412T12 10t1.413.588T14 12t-.587 1.413T12 14m-4.25 4.25q-.275.275-.7.275t-.7-.275Q5.1 17 4.425 15.425T3.75 12t.675-3.425T6.35 5.75q.275-.275.7-.275t.7.275t.275.7t-.275.7q-.95.95-1.475 2.188T5.75 12t.525 2.663T7.75 16.85q.275.275.275.7t-.275.7m8.5 0q-.275-.275-.275-.7t.275-.7q.95-.95 1.475-2.187T18.25 12t-.525-2.662T16.25 7.15q-.275-.275-.275-.7t.275-.7t.7-.275t.7.275q1.25 1.25 1.925 2.825T20.25 12t-.675 3.425T17.65 18.25q-.275.275-.7.275t-.7-.275m-6.375-2.125q-.3-.275-.3-.7t.275-.7q.55-.55.85-1.263T11 12t-.3-1.462t-.85-1.263q-.275-.275-.275-.7t.3-.7t.7-.275t.7.3q.85.85 1.288 1.963T13 12t-.437 2.138T11.275 16.1q-.275.3-.7.3t-.7-.275") }
@@ -822,6 +956,9 @@ private fun SymbolIcon(vector: ImageVector, color: Color, size: Dp) {
 @Composable fun VectorPlusIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Plus, color, size)
 @Composable fun VectorMusicNoteIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.MusicNote, color, size)
 @Composable fun VectorSearchIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Search, color, size)
+@Composable fun VectorMicIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Mic, color, size)
+@Composable fun VectorSortIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Sort, color, size)
+@Composable fun VectorAlbumIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Album, color, size)
 @Composable fun VectorPlaylistIcon(color: Color, size: Dp = 19.dp) = SymbolIcon(MaterialSymbolVectors.LibraryMusic, color, size)
 @Composable fun VectorQueueIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Queue, color, size)
 @Composable fun VectorRadioIcon(color: Color, size: Dp = 18.dp) = SymbolIcon(MaterialSymbolVectors.Radio, color, size)

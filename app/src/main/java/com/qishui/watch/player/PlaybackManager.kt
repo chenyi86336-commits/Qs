@@ -402,6 +402,25 @@ object PlaybackManager {
         }
     }
 
+    /** 队列左滑移除后的 3 秒撤销恢复：若移除的非当前播放曲目，原位插回且绝不打断正在播放的音频 */
+    fun restoreQueueItem(index: Int, track: TrackItem, wasCurrent: Boolean) {
+        val cur = _state.value
+        if (cur.queue.isEmpty()) {
+            playQueue(listOf(track), 0)
+            return
+        }
+        val list = cur.queue.toMutableList()
+        val targetIdx = index.coerceIn(0, list.size)
+        list.add(targetIdx, track)
+        if (wasCurrent) {
+            _state.update { it.copy(queue = list, currentIndex = targetIdx, errorMsg = "") }
+            loadAndPlayCurrent(0, false, true)
+        } else {
+            val nextCurIdx = if (targetIdx <= cur.currentIndex) cur.currentIndex + 1 else cur.currentIndex
+            _state.update { it.copy(queue = list, currentIndex = nextCurIdx) }
+        }
+    }
+
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
         controller?.setPlaybackSpeed(clamped)
@@ -746,34 +765,17 @@ object PlaybackManager {
             val ext = bounds.audioUri.substringAfterLast('.', "flac").lowercase().take(5)
             val durSec = if (bounds.endMs > bounds.startMs) (bounds.endMs - bounds.startMs) / 1000.0 else 0.0
             return PreparedAudio(
-                ok = true,
-                trackId = track.id,
-                playUri = bounds.audioUri,
-                format = ext,
-                quality = "lossless",
-                durationSec = durSec,
-                isPreview = false,
-                isLossless = true,
-                isDirect = true,
-                fromCache = true,
-                sourceLabel = "CUE 无损",
+                ok = true, trackId = track.id, playUri = bounds.audioUri, format = ext, quality = "lossless",
+                durationSec = durSec, isPreview = false, isLossless = true, isDirect = true, fromCache = true, sourceLabel = "CUE 无损",
             ) to 0
         }
         if (track.id.startsWith(LOCAL_URI_PREFIX)) {
             val rawUri = track.id.removePrefix(LOCAL_URI_PREFIX)
             val ext = rawUri.substringAfterLast('.', "mp3").lowercase().take(5)
             return PreparedAudio(
-                ok = true,
-                trackId = track.id,
-                playUri = rawUri,
-                format = ext,
-                quality = "local",
+                ok = true, trackId = track.id, playUri = rawUri, format = ext, quality = "local",
                 durationSec = if (track.durationMs > 0L) track.durationMs / 1000.0 else 0.0,
-                isPreview = false,
-                isLossless = ext == "flac" || ext == "wav",
-                isDirect = true,
-                fromCache = true,
-                sourceLabel = "本地音乐",
+                isPreview = false, isLossless = ext == "flac" || ext == "wav", isDirect = true, fromCache = true, sourceLabel = "本地音乐",
             ) to 0
         }
         if (track.id in DownloadManager.state.value.downloadedIds && !forceLxCandidate) {

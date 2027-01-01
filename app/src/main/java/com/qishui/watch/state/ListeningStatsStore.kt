@@ -3,6 +3,7 @@ package com.qishui.watch.state
 import android.content.Context
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,12 +19,19 @@ data class RankedStatItem(
     val listenSeconds: Long = 0L,
 )
 
+data class DailyStatPoint(
+    val dateKey: String,
+    val dayLabel: String,
+    val seconds: Long,
+)
+
 data class ListeningStatsSnapshot(
     val totalListenSeconds: Long = 0L,
     val todayListenSeconds: Long = 0L,
     val totalPlays: Int = 0,
     val topTracks: List<RankedStatItem> = emptyList(),
     val topArtists: List<RankedStatItem> = emptyList(),
+    val last7Days: List<DailyStatPoint> = emptyList(),
 )
 
 object ListeningStatsStore {
@@ -43,7 +51,22 @@ object ListeningStatsStore {
     private val artistMap = LinkedHashMap<String, RankedStatItem>()
     private var lastPersistMs: Long = 0L
 
-    private fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    private fun formatDateKey(date: Date): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date)
+    private fun todayKey(): String = formatDateKey(Date())
+
+    private fun buildLast7Days(): List<DailyStatPoint> {
+        val cal = Calendar.getInstance()
+        val weekLabels = arrayOf("日", "一", "二", "三", "四", "五", "六")
+        val list = ArrayList<DailyStatPoint>(7)
+        cal.add(Calendar.DAY_OF_YEAR, -6)
+        for (i in 0 until 7) {
+            val key = formatDateKey(cal.time)
+            val label = if (i == 6) "今" else weekLabels[(cal.get(Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)]
+            list.add(DailyStatPoint(key, label, dailySeconds[key] ?: 0L))
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return list
+    }
 
     @Synchronized
     fun init(context: Context) {
@@ -227,6 +250,7 @@ object ListeningStatsStore {
             totalPlays = totalPlays,
             topTracks = topT,
             topArtists = topA,
+            last7Days = buildLast7Days(),
         )
     }
 

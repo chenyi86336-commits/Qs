@@ -4,10 +4,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,8 +22,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -37,10 +41,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +53,8 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
+import com.qishui.watch.state.AppearanceSettingsStore
+import com.qishui.watch.state.PowerSaverStore
 import com.qishui.watch.ui.util.rememberCoverBitmap
 import kotlin.math.abs
 import kotlinx.coroutines.launch
@@ -61,31 +66,29 @@ data class CoverFlowEntry(
     val coverUrl: String,
 )
 
-/**
- * 1:1 复刻截图（Screenshot_20270101_110826_ripple.png）的 3D 封面流组件：
- * - 纯黑 OLED 底 + 顶部居中 `≡` 切回列表模式胶囊按钮
- * - 中央圆角方正主封面 + 左右 3D 透视旋转（±44°）相邻封面 + 底部真实镜像倒影渐隐
- * - 底部深色半透标题浮层（粗体标题 + 副标题）
- * - 支持触摸横滑与表冠/表圈旋转逐张翻转，轻点居中封面立即进入/播放！
- */
 @Composable
 fun WearCoverFlowCarousel(
     items: List<CoverFlowEntry>,
     onSelectIndex: (Int) -> Unit,
     onSwitchToList: () -> Unit,
+    showReflection: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
     val scheme = MaterialTheme.colorScheme
+    val appearance by AppearanceSettingsStore.state.collectAsState()
+    val power by PowerSaverStore.state.collectAsState()
     val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val focusRequester = remember { FocusRequester() }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { items.size })
     var rotaryAccum by remember { mutableFloatStateOf(0f) }
+    var atBoundary by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
-    }
+    val effectivePowerSaver = power.isEffectivePowerSaver
+    val effectiveReflection = showReflection && !effectivePowerSaver
+
+    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
 
     BoxWithConstraints(
         modifier = modifier
@@ -94,19 +97,17 @@ fun WearCoverFlowCarousel(
             .onRotaryScrollEvent { event ->
                 rotaryAccum += event.verticalScrollPixels
                 val threshold = 48f
-                if (rotaryAccum >= threshold) {
+                if (rotaryAccum >= threshold || rotaryAccum <= -threshold) {
+                    val forward = rotaryAccum >= threshold
                     rotaryAccum = 0f
-                    val next = (pagerState.currentPage + 1).coerceAtMost(items.lastIndex)
-                    if (next != pagerState.currentPage) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        scope.launch { pagerState.animateScrollToPage(next) }
-                    }
-                } else if (rotaryAccum <= -threshold) {
-                    rotaryAccum = 0f
-                    val prev = (pagerState.currentPage - 1).coerceAtLeast(0)
-                    if (prev != pagerState.currentPage) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        scope.launch { pagerState.animateScrollToPage(prev) }
+                    val cur = pagerState.currentPage
+                    val target = if (forward) (cur + 1).coerceAtMost(items.lastIndex) else (cur - 1).coerceAtLeast(0)
+                    if (target == cur) {
+                        if (!atBoundary) { atBoundary = true; WearHaptics.limit(view) }
+                    } else {
+                        atBoundary = false
+                        WearHaptics.tick(view)
+                        scope.launch { pagerState.animateScrollToPage(target) }
                     }
                 }
                 true
@@ -114,21 +115,17 @@ fun WearCoverFlowCarousel(
             .focusRequester(focusRequester)
             .focusable(),
     ) {
-        val cardSize = (maxWidth * 0.52f).coerceIn(104.dp, 124.dp)
-        val sidePadding = ((maxWidth - cardSize) / 2f).coerceAtLeast(36.dp)
+        val cardSize = (maxWidth * 0.52f).coerceIn(100.dp, 122.dp)
+        val sidePadding = ((maxWidth - cardSize) / 2f).coerceAtLeast(34.dp)
         val currentEntry = items.getOrNull(pagerState.currentPage) ?: items.first()
 
-        // 1. 中央 3D 透视封面流 + 底部镜像倒影
         HorizontalPager(
             state = pagerState,
             pageSize = PageSize.Fixed(cardSize),
             contentPadding = PaddingValues(horizontal = sidePadding),
             pageSpacing = (-22).dp,
             beyondViewportPageCount = 2,
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.Center)
-                .padding(top = 12.dp),
+            modifier = Modifier.fillMaxWidth().align(Alignment.Center).padding(top = 10.dp),
         ) { page ->
             val entry = items[page]
             val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).coerceIn(-2f, 2f)
@@ -136,136 +133,85 @@ fun WearCoverFlowCarousel(
             val scale = lerp(1.0f, 0.78f, absOffset.coerceIn(0f, 1f))
             val rotY = (pageOffset * 44f).coerceIn(-52f, 52f)
             val alphaVal = lerp(1.0f, 0.55f, absOffset.coerceIn(0f, 1f))
-            val bmp = rememberCoverBitmap(entry.coverUrl, maxSizePx = 180)
+            val targetPx = if (appearance.hdCoverCacheEnabled && !effectivePowerSaver) 180 else 96
+            val bmp = rememberCoverBitmap(entry.coverUrl, maxSizePx = targetPx)
             val corner = RoundedCornerShape(16.dp)
+            val reflectionH = if (effectiveReflection) 22.dp else 0.dp
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .size(width = cardSize, height = cardSize + 36.dp)
+                    .size(width = cardSize, height = cardSize + reflectionH + 2.dp)
                     .zIndex(10f - absOffset)
                     .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        rotationY = rotY
-                        alpha = alphaVal
-                        cameraDistance = 12f * density
+                        scaleX = scale; scaleY = scale; rotationY = rotY; alpha = alphaVal; cameraDistance = 12f * density
                     }
                     .clickable {
-                        if (page == pagerState.currentPage) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectIndex(page)
-                        } else {
-                            scope.launch { pagerState.animateScrollToPage(page) }
-                        }
+                        if (page == pagerState.currentPage) { WearHaptics.click(view); onSelectIndex(page) }
+                        else { WearHaptics.tick(view); scope.launch { pagerState.animateScrollToPage(page) } }
                     },
             ) {
-                // 主封面卡片
-                Box(
-                    modifier = Modifier
-                        .size(cardSize)
-                        .clip(corner)
-                        .background(scheme.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = entry.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        VectorPlaylistIcon(color = scheme.primary, size = 38.dp)
-                    }
+                Box(modifier = Modifier.size(cardSize).clip(corner).background(scheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+                    if (bmp != null) Image(bitmap = bmp.asImageBitmap(), contentDescription = entry.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    else VectorPlaylistIcon(color = scheme.primary, size = 38.dp)
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
-
-                // 3D 封面镜像倒影（垂直翻转 + 底部渐隐）
-                Box(
-                    modifier = Modifier
-                        .size(width = cardSize, height = 34.dp)
-                        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                        .graphicsLayer {
-                            scaleY = -1f
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.0f to Color.Transparent,
-                                    0.55f to Color.Black.copy(alpha = 0.20f),
-                                    1.0f to Color.Black.copy(alpha = 0.52f),
-                                ),
-                                blendMode = BlendMode.DstIn,
-                            )
-                        },
-                    contentAlignment = Alignment.BottomCenter,
-                ) {
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Box(modifier = Modifier.fillMaxSize().background(scheme.surfaceContainer))
+                if (effectiveReflection) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(width = cardSize, height = reflectionH)
+                            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                            .graphicsLayer { scaleY = -1f; compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(0.0f to Color.Transparent, 0.55f to Color.Black.copy(alpha = 0.16f), 1.0f to Color.Black.copy(alpha = 0.44f)),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            },
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        if (bmp != null) Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        else Box(modifier = Modifier.fillMaxSize().background(scheme.surfaceContainer))
                     }
                 }
             }
         }
 
-        // 2. 顶部居中 `≡` 切回列表模式胶囊按钮（1:1 复刻截图位置与造型）
-        TactileGlassButton(
-            onClick = onSwitchToList,
-            shape = RoundedCornerShape(50),
-            containerColor = Color(0xFF20252E),
-            pressedColor = Color(0xFF2E3542),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 24.dp)
-                .size(width = 44.dp, height = 30.dp),
+        Row(
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            VectorListViewIcon(color = Color.White.copy(alpha = 0.92f), size = 17.dp)
+            TactileGlassButton(
+                onClick = onSwitchToList,
+                contentDescriptionText = "切换到列表视图",
+                shape = RoundedCornerShape(50),
+                containerColor = scheme.surfaceContainerHigh.copy(alpha = 0.90f),
+                pressedColor = scheme.surfaceContainerHigh,
+                modifier = Modifier.height(34.dp).padding(horizontal = 2.dp),
+            ) {
+                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    VectorListViewIcon(color = scheme.onSurface, size = 15.dp)
+                    Text(text = "${pagerState.currentPage + 1} / ${items.size}", color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
 
-        // 3. 底部半透标题浮层（粗体标题 + 副标题，与截图 1:1 呼应）
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 14.dp, start = 24.dp, end = 24.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0x9912151C), Color(0xCC0A0C10)),
-                    )
-                )
-                .clickable { onSelectIndex(pagerState.currentPage) }
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(bottom = 11.dp, start = 26.dp, end = 26.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xB80E1117))
+                .clickable { WearHaptics.click(view); onSelectIndex(pagerState.currentPage) }
+                .padding(horizontal = 12.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = currentEntry.title,
-                color = Color.White,
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
+            Text(text = currentEntry.title, color = scheme.onBackground, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             if (currentEntry.subtitle.isNotBlank()) {
-                Text(
-                    text = currentEntry.subtitle,
-                    color = Color(0xFFC2C9D6),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                )
+                Text(text = currentEntry.subtitle, color = scheme.onSurfaceVariant, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             }
         }
     }

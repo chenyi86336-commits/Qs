@@ -1,5 +1,6 @@
 package com.qishui.watch.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -47,20 +48,29 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.Lifecycle
@@ -74,16 +84,13 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/**
- * 支持连续平滑旋转的 12 瓣波浪路径：
- * - `rotationRad` 驱动波峰随播放匀速旋转，同时进度高亮弧始终从 12 点钟位置顺时针生长！
- * - 暂停时保持当前旋转角，仅将 `amplitude` 平滑归零变回正圆，绝不出现突兀回弹跳帧。
- */
 private fun buildScallopPath(
     center: Offset,
     baseRadius: Float,
@@ -114,6 +121,14 @@ private fun buildScallopPath(
     return path
 }
 
+/**
+ * 方案 1A（已拍板）：封面融入 12 瓣花瓣主控键
+ * - 封面本身保持正向不旋转；旋转的仅是花瓣轮廓与外圈同心波浪进度环。
+ * - 暂停时花瓣平滑收回正圆，封面保持正向稳定。
+ * - 有封面时叠加柔和径向暗角底衬，确保亮色/花哨封面上播放/暂停图标依然清晰醒目。
+ * - 无封面时呈现主题色微光实心兜底造型，绝不留空洞。
+ * - 全量接入 MotionTokens 与 WearHaptics 语义震动。
+ */
 @Composable
 fun LxExpressiveMediaControls(
     isPlaying: Boolean,
@@ -122,6 +137,8 @@ fun LxExpressiveMediaControls(
     canSkipPrev: Boolean,
     canSkipNext: Boolean,
     centerEnabled: Boolean,
+    coverBitmap: Bitmap? = null,
+    petalRotateEnabled: Boolean = true,
     powerSaverEnabled: Boolean = false,
     onPrevious: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -129,7 +146,7 @@ fun LxExpressiveMediaControls(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
 
     val prevSource = remember { MutableInteractionSource() }
     val midSource = remember { MutableInteractionSource() }
@@ -139,20 +156,26 @@ fun LxExpressiveMediaControls(
     val midPressed by midSource.collectIsPressedAsState()
     val nextPressed by nextSource.collectIsPressedAsState()
 
-    val prevScale by animateFloatAsState(if (prevPressed) 0.90f else 1.0f, spring(0.62f, 680f), label = "prev_scale")
-    val midScale by animateFloatAsState(if (midPressed) 0.92f else 1.0f, spring(0.62f, 640f), label = "mid_scale")
-    val nextScale by animateFloatAsState(if (nextPressed) 0.90f else 1.0f, spring(0.62f, 680f), label = "next_scale")
-    val morph by animateFloatAsState(if (isPlaying) 1f else 0f, spring(0.70f, 360f), label = "scallop_morph")
+    val prevScale by animateFloatAsState(if (prevPressed) 0.90f else 1.0f, MotionTokens.pressSpring(), label = "prev_scale")
+    val midScale by animateFloatAsState(if (midPressed) 0.93f else 1.0f, MotionTokens.pressSpring(), label = "mid_scale")
+    val nextScale by animateFloatAsState(if (nextPressed) 0.90f else 1.0f, MotionTokens.pressSpring(), label = "next_scale")
+    val morph by animateFloatAsState(if (isPlaying) 1f else 0f, MotionTokens.petalSpring(), label = "scallop_morph")
+    val iconMorph by animateFloatAsState(if (isPlaying) 1f else 0f, tween(MotionTokens.ICON_MORPH_MS, easing = MotionTokens.StandardDecel), label = "icon_morph")
 
-    val pillFill = scheme.surfaceContainerHigh.copy(alpha = 0.82f)
+    val coverImageBitmap: ImageBitmap? = remember(coverBitmap) {
+        coverBitmap?.asImageBitmap()
+    }
+    val hasCover = coverImageBitmap != null
+
+    val pillFill = scheme.surfaceContainerHigh.copy(alpha = 0.84f)
     val pillFillPressed = scheme.surfaceContainerHigh
     val iconColor = scheme.primary
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         val compact = maxWidth < 205.dp
-        val sideW = if (compact) 50.dp else 56.dp
-        val sideH = if (compact) 42.dp else 46.dp
-        val centerSize = if (compact) 70.dp else 76.dp
+        val sideW = if (compact) 48.dp else 54.dp
+        val sideH = if (compact) 44.dp else 46.dp
+        val centerSize = if (compact) 74.dp else 82.dp
         val gap = if (compact) 5.dp else 6.dp
 
         Row(
@@ -165,8 +188,9 @@ fun LxExpressiveMediaControls(
                     .graphicsLayer { scaleX = prevScale; scaleY = prevScale }
                     .clip(RoundedCornerShape(50))
                     .background(if (prevPressed) pillFillPressed else pillFill)
+                    .semantics { contentDescription = "上一首"; role = Role.Button }
                     .clickable(interactionSource = prevSource, indication = null, enabled = canSkipPrev) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        WearHaptics.click(view)
                         onPrevious()
                     },
                 contentAlignment = Alignment.Center,
@@ -178,8 +202,9 @@ fun LxExpressiveMediaControls(
                 modifier = Modifier
                     .size(centerSize)
                     .graphicsLayer { scaleX = midScale; scaleY = midScale }
+                    .semantics { contentDescription = if (isPlaying) "暂停" else "播放"; role = Role.Button }
                     .clickable(interactionSource = midSource, indication = null, enabled = centerEnabled) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (isPlaying) WearHaptics.toggleOff(view) else WearHaptics.toggleOn(view)
                         onTogglePlayPause()
                     },
                 contentAlignment = Alignment.Center,
@@ -192,21 +217,27 @@ fun LxExpressiveMediaControls(
 
                 ExpressiveScallopCanvas(
                     morph = morph,
-                    rotateActive = isPlaying && !powerSaverEnabled,
+                    rotateActive = isPlaying && petalRotateEnabled && !powerSaverEnabled,
                     isLoading = isLoading,
                     durationMs = durationMs,
+                    coverImage = coverImageBitmap,
                     buttonFill = fill,
                     ringColor = scheme.primary,
                     trackColor = scheme.surfaceContainerHigh.copy(alpha = 0.88f),
                 )
 
                 if (isLoading) {
-                    CircularProgressIndicator(modifier = Modifier.size(21.dp), strokeWidth = 2.5.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                 } else {
+                    // 有封面时使用高对比亮白图标（配合内部径向暗角底衬），无封面时用 onPrimary 深墨图标
                     MorphingPlayPauseIcon(
-                        morph = morph,
-                        color = if (centerEnabled) scheme.onPrimary else scheme.onSurfaceVariant,
-                        size = 22.dp,
+                        morph = iconMorph,
+                        color = when {
+                            !centerEnabled -> scheme.onSurfaceVariant
+                            hasCover -> Color.White
+                            else -> scheme.onPrimary
+                        },
+                        size = 23.dp,
                     )
                 }
             }
@@ -217,8 +248,9 @@ fun LxExpressiveMediaControls(
                     .graphicsLayer { scaleX = nextScale; scaleY = nextScale }
                     .clip(RoundedCornerShape(50))
                     .background(if (nextPressed) pillFillPressed else pillFill)
+                    .semantics { contentDescription = "下一首"; role = Role.Button }
                     .clickable(interactionSource = nextSource, indication = null, enabled = canSkipNext) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        WearHaptics.click(view)
                         onNext()
                     },
                 contentAlignment = Alignment.Center,
@@ -235,6 +267,7 @@ private fun ExpressiveScallopCanvas(
     rotateActive: Boolean,
     isLoading: Boolean,
     durationMs: Long,
+    coverImage: ImageBitmap?,
     buttonFill: Color,
     ringColor: Color,
     trackColor: Color,
@@ -243,7 +276,6 @@ private fun ExpressiveScallopCanvas(
     val rawProgress = if (durationMs > 0L) (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     val smoothProgress by animateFloatAsState(rawProgress, tween(220, easing = LinearEasing), label = "scallop_prog")
 
-    // 播放时 12 瓣花瓣匀速柔和自转（约 20 秒一圈，28fps 省电帧率，暂停立刻定格当前角度）
     var rotationRad by remember { mutableFloatStateOf(0f) }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner, rotateActive) {
@@ -254,7 +286,7 @@ private fun ExpressiveScallopCanvas(
                 delay(34L)
                 withFrameNanos { now ->
                     val dtSec = ((now - prevNs).coerceIn(0L, 120_000_000L)) / 1_000_000_000f
-                    rotationRad = (rotationRad + dtSec * (2f * PI.toFloat() / 20f)) % (2f * PI.toFloat())
+                    rotationRad = (rotationRad + dtSec * (2f * PI.toFloat() / 22f)) % (2f * PI.toFloat())
                     prevNs = now
                 }
             }
@@ -272,13 +304,15 @@ private fun ExpressiveScallopCanvas(
         val center = Offset(size.width / 2f, size.height / 2f)
         val strokePx = 3.0.dp.toPx()
 
-        val outerBaseR = minSide * 0.445f
-        val innerBaseR = minSide * 0.352f
-        val amp = minSide * 0.025f * morph.coerceIn(0f, 1f)
+        val outerBaseR = minSide * 0.450f
+        val innerBaseR = minSide * 0.362f
+        val amp = minSide * 0.024f * morph.coerceIn(0f, 1f)
 
+        // 1. 外圈 12 瓣（或正圆）进度底轨
         val trackPath = buildScallopPath(center, outerBaseR, amp, rotationRad, 12, 0f, 1f, true)
         drawPath(trackPath, color = trackColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
 
+        // 2. 外圈进度高亮弧 + 12 点钟起点圆点
         if (isLoading) {
             val segEnd = spinFrac + 0.24f
             if (segEnd <= 1f) {
@@ -298,14 +332,45 @@ private fun ExpressiveScallopCanvas(
             drawCircle(color = ringColor.copy(alpha = 0.90f), radius = strokePx * 0.56f, center = Offset(center.x, center.y - topR))
         }
 
+        // 3. 内部 12 瓣花瓣主体：有封面时裁切正向封面 + 中心对比暗角底衬；无封面时用实心主题色
         val innerPath = buildScallopPath(center, innerBaseR, amp, rotationRad, 12, 0f, 1f, true)
-        drawPath(innerPath, color = buttonFill, style = Fill)
+        if (coverImage != null) {
+            clipPath(innerPath) {
+                val maxR = (innerBaseR + amp).roundToInt()
+                val dstSize = maxR * 2
+                val dstLeft = (center.x - maxR).roundToInt()
+                val dstTop = (center.y - maxR).roundToInt()
+                val srcMin = min(coverImage.width, coverImage.height)
+                val srcX = (coverImage.width - srcMin) / 2
+                val srcY = (coverImage.height - srcMin) / 2
+                drawImage(
+                    image = coverImage,
+                    srcOffset = IntOffset(srcX, srcY),
+                    srcSize = IntSize(srcMin, srcMin),
+                    dstOffset = IntOffset(dstLeft, dstTop),
+                    dstSize = IntSize(dstSize, dstSize),
+                )
+                // 柔和径向对比底衬，确保亮色/花哨封面上居中播放/暂停图标清晰可读
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to Color.Black.copy(alpha = 0.52f),
+                        0.55f to Color.Black.copy(alpha = 0.34f),
+                        1.0f to Color.Black.copy(alpha = 0.22f),
+                        center = center,
+                        radius = innerBaseR + amp,
+                    ),
+                    radius = innerBaseR + amp,
+                    center = center,
+                )
+            }
+            // 极细微内缘提亮，让深色封面在黑底上也能一眼看出花瓣轮廓
+            drawPath(innerPath, color = Color.White.copy(alpha = 0.14f), style = Stroke(width = 1.dp.toPx()))
+        } else {
+            drawPath(innerPath, color = buttonFill, style = Fill)
+        }
     }
 }
 
-/**
- * 实时 7 柱 PCM 音频律动指示器（由 RhythmTapAudioProcessor 驱动，无音频时自动低功耗静默）
- */
 @Composable
 fun WatchRhythmVisualizer(
     enabled: Boolean,
@@ -358,6 +423,11 @@ fun WatchCurvedVolumeHud(
     }
 }
 
+/**
+ * 跟手弹性右滑返回容器（对标 SwipeDismissableNavHost 手感）：
+ * - 跟随手指位移与缩放，松手按位移阈值决定完成返回或弹性回弹（可反悔）。
+ * - 跨阈值时通过 WearHaptics.gestureThreshold 给一次轻柔确认震动。
+ */
 @Composable
 fun WatchSwipeDismissContainer(
     edgeOnly: Boolean,
@@ -369,7 +439,7 @@ fun WatchSwipeDismissContainer(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val density = LocalDensity.current
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val edgeWidthPx = with(density) { 28.dp.toPx() }
@@ -396,7 +466,7 @@ fun WatchSwipeDismissContainer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (isDragging) Modifier.background(Color.Black.copy(alpha = (1f - dragProgress * 0.85f).coerceIn(0f, 1f))) else Modifier)
+                .then(if (isDragging) Modifier.background(Color.Black.copy(alpha = (1f - dragProgress * 0.80f).coerceIn(0f, 1f))) else Modifier)
                 .pointerInput(enabled, edgeOnly, allowPullDown, topZonePx, widthPx, heightPx) {
                     if (!enabled) return@pointerInput
                     val touchSlop = viewConfiguration.touchSlop
@@ -412,23 +482,32 @@ fun WatchSwipeDismissContainer(
 
                         val pass = if (edgeOnly && fromLeftEdge) PointerEventPass.Initial else PointerEventPass.Main
                         var lockMode = 0
+                        var thresholdHapticFired = false
 
                         while (true) {
                             val event = awaitPointerEvent(pass = pass)
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
                                 if (lockMode == 1) {
-                                    if (offsetX.value > widthPx * 0.25f) {
+                                    if (offsetX.value > widthPx * 0.28f) {
                                         dismissed = true
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        scope.launch { offsetX.animateTo(widthPx, tween(140)); latestOnDismiss() }
-                                    } else scope.launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        scope.launch {
+                                            offsetX.animateTo(widthPx, tween(MotionTokens.NAV_SWIPE_SETTLE_MS, easing = MotionTokens.StandardDecel))
+                                            latestOnDismiss()
+                                        }
+                                    } else {
+                                        scope.launch { offsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)) }
+                                    }
                                 } else if (lockMode == 2) {
-                                    if (offsetY.value > heightPx * 0.24f) {
+                                    if (offsetY.value > heightPx * 0.26f) {
                                         dismissed = true
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        scope.launch { offsetY.animateTo(heightPx, tween(140)); latestOnDismiss() }
-                                    } else scope.launch { offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        scope.launch {
+                                            offsetY.animateTo(heightPx, tween(MotionTokens.NAV_SWIPE_SETTLE_MS, easing = MotionTokens.StandardDecel))
+                                            latestOnDismiss()
+                                        }
+                                    } else {
+                                        scope.launch { offsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)) }
+                                    }
                                 }
                                 break
                             }
@@ -439,8 +518,20 @@ fun WatchSwipeDismissContainer(
                                 else if (canVertical && dy > touchSlop * 1.35f && dy > abs(dx) * 1.35f) lockMode = 2
                                 else if (abs(dx) > touchSlop * 1.8f || abs(dy) > touchSlop * 1.8f) break
                             }
-                            if (lockMode == 1) { change.consume(); scope.launch { offsetX.snapTo(dx.coerceAtLeast(0f)) } }
-                            else if (lockMode == 2) { change.consume(); scope.launch { offsetY.snapTo(dy.coerceAtLeast(0f)) } }
+                            if (lockMode == 1) {
+                                change.consume()
+                                val clamped = dx.coerceAtLeast(0f)
+                                if (!thresholdHapticFired && clamped > widthPx * 0.28f) {
+                                    thresholdHapticFired = true
+                                    WearHaptics.gestureThreshold(view)
+                                } else if (thresholdHapticFired && clamped < widthPx * 0.22f) {
+                                    thresholdHapticFired = false
+                                }
+                                scope.launch { offsetX.snapTo(clamped) }
+                            } else if (lockMode == 2) {
+                                change.consume()
+                                scope.launch { offsetY.snapTo(dy.coerceAtLeast(0f)) }
+                            }
                         }
                     }
                 },
@@ -448,8 +539,8 @@ fun WatchSwipeDismissContainer(
             Box(
                 modifier = Modifier.fillMaxSize().then(
                     if (isDragging) Modifier.graphicsLayer {
-                        val s = 1f - dragProgress * 0.12f
-                        translationX = offsetX.value; translationY = offsetY.value; scaleX = s; scaleY = s; alpha = 1f - dragProgress * 0.30f
+                        val s = 1f - dragProgress * 0.14f
+                        translationX = offsetX.value; translationY = offsetY.value; scaleX = s; scaleY = s; alpha = 1f - dragProgress * 0.25f
                     } else Modifier
                 ),
                 content = content,
@@ -468,19 +559,25 @@ fun TactileGlassButton(
     borderColor: Color = Color.Transparent,
     pressedScale: Float = 0.90f,
     enableHaptic: Boolean = true,
+    contentDescriptionText: String? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val haptic = LocalHapticFeedback.current
-    val scale by animateFloatAsState(if (isPressed) pressedScale else 1f, spring(0.65f, 720f), label = "tactile_solid_scale")
+    val view = LocalView.current
+    val scale by animateFloatAsState(if (isPressed) pressedScale else 1f, MotionTokens.pressSpring(), label = "tactile_solid_scale")
     Box(
         modifier = modifier
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
             .background(if (isPressed) pressedColor else containerColor)
+            .then(
+                if (!contentDescriptionText.isNullOrBlank()) {
+                    Modifier.semantics { contentDescription = contentDescriptionText; role = Role.Button }
+                } else Modifier
+            )
             .clickable(interactionSource = interactionSource, indication = null) {
-                if (enableHaptic) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (enableHaptic) WearHaptics.click(view)
                 onClick()
             },
         contentAlignment = Alignment.Center,

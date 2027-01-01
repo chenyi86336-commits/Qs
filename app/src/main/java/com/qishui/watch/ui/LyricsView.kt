@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -61,11 +62,10 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -88,8 +88,10 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.LyricLine
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.LyricsSettingsStore
+import com.qishui.watch.state.PowerSaverStore
 import com.qishui.watch.state.WearLyricFontSize
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
+import com.qishui.watch.ui.components.WearHaptics
 import com.qishui.watch.ui.components.WearM3ListSubHeader
 import com.qishui.watch.ui.components.WearM3RadioRow
 import com.qishui.watch.ui.components.WearM3SwitchRow
@@ -111,8 +113,8 @@ fun findActiveLyricIndex(lines: List<LyricLine>, positionMs: Long): Int {
 
 private fun buildLyricHighlightText(line: LyricLine, positionMs: Long, litColor: Color, sweepStyle: Boolean): AnnotatedString {
     val unlitColor = Color(0x62FFFFFF)
-    val activeGlow = Shadow(color = litColor.copy(alpha = 0.56f), offset = Offset.Zero, blurRadius = 10f)
-    val settledGlow = Shadow(color = litColor.copy(alpha = 0.26f), offset = Offset.Zero, blurRadius = 6f)
+    val activeGlow = Shadow(color = litColor.copy(alpha = 0.50f), offset = Offset.Zero, blurRadius = 8f)
+    val settledGlow = Shadow(color = litColor.copy(alpha = 0.22f), offset = Offset.Zero, blurRadius = 5f)
 
     return buildAnnotatedString {
         if (line.words.isNotEmpty()) {
@@ -179,13 +181,18 @@ fun WearRippleLyricsPage(
 ) {
     val positionMs by PlaybackManager.positionMs.collectAsState()
     val settings by LyricsSettingsStore.state.collectAsState()
+    val power by PowerSaverStore.state.collectAsState()
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val density = LocalDensity.current
     val isUserDragged by listState.interactionSource.collectIsDraggedAsState()
     val scheme = MaterialTheme.colorScheme
+
+    val effectivePowerSaver = power.isEffectivePowerSaver
+    val effectiveWordHighlight = settings.wordHighlight && !effectivePowerSaver
+    val effectiveBlur = settings.focusBlur && !effectivePowerSaver
 
     val activeIndex = remember(lyrics, positionMs) { findActiveLyricIndex(lyrics, positionMs) }
     var manualScrollUntilMs by remember { mutableLongStateOf(0L) }
@@ -252,7 +259,7 @@ fun WearRippleLyricsPage(
         } else if (lyrics.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    LyricInterludeDots(isPlaying = isPlaying, color = scheme.primary)
+                    LyricInterludeDots(isPlaying = isPlaying && !effectivePowerSaver, color = scheme.primary)
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(text = "纯音乐或暂无歌词", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface, textAlign = TextAlign.Center)
                     Spacer(modifier = Modifier.height(3.dp))
@@ -280,7 +287,7 @@ fun WearRippleLyricsPage(
                     item(key = "lrc_intro_dots") {
                         AnimatedVisibility(visible = showIntroDots, enter = fadeIn(tween(240)), exit = fadeOut(tween(240))) {
                             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = boxAlign) {
-                                LyricInterludeDots(isPlaying = isPlaying, color = Color.White)
+                                LyricInterludeDots(isPlaying = isPlaying && !effectivePowerSaver, color = Color.White)
                             }
                         }
                     }
@@ -293,7 +300,7 @@ fun WearRippleLyricsPage(
 
                     val targetScale = when { isActive -> 1.04f; manualActive -> 0.96f; distance == 1 -> 0.93f; else -> 0.89f }
                     val targetAlpha = when { isActive -> 1.0f; manualActive -> 0.88f; isPast && distance == 1 -> 0.40f; distance == 1 -> 0.56f; distance == 2 -> 0.34f; else -> 0.22f }
-                    val targetBlurDp = when { !settings.focusBlur || isActive || manualActive || isUserDragged -> 0.dp; distance == 1 -> 0.9.dp; distance == 2 -> 2.0.dp; else -> 3.2.dp }
+                    val targetBlurDp = when { !effectiveBlur || isActive || manualActive || isUserDragged -> 0.dp; distance == 1 -> 0.9.dp; distance == 2 -> 2.0.dp; else -> 3.0.dp }
 
                     val animScale by animateFloatAsState(targetScale, spring(0.74f, Spring.StiffnessLow), label = "lrc_scale_$index")
                     val animAlpha by animateFloatAsState(targetAlpha, tween(260), label = "lrc_alpha_$index")
@@ -314,7 +321,7 @@ fun WearRippleLyricsPage(
                                 detectTapGestures(
                                     onTap = {
                                         if (settings.tapToSeek) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            WearHaptics.click(view)
                                             manualActive = false; onSeekTo(line.timeMs)
                                         }
                                     },
@@ -325,7 +332,7 @@ fun WearRippleLyricsPage(
                         contentAlignment = boxAlign,
                     ) {
                         if (isActive) {
-                            if (settings.wordHighlight) {
+                            if (effectiveWordHighlight) {
                                 Text(
                                     text = buildLyricHighlightText(line, positionMs, Color.White, settings.sweepStyle),
                                     style = TextStyle(fontSize = settings.fontSize.activeSp.sp, lineHeight = (settings.fontSize.activeSp + 5f).sp, fontWeight = FontWeight.ExtraBold, textAlign = textAlign, letterSpacing = 0.2.sp),
@@ -357,6 +364,10 @@ fun LyricsSettingsScreen(onBack: () -> Unit) {
     val settings by LyricsSettingsStore.state.collectAsState()
     val listState = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
+    val scheme = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val previewAlign = if (settings.centerAlign) TextAlign.Center else TextAlign.Start
+    val previewBlurPx = with(density) { if (settings.focusBlur) 1.6.dp.toPx() else 0f }
 
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -368,21 +379,65 @@ fun LyricsSettingsScreen(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "歌词设置") } }
-                    item { WearM3SwitchRow("流光逐字歌词", settings.wordHighlight, { v -> LyricsSettingsStore.update { it.copy(wordHighlight = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
-                    if (settings.wordHighlight) {
-                        item { WearM3RadioRow("平滑扫光", settings.sweepStyle, { LyricsSettingsStore.update { it.copy(sweepStyle = true) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
-                        item { WearM3RadioRow("逐词点亮", !settings.sweepStyle, { LyricsSettingsStore.update { it.copy(sweepStyle = false) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+
+                    item {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(scheme.surfaceContainerLow).padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = "前一句柔和退后",
+                                color = Color.White.copy(alpha = 0.42f),
+                                fontSize = (settings.fontSize.mainSp - 1.5f).sp,
+                                textAlign = previewAlign,
+                                modifier = Modifier.fillMaxWidth().graphicsLayer {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && previewBlurPx > 0.5f) {
+                                        renderEffect = BlurEffect(previewBlurPx, previewBlurPx, TileMode.Decal)
+                                    }
+                                },
+                            )
+                            val activeSample = if (settings.wordHighlight) {
+                                buildAnnotatedString {
+                                    withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.ExtraBold)) { append("此刻流光") }
+                                    withStyle(SpanStyle(color = Color(0x62FFFFFF), fontWeight = FontWeight.SemiBold)) { append("唱这一句") }
+                                }
+                            } else {
+                                buildAnnotatedString {
+                                    withStyle(SpanStyle(color = scheme.primary, fontWeight = FontWeight.ExtraBold)) { append("此刻整行高亮这一句") }
+                                }
+                            }
+                            Text(text = activeSample, fontSize = (settings.fontSize.activeSp - 1f).sp, textAlign = previewAlign, modifier = Modifier.fillMaxWidth())
+                            Text(
+                                text = "下一句静待接续",
+                                color = Color.White.copy(alpha = 0.50f),
+                                fontSize = (settings.fontSize.mainSp - 1.5f).sp,
+                                textAlign = previewAlign,
+                                modifier = Modifier.fillMaxWidth().graphicsLayer {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && previewBlurPx > 0.5f) {
+                                        renderEffect = BlurEffect(previewBlurPx, previewBlurPx, TileMode.Decal)
+                                    }
+                                },
+                            )
+                        }
                     }
-                    item { WearM3SwitchRow("歌词高斯模糊", settings.focusBlur, { v -> LyricsSettingsStore.update { it.copy(focusBlur = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
-                    item { WearM3SwitchRow("上下渐隐遮罩", settings.edgeFade, { v -> LyricsSettingsStore.update { it.copy(edgeFade = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
-                    item { WearM3SwitchRow("居中对齐", settings.centerAlign, { v -> LyricsSettingsStore.update { it.copy(centerAlign = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
-                    item { WearM3SwitchRow("轻点跳播", settings.tapToSeek, { v -> LyricsSettingsStore.update { it.copy(tapToSeek = v) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+
                     item { WearM3ListSubHeader("字号", transformation = SurfaceTransformation(spec)) }
                     for (opt in WearLyricFontSize.entries) {
                         item(key = "font_${opt.id}") {
                             WearM3RadioRow(opt.label, settings.fontSize == opt, { LyricsSettingsStore.update { it.copy(fontSize = opt) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec))
                         }
                     }
+
+                    item { WearM3ListSubHeader("显示效果", transformation = SurfaceTransformation(spec)) }
+                    item { WearM3SwitchRow("流光逐字歌词", settings.wordHighlight, { v -> LyricsSettingsStore.update { it.copy(wordHighlight = v) } }, secondaryLabel = "逐字扫光高亮（省电档自动整行）", transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    if (settings.wordHighlight) {
+                        item { WearM3RadioRow("平滑扫光 (推荐)", settings.sweepStyle, { LyricsSettingsStore.update { it.copy(sweepStyle = true) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                        item { WearM3RadioRow("逐词点亮", !settings.sweepStyle, { LyricsSettingsStore.update { it.copy(sweepStyle = false) } }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    }
+                    item { WearM3SwitchRow("歌词高斯模糊", settings.focusBlur, { v -> LyricsSettingsStore.update { it.copy(focusBlur = v) } }, secondaryLabel = "非当前句柔化 · 省电档自动关闭", transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("上下渐隐遮罩", settings.edgeFade, { v -> LyricsSettingsStore.update { it.copy(edgeFade = v) } }, secondaryLabel = "圆屏上下边缘自然淡出", transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("居中对齐", settings.centerAlign, { v -> LyricsSettingsStore.update { it.copy(centerAlign = v) } }, secondaryLabel = "关闭后改为左对齐", transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("轻点跳播", settings.tapToSeek, { v -> LyricsSettingsStore.update { it.copy(tapToSeek = v) } }, secondaryLabel = "点任意歌词立即跳至该处", transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
                 }
             }
         }

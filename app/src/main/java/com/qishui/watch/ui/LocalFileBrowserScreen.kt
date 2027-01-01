@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,8 +53,13 @@ import com.qishui.watch.ui.components.VectorFileJsIcon
 import com.qishui.watch.ui.components.VectorFolderIcon
 import com.qishui.watch.ui.components.VectorLockIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
+import com.qishui.watch.ui.components.WearCompactBadge
+import com.qishui.watch.ui.components.WearHaptics
+import com.qishui.watch.ui.components.WearInfoCard
 import com.qishui.watch.ui.components.WearM3ListButton
+import com.qishui.watch.ui.components.WearM3ListSubHeader
 import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
+import com.qishui.watch.ui.components.WearToastHost
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -65,15 +71,11 @@ private data class StorageRootItem(
     val subtitle: String,
     val directory: File,
     val requiresAllFiles: Boolean,
+    val recommended: Boolean = false,
 )
 
-private fun hasAllFilesAccess(): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        Environment.isExternalStorageManager()
-    } else {
-        true
-    }
-}
+private fun hasAllFilesAccess(): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
 
 private fun openAllFilesSettings(context: Context): Boolean {
     val pkgUri = Uri.parse("package:${context.packageName}")
@@ -92,17 +94,15 @@ private fun openAllFilesSettings(context: Context): Boolean {
 }
 
 private fun formatFileSizeShort(bytes: Long): String {
-    if (bytes < 1024L) return "${bytes} B"
+    if (bytes < 1024L) return "$bytes B"
     val kb = bytes / 1024.0
-    if (kb < 1024.0) return "%.1f KB".format(kb)
-    return "%.1f MB".format(kb / 1024.0)
+    return if (kb < 1024.0) "%.1f KB".format(kb) else "%.1f MB".format(kb / 1024.0)
 }
 
 @Composable
-fun LocalFileBrowserScreen(
-    onBack: () -> Unit,
-) {
+fun LocalFileBrowserScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
     val listState = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
@@ -112,15 +112,17 @@ fun LocalFileBrowserScreen(
     val appImportDir = remember { LxSourceManager.getAppImportDir(context) }
     val mediaImportDir = remember { LxSourceManager.getMediaImportDir(context) }
 
+    // 推荐免权限目录置顶，常用系统目录翻译为人话名称
     val roots = remember(sdRoot, appImportDir, mediaImportDir) {
         buildList {
             if (mediaImportDir != null) {
-                add(StorageRootItem("media", "媒体导入夹", "Android/media/.../lx_sources", mediaImportDir, false))
+                add(StorageRootItem("media", "专属导入文件夹", "免授权 · 传文件到这里最方便", mediaImportDir, false, recommended = true))
             }
-            add(StorageRootItem("app", "应用脚本目录", "免权限目录", appImportDir, false))
-            add(StorageRootItem("download", "下载 (Download)", "/sdcard/Download", File(sdRoot, "Download"), true))
-            add(StorageRootItem("documents", "文档 (Documents)", "/sdcard/Documents", File(sdRoot, "Documents"), true))
-            add(StorageRootItem("root", "内部存储根目录", "/sdcard", sdRoot, true))
+            add(StorageRootItem("download", "下载目录", "手机或浏览器传过来的文件", File(sdRoot, "Download"), true, recommended = true))
+            add(StorageRootItem("music", "音乐目录", "手表 Music 文件夹", File(sdRoot, "Music"), true))
+            add(StorageRootItem("documents", "文档目录", "手表 Documents 文件夹", File(sdRoot, "Documents"), true))
+            add(StorageRootItem("app", "内置脚本目录", "免授权 · 应用内部目录", appImportDir, false))
+            add(StorageRootItem("root", "全部存储目录", "从手表根目录浏览", sdRoot, true))
         }
     }
 
@@ -131,18 +133,15 @@ fun LocalFileBrowserScreen(
     var entries by remember { mutableStateOf<List<File>>(emptyList()) }
     var jsCountInDir by remember { mutableIntStateOf(0) }
     var importing by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf("") }
 
-    val safPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris ->
+    val safPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
             importing = true
-            statusText = "正在校验 ${uris.size} 个文件..."
             val batchRes = withContext(Dispatchers.IO) { LxSourceManager.importFromUris(context, uris) }
             importing = false
-            statusText = batchRes.summary
+            WearHaptics.confirm(view)
+            WearToastHost.show(batchRes.summary)
         }
     }
 
@@ -156,11 +155,7 @@ fun LocalFileBrowserScreen(
 
     LaunchedEffect(currentDir, refreshTick) {
         val dir = currentDir
-        if (dir == null) {
-            entries = emptyList()
-            jsCountInDir = 0
-            return@LaunchedEffect
-        }
+        if (dir == null) { entries = emptyList(); jsCountInDir = 0; return@LaunchedEffect }
         val (list, jsCount) = withContext(Dispatchers.IO) {
             val raw = runCatching { dir.listFiles() }.getOrNull().orEmpty()
             val jsOnlyCount = raw.count { it.isFile && it.name.endsWith(".js", ignoreCase = true) }
@@ -179,41 +174,25 @@ fun LocalFileBrowserScreen(
 
     val listBody: @Composable (PaddingValues) -> Unit = { contentPadding ->
         TransformingLazyColumn(
-            state = listState,
-            contentPadding = contentPadding,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            state = listState, contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.fillMaxSize(),
         ) {
             item {
-                ListHeader(
-                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                ) {
+                ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
                     Text(
-                        text = if (showingRoots) "选择存储位置" else (currentDir?.name?.ifBlank { activeRoot?.label } ?: "文件"),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        text = if (showingRoots) "本地导入音源" else (if (currentDir?.absolutePath == activeRoot?.directory?.absolutePath) activeRoot?.label ?: "文件夹" else currentDir?.name ?: "文件夹"),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
 
             if (importing) {
                 item {
-                    Box(modifier = Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(modifier = Modifier.size(22.dp))
-                    }
-                }
-            }
-
-            if (statusText.isNotBlank()) {
-                item {
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.primary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                    WearInfoCard(
+                        title = "正在校验并导入...",
+                        highlighted = true,
+                        leading = { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) },
                     )
                 }
             }
@@ -221,30 +200,37 @@ fun LocalFileBrowserScreen(
             if (showingRoots) {
                 item {
                     WearM3ListButton(
-                        label = "系统直选 .js（免权限）",
+                        label = "直接挑选 .js 文件",
+                        secondaryLabel = "推荐 · 无需文件权限",
                         highlighted = true,
                         onClick = {
                             if (!importing) {
-                                runCatching { safPickerLauncher.launch(arrayOf("*/*")) }
-                                    .onFailure { statusText = "系统未内置选择器，请用下方目录或链接导入" }
+                                WearHaptics.click(view)
+                                runCatching { safPickerLauncher.launch(arrayOf("*/*")) }.onFailure {
+                                    WearHaptics.reject(view)
+                                    WearToastHost.show("手表未带文件选择器，请选下方目录", isError = true)
+                                }
                             }
                         },
                         transformation = SurfaceTransformation(spec),
                         modifier = Modifier.transformedHeight(this, spec),
-                        leadingIcon = { VectorFileJsIcon(color = scheme.primary, size = 17.dp) },
+                        leadingIcon = { VectorFileJsIcon(color = scheme.primary, size = 18.dp) },
                     )
                 }
+
+                item { WearM3ListSubHeader("常用位置", transformation = SurfaceTransformation(spec)) }
 
                 items(roots, key = { it.id }) { root ->
                     val locked = root.requiresAllFiles && !allFilesGranted
                     WearM3ListButton(
                         label = root.label,
-                        secondaryLabel = if (locked) "需开启全部文件访问权限" else root.subtitle,
+                        secondaryLabel = if (locked) "点此开启文件权限后可浏览" else root.subtitle,
+                        showChevron = !locked,
                         onClick = {
-                            statusText = ""
+                            WearHaptics.click(view)
                             if (locked) {
                                 if (!openAllFilesSettings(context)) {
-                                    statusText = "请用 ADB 授权或将 .js 放入「媒体导入夹」"
+                                    WearToastHost.show("请用上方免权限入口或扫码传源")
                                 }
                             } else {
                                 activeRoot = root
@@ -254,12 +240,12 @@ fun LocalFileBrowserScreen(
                         transformation = SurfaceTransformation(spec),
                         modifier = Modifier.transformedHeight(this, spec),
                         leadingIcon = {
-                            if (locked) {
-                                VectorLockIcon(color = scheme.onSurfaceVariant, size = 16.dp)
-                            } else {
-                                VectorFolderIcon(color = scheme.onSurface, size = 16.dp)
-                            }
+                            if (locked) VectorLockIcon(color = scheme.onSurfaceVariant, size = 17.dp)
+                            else VectorFolderIcon(color = if (root.recommended) scheme.primary else scheme.onSurfaceVariant, size = 18.dp)
                         },
+                        trailingContent = if (root.recommended && !locked) {
+                            { WearCompactBadge("推荐", scheme.primaryContainer, scheme.primary) }
+                        } else null,
                     )
                 }
             } else {
@@ -267,29 +253,21 @@ fun LocalFileBrowserScreen(
                     WearM3ListButton(
                         label = "返回上一级",
                         onClick = {
-                            val dir = currentDir
-                            val rootDir = activeRoot?.directory
+                            val dir = currentDir; val rootDir = activeRoot?.directory
                             if (dir == null || rootDir == null || dir.absolutePath == rootDir.absolutePath) {
-                                currentDir = null
-                                activeRoot = null
-                            } else {
-                                currentDir = dir.parentFile
-                            }
+                                currentDir = null; activeRoot = null
+                            } else currentDir = dir.parentFile
                         },
-                        transformation = SurfaceTransformation(spec),
-                        modifier = Modifier.transformedHeight(this, spec),
-                        leadingIcon = { VectorArrowBackIcon(color = scheme.onSurface, size = 16.dp) },
+                        transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
+                        leadingIcon = { VectorArrowBackIcon(color = scheme.onSurface, size = 17.dp) },
                     )
                 }
 
                 if (entries.isEmpty()) {
                     item {
-                        Text(
-                            text = "当前目录没有 .js 文件",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        WearInfoCard(
+                            title = "这里还没有 .js 音源文件",
+                            subtitle = "把落雪 .js 文件传到此目录，或点左上角/右滑换其他目录看看。",
                         )
                     }
                 } else {
@@ -297,31 +275,27 @@ fun LocalFileBrowserScreen(
                         val isDir = file.isDirectory
                         WearM3ListButton(
                             label = file.name,
-                            secondaryLabel = if (isDir) null else formatFileSizeShort(file.length()),
+                            secondaryLabel = if (isDir) "文件夹" else formatFileSizeShort(file.length()),
+                            showChevron = isDir,
                             onClick = {
                                 if (!importing) {
-                                    if (isDir) {
-                                        statusText = ""
-                                        currentDir = file
-                                    } else {
+                                    if (isDir) { WearHaptics.click(view); currentDir = file }
+                                    else {
                                         scope.launch {
                                             importing = true
-                                            statusText = "正在导入 ${file.name}..."
                                             val res = withContext(Dispatchers.IO) { LxSourceManager.importFromFile(file) }
                                             importing = false
-                                            statusText = res.message
+                                            val ok = res.message.contains("成功") || res.message.contains("导入")
+                                            if (ok) WearHaptics.confirm(view) else WearHaptics.reject(view)
+                                            WearToastHost.show(res.message, isError = !ok)
                                         }
                                     }
                                 }
                             },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                             leadingIcon = {
-                                if (isDir) {
-                                    VectorFolderIcon(color = scheme.primary, size = 16.dp)
-                                } else {
-                                    VectorFileJsIcon(color = scheme.onSurface, size = 16.dp)
-                                }
+                                if (isDir) VectorFolderIcon(color = scheme.primary, size = 18.dp)
+                                else VectorFileJsIcon(color = scheme.onSurface, size = 18.dp)
                             },
                         )
                     }
@@ -334,22 +308,15 @@ fun LocalFileBrowserScreen(
         edgeOnly = false,
         onDismiss = {
             if (currentDir != null) {
-                val dir = currentDir
-                val rootDir = activeRoot?.directory
+                val dir = currentDir; val rootDir = activeRoot?.directory
                 if (dir == null || rootDir == null || dir.absolutePath == rootDir.absolutePath) {
-                    currentDir = null
-                    activeRoot = null
-                } else {
-                    currentDir = dir.parentFile
-                }
-            } else {
-                onBack()
-            }
+                    currentDir = null; activeRoot = null
+                } else currentDir = dir.parentFile
+            } else onBack()
         },
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             WearPageSurfaceBackdrop()
-
             if (showBatchEdge || showGrantEdge) {
                 ScreenScaffold(
                     scrollState = listState,
@@ -362,44 +329,36 @@ fun LocalFileBrowserScreen(
                                         if (targetDir != null) {
                                             scope.launch {
                                                 importing = true
-                                                statusText = "正在批量导入 $jsCountInDir 个 .js..."
                                                 val res = withContext(Dispatchers.IO) { LxSourceManager.importDirectory(targetDir) }
                                                 importing = false
-                                                statusText = res.summary
+                                                WearHaptics.confirm(view)
+                                                WearToastHost.show(res.summary)
                                             }
                                         }
                                     } else {
                                         if (!openAllFilesSettings(context)) {
-                                            statusText = "请点顶部「系统直选」或把 .js 放进媒体导入夹"
+                                            WearToastHost.show("请用顶部「直接挑选 .js 文件」或专属导入夹")
                                         }
                                     }
                                 }
                             },
                             enabled = !importing,
                             buttonSize = EdgeButtonSize.Small,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = scheme.primary,
-                                contentColor = scheme.onPrimary,
-                            ),
+                            colors = ButtonDefaults.buttonColors(scheme.primary, scheme.onPrimary),
                         ) {
                             Text(
                                 text = when {
                                     importing -> "导入中..."
                                     showBatchEdge -> "导入全部 ($jsCountInDir)"
-                                    else -> "授权全部文件"
+                                    else -> "去开启文件权限"
                                 },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
                     },
-                ) { contentPadding ->
-                    listBody(contentPadding)
-                }
+                ) { listBody(it) }
             } else {
-                ScreenScaffold(scrollState = listState) { contentPadding ->
-                    listBody(contentPadding)
-                }
+                ScreenScaffold(scrollState = listState) { listBody(it) }
             }
         }
     }

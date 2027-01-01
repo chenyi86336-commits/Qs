@@ -14,6 +14,20 @@ import kotlin.math.min
 import kotlin.math.sin
 
 object DynamicColorExtractor {
+    private val paletteCache = object : LinkedHashMap<String, Pair<Color, List<Color>>>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Color, List<Color>>>?): Boolean = size > 48
+    }
+
+    @Synchronized
+    fun getCachedPalette(cacheKey: String): Pair<Color, List<Color>>? =
+        if (cacheKey.isBlank()) null else paletteCache[cacheKey]
+
+    @Synchronized
+    fun putCachedPalette(cacheKey: String, seed: Color, palette: List<Color>) {
+        if (cacheKey.isBlank()) return
+        paletteCache[cacheKey] = seed to palette
+    }
+
     fun readSystemAccentSeed(context: Context): Color? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
         return readSystemAccentSeedApi31(context)

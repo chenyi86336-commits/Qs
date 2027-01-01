@@ -19,9 +19,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.ButtonDefaults
@@ -39,13 +41,21 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import com.qishui.watch.bridge.TrackItem
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.DownloadManager
+import com.qishui.watch.state.DownloadUiTracker
 import com.qishui.watch.ui.components.VectorChecklistIcon
+import com.qishui.watch.ui.components.VectorDownloadIcon
 import com.qishui.watch.ui.components.VectorPlayIcon
+import com.qishui.watch.ui.components.VectorRefreshIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
+import com.qishui.watch.ui.components.WearCompactBadge
+import com.qishui.watch.ui.components.WearHaptics
+import com.qishui.watch.ui.components.WearInfoCard
 import com.qishui.watch.ui.components.WearM3ListButton
+import com.qishui.watch.ui.components.WearM3ListSubHeader
 import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
 import com.qishui.watch.ui.components.WearSegmentedTabRow
 import com.qishui.watch.ui.components.WearSelectableTrackRow
+import com.qishui.watch.ui.components.WearToastHost
 import com.qishui.watch.ui.components.WearTrackRow
 
 @Composable
@@ -53,20 +63,26 @@ fun DownloadsScreen(
     onPlayTrack: (List<TrackItem>, Int) -> Unit,
     onBack: () -> Unit,
 ) {
+    val view = LocalView.current
     val listState = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
     val dlState by DownloadManager.state.collectAsState()
+    val trackerState by DownloadUiTracker.state.collectAsState()
     val playback by PlaybackManager.state.collectAsState()
 
     var manageMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     LaunchedEffect(Unit) { DownloadManager.refresh() }
+    LaunchedEffect(dlState.downloadedIds) { DownloadUiTracker.syncDownloaded(dlState.downloadedIds) }
+
     val trackItems = remember(dlState.tracks) { dlState.tracks.map { it.toTrackItem() } }
     LaunchedEffect(dlState.tracks.size) { if (dlState.tracks.isEmpty()) { manageMode = false; selectedIds = emptySet() } }
 
     val showDeleteEdge = manageMode && selectedIds.isNotEmpty()
+    val activeId = dlState.activeTrackId
+    val queuedOnly = remember(dlState.queuedIds, activeId) { dlState.queuedIds.filter { it != activeId } }
 
     val listBody: @Composable (PaddingValues) -> Unit = { contentPadding ->
         TransformingLazyColumn(
@@ -83,18 +99,55 @@ fun DownloadsScreen(
                 }
             }
 
-            if (dlState.activeTrackId != null || dlState.queuedIds.isNotEmpty()) {
-                item {
-                    WearM3ListButton(
-                        label = dlState.statusNote.ifBlank { "下载中..." },
-                        secondaryLabel = dlState.queuedIds.size.takeIf { it > 0 }?.let { "剩余 $it 首" },
-                        highlighted = true, onClick = {},
-                        transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
-                        leadingIcon = { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) },
+            // 1. 正在下载 & 排队中（纯展示 WearInfoCard，诚实呈现状态，不做假进度条和无效点击按钮）
+            if (activeId != null) {
+                item(key = "dl_active_card") {
+                    val activeMeta = trackerState.trackMetaById[activeId]
+                    WearInfoCard(
+                        title = activeMeta?.name ?: dlState.statusNote.ifBlank { "正在下载..." },
+                        subtitle = if (queuedOnly.isNotEmpty()) "下载中（暂不支持中断）· 排队 ${queuedOnly.size} 首" else "下载中（暂不支持中断）",
+                        highlighted = true,
+                        leading = { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.2.dp) },
                     )
                 }
             }
 
+            if (queuedOnly.isNotEmpty()) {
+                item { WearM3ListSubHeader("排队中 (${queuedOnly.size})", transformation = SurfaceTransformation(spec)) }
+                items(queuedOnly.take(6), key = { "dl_q_$it" }) { qid ->
+                    val meta = trackerState.trackMetaById[qid]
+                    WearInfoCard(
+                        title = meta?.name ?: "等待下载曲目",
+                        subtitle = meta?.artist?.ifBlank { "排队等待中" } ?: "排队等待中",
+                        trailing = { WearCompactBadge("排队中", scheme.surfaceContainerHigh, scheme.onSurfaceVariant) },
+                    )
+                }
+            }
+
+            // 2. 失败可重试区
+            if (trackerState.failedEntries.isNotEmpty()) {
+                item { WearM3ListSubHeader("下载失败（点按重试）", transformation = SurfaceTransformation(spec)) }
+                items(trackerState.failedEntries, key = { "dl_fail_${it.track.id}" }) { entry ->
+                    WearM3ListButton(
+                        label = entry.track.name,
+                        secondaryLabel = entry.reason,
+                        destructive = true,
+                        onClick = {
+                            WearHaptics.click(view)
+                            DownloadUiTracker.recordEnqueued(entry.track)
+                            DownloadManager.enqueueTrack(entry.track) { msg ->
+                                DownloadUiTracker.handleEnqueueCallback(entry.track, msg)
+                            }
+                            WearToastHost.show("正在重试《${entry.track.name}》")
+                        },
+                        transformation = SurfaceTransformation(spec),
+                        modifier = Modifier.transformedHeight(this, spec),
+                        leadingIcon = { VectorRefreshIcon(scheme.onErrorContainer, 18.dp) },
+                    )
+                }
+            }
+
+            // 3. 已下载曲目控制栏
             if (dlState.tracks.isNotEmpty()) {
                 item {
                     if (manageMode) {
@@ -110,29 +163,37 @@ fun DownloadsScreen(
                             modifier = Modifier.padding(vertical = 2.dp),
                         )
                     } else {
-                        Row(modifier = Modifier.fillMaxWidth().height(44.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(modifier = Modifier.fillMaxWidth().height(46.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                             WearM3ListButton(
-                                label = "播放全部", highlighted = true, onClick = { onPlayTrack(trackItems, 0) },
-                                modifier = Modifier.weight(1f).height(42.dp),
+                                label = "播放全部", highlighted = true,
+                                onClick = { WearHaptics.click(view); onPlayTrack(trackItems, 0) },
+                                modifier = Modifier.weight(1f).height(44.dp),
                                 leadingIcon = { VectorPlayIcon(color = scheme.primary, size = 18.dp) },
                             )
-                            FilledTonalIconButton(onClick = { manageMode = true; selectedIds = emptySet() }, modifier = Modifier.size(42.dp)) {
-                                VectorChecklistIcon(color = scheme.onSurface, size = 18.dp)
-                            }
+                            FilledTonalIconButton(
+                                onClick = { WearHaptics.click(view); manageMode = true; selectedIds = emptySet() },
+                                modifier = Modifier.size(44.dp),
+                            ) { VectorChecklistIcon(color = scheme.onSurface, size = 19.dp) }
                         }
                     }
                 }
             }
 
-            if (dlState.tracks.isEmpty()) {
+            if (dlState.tracks.isEmpty() && activeId == null && queuedOnly.isEmpty() && trackerState.failedEntries.isEmpty()) {
                 item {
-                    Text(
-                        text = "暂无离线歌曲\n在歌单或搜索页点多选即可批量下载",
-                        style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
-                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        VectorDownloadIcon(color = scheme.onSurfaceVariant.copy(alpha = 0.6f), size = 24.dp)
+                        Text(
+                            text = "暂无离线歌曲\n去歌单或搜索页点多选即可批量下载，不带手机也能独立听",
+                            style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center,
+                        )
+                    }
                 }
-            } else {
+            } else if (dlState.tracks.isNotEmpty()) {
                 itemsIndexed(dlState.tracks, key = { _, item -> "dl_${item.id}" }) { index, dlItem ->
                     val track = trackItems[index]
                     if (manageMode) {
@@ -168,8 +229,11 @@ fun DownloadsScreen(
                     edgeButton = {
                         EdgeButton(
                             onClick = {
+                                WearHaptics.confirm(view)
+                                val count = selectedIds.size
                                 for (id in selectedIds.toList()) DownloadManager.deleteTrack(id)
                                 selectedIds = emptySet(); manageMode = false
+                                WearToastHost.show("已删除 $count 首离线歌曲")
                             },
                             buttonSize = EdgeButtonSize.Small,
                             colors = ButtonDefaults.buttonColors(scheme.errorContainer, scheme.onErrorContainer),
