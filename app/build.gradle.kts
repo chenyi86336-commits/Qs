@@ -12,8 +12,8 @@ android {
         applicationId = "com.qishui.watch"
         minSdk = 30
         targetSdk = 34
-        versionCode = 23
-        versionName = "0.9.6-final"
+        versionCode = 24
+        versionName = "0.9.6.1-final"
 
         resourceConfigurations += listOf("zh", "zh-rCN", "en")
 

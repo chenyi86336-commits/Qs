@@ -5,12 +5,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -60,8 +58,10 @@ import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -122,12 +122,10 @@ private fun buildScallopPath(
 }
 
 /**
- * 方案 1A（已拍板）：封面融入 12 瓣花瓣主控键
- * - 封面本身保持正向不旋转；旋转的仅是花瓣轮廓与外圈同心波浪进度环。
- * - 暂停时花瓣平滑收回正圆，封面保持正向稳定。
- * - 有封面时叠加柔和径向暗角底衬，确保亮色/花哨封面上播放/暂停图标依然清晰醒目。
- * - 无封面时呈现主题色微光实心兜底造型，绝不留空洞。
- * - 全量接入 MotionTokens 与 WearHaptics 语义震动。
+ * 方案 1A 升级版：三通道同步形变花瓣主控 + 480ms 切歌箭头动态
+ * - 播放态：12 瓣波浪花瓣 + 封面融入（带对比暗角）/主题色 + 亮白暂停双杠 + 旋转外圈进度环。
+ * - 暂停态：平滑收成正圆 + 填充色过渡到明显提亮/白色 + 深墨播放三角 + 外环柔和转白并立刻静止。
+ * - 切歌按钮：点击触发约 480ms 方向性箭头滑出再滑入动效。
  */
 @Composable
 fun LxExpressiveMediaControls(
@@ -147,6 +145,7 @@ fun LxExpressiveMediaControls(
 ) {
     val scheme = MaterialTheme.colorScheme
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
 
     val prevSource = remember { MutableInteractionSource() }
     val midSource = remember { MutableInteractionSource() }
@@ -159,17 +158,32 @@ fun LxExpressiveMediaControls(
     val prevScale by animateFloatAsState(if (prevPressed) 0.90f else 1.0f, MotionTokens.pressSpring(), label = "prev_scale")
     val midScale by animateFloatAsState(if (midPressed) 0.93f else 1.0f, MotionTokens.pressSpring(), label = "mid_scale")
     val nextScale by animateFloatAsState(if (nextPressed) 0.90f else 1.0f, MotionTokens.pressSpring(), label = "next_scale")
-    val morph by animateFloatAsState(if (isPlaying) 1f else 0f, MotionTokens.petalSpring(), label = "scallop_morph")
-    val iconMorph by animateFloatAsState(if (isPlaying) 1f else 0f, tween(MotionTokens.ICON_MORPH_MS, easing = MotionTokens.StandardDecel), label = "icon_morph")
 
-    val coverImageBitmap: ImageBitmap? = remember(coverBitmap) {
-        coverBitmap?.asImageBitmap()
+    // 三通道主形变量（形状 + 填充亮白度 + 图标色同步弹簧过渡）
+    val morph by animateFloatAsState(if (isPlaying) 1f else 0f, MotionTokens.petalSpring(), label = "scallop_morph")
+    val iconMorph by animateFloatAsState(if (isPlaying) 1f else 0f, MotionTokens.decelTween(MotionTokens.ICON_MORPH_MS), label = "icon_morph")
+
+    // 切歌箭头 480ms 方向性滑动动态（-1..1）
+    val prevIconShift = remember { Animatable(0f) }
+    val nextIconShift = remember { Animatable(0f) }
+
+    fun triggerSkipAnim(anim: Animatable<Float, *>, direction: Float) {
+        if (powerSaverEnabled) return
+        scope.launch {
+            anim.snapTo(0f)
+            anim.animateTo(direction, MotionTokens.decelTween(MotionTokens.SKIP_ICON_OUT_MS))
+            anim.snapTo(-direction)
+            anim.animateTo(0f, MotionTokens.decelTween(MotionTokens.SKIP_ICON_IN_MS))
+        }
     }
+
+    val coverImageBitmap: ImageBitmap? = remember(coverBitmap) { coverBitmap?.asImageBitmap() }
     val hasCover = coverImageBitmap != null
 
     val pillFill = scheme.surfaceContainerHigh.copy(alpha = 0.84f)
     val pillFillPressed = scheme.surfaceContainerHigh
     val iconColor = scheme.primary
+    val clampedMorph = morph.coerceIn(0f, 1f)
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         val compact = maxWidth < 205.dp
@@ -182,6 +196,7 @@ fun LxExpressiveMediaControls(
             horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // 上一首胶囊键（带向左滑出->右侧滑入 480ms 动态）
             Box(
                 modifier = Modifier
                     .size(width = sideW, height = sideH)
@@ -191,13 +206,23 @@ fun LxExpressiveMediaControls(
                     .semantics { contentDescription = "上一首"; role = Role.Button }
                     .clickable(interactionSource = prevSource, indication = null, enabled = canSkipPrev) {
                         WearHaptics.click(view)
+                        triggerSkipAnim(prevIconShift, -1f)
                         onPrevious()
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                VectorPrevOutlineIcon(color = if (canSkipPrev) iconColor else iconColor.copy(alpha = 0.30f), size = 21.dp)
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        val s = prevIconShift.value
+                        translationX = s * 14.dp.toPx()
+                        alpha = (1f - abs(s) * 0.85f).coerceIn(0.15f, 1f)
+                    },
+                ) {
+                    VectorPrevOutlineIcon(color = if (canSkipPrev) iconColor else iconColor.copy(alpha = 0.30f), size = 21.dp)
+                }
             }
 
+            // 中央三通道花瓣播放键
             Box(
                 modifier = Modifier
                     .size(centerSize)
@@ -209,11 +234,12 @@ fun LxExpressiveMediaControls(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                val fill = when {
+                val playingFill = when {
                     !centerEnabled -> scheme.surfaceContainerHigh
                     midPressed -> scheme.primaryDim
                     else -> scheme.primary
                 }
+                val pausedWhiteFill = if (centerEnabled) Color(0xFFF4F7FC) else scheme.surfaceContainerHigh
 
                 ExpressiveScallopCanvas(
                     morph = morph,
@@ -221,7 +247,8 @@ fun LxExpressiveMediaControls(
                     isLoading = isLoading,
                     durationMs = durationMs,
                     coverImage = coverImageBitmap,
-                    buttonFill = fill,
+                    playingFill = playingFill,
+                    pausedFill = pausedWhiteFill,
                     ringColor = scheme.primary,
                     trackColor = scheme.surfaceContainerHigh.copy(alpha = 0.88f),
                 )
@@ -229,19 +256,21 @@ fun LxExpressiveMediaControls(
                 if (isLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                 } else {
-                    // 有封面时使用高对比亮白图标（配合内部径向暗角底衬），无封面时用 onPrimary 深墨图标
+                    // 三通道图标配色同步渐变：暂停态亮白圆底配深墨三角，播放态封面配高对比亮白双杠
+                    val glyphColor = when {
+                        !centerEnabled -> scheme.onSurfaceVariant
+                        hasCover -> lerpColor(Color(0xFF101622), Color.White, clampedMorph)
+                        else -> lerpColor(Color(0xFF101622), scheme.onPrimary, clampedMorph)
+                    }
                     MorphingPlayPauseIcon(
                         morph = iconMorph,
-                        color = when {
-                            !centerEnabled -> scheme.onSurfaceVariant
-                            hasCover -> Color.White
-                            else -> scheme.onPrimary
-                        },
+                        color = glyphColor,
                         size = 23.dp,
                     )
                 }
             }
 
+            // 下一首胶囊键（带向右滑出->左侧滑入 480ms 动态）
             Box(
                 modifier = Modifier
                     .size(width = sideW, height = sideH)
@@ -251,11 +280,20 @@ fun LxExpressiveMediaControls(
                     .semantics { contentDescription = "下一首"; role = Role.Button }
                     .clickable(interactionSource = nextSource, indication = null, enabled = canSkipNext) {
                         WearHaptics.click(view)
+                        triggerSkipAnim(nextIconShift, 1f)
                         onNext()
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                VectorNextOutlineIcon(color = if (canSkipNext) iconColor else iconColor.copy(alpha = 0.30f), size = 21.dp)
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        val s = nextIconShift.value
+                        translationX = s * 14.dp.toPx()
+                        alpha = (1f - abs(s) * 0.85f).coerceIn(0.15f, 1f)
+                    },
+                ) {
+                    VectorNextOutlineIcon(color = if (canSkipNext) iconColor else iconColor.copy(alpha = 0.30f), size = 21.dp)
+                }
             }
         }
     }
@@ -268,13 +306,14 @@ private fun ExpressiveScallopCanvas(
     isLoading: Boolean,
     durationMs: Long,
     coverImage: ImageBitmap?,
-    buttonFill: Color,
+    playingFill: Color,
+    pausedFill: Color,
     ringColor: Color,
     trackColor: Color,
 ) {
     val posMs by PlaybackManager.positionMs.collectAsState()
     val rawProgress = if (durationMs > 0L) (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-    val smoothProgress by animateFloatAsState(rawProgress, tween(220, easing = LinearEasing), label = "scallop_prog")
+    val smoothProgress by animateFloatAsState(rawProgress, MotionTokens.linearTween(MotionTokens.PROGRESS_SMOOTH_MS), label = "scallop_prog")
 
     var rotationRad by remember { mutableFloatStateOf(0f) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -295,9 +334,16 @@ private fun ExpressiveScallopCanvas(
 
     val spinFrac = if (isLoading) {
         val spinTransition = rememberInfiniteTransition(label = "scallop_spin")
-        val f by spinTransition.animateFloat(0f, 1f, infiniteRepeatable(tween(950, easing = LinearEasing), RepeatMode.Restart), label = "scallop_spin_f")
+        val f by spinTransition.animateFloat(
+            0f, 1f,
+            infiniteRepeatable(tween(MotionTokens.LOADING_SPIN_MS, easing = LinearEasing), RepeatMode.Restart),
+            label = "scallop_spin_f",
+        )
         f
     } else 0f
+
+    val clampedMorph = morph.coerceIn(0f, 1f)
+    val effectiveRingColor = lerpColor(Color.White.copy(alpha = 0.85f), ringColor, clampedMorph)
 
     Canvas(modifier = Modifier.fillMaxSize()) {
         val minSide = size.minDimension
@@ -306,33 +352,30 @@ private fun ExpressiveScallopCanvas(
 
         val outerBaseR = minSide * 0.450f
         val innerBaseR = minSide * 0.362f
-        val amp = minSide * 0.024f * morph.coerceIn(0f, 1f)
+        val amp = minSide * 0.025f * clampedMorph
 
-        // 1. 外圈 12 瓣（或正圆）进度底轨
         val trackPath = buildScallopPath(center, outerBaseR, amp, rotationRad, 12, 0f, 1f, true)
         drawPath(trackPath, color = trackColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
 
-        // 2. 外圈进度高亮弧 + 12 点钟起点圆点
         if (isLoading) {
             val segEnd = spinFrac + 0.24f
             if (segEnd <= 1f) {
                 val p = buildScallopPath(center, outerBaseR, amp, rotationRad, 12, spinFrac, segEnd, false)
-                drawPath(p, color = ringColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(p, color = effectiveRingColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
             } else {
                 val p1 = buildScallopPath(center, outerBaseR, amp, rotationRad, 12, spinFrac, 1f, false)
                 val p2 = buildScallopPath(center, outerBaseR, amp, rotationRad, 12, 0f, segEnd - 1f, false)
-                drawPath(p1, color = ringColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                drawPath(p2, color = ringColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(p1, color = effectiveRingColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(p2, color = effectiveRingColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         } else if (smoothProgress > 0.004f) {
             val progPath = buildScallopPath(center, outerBaseR, amp, rotationRad, 12, 0f, smoothProgress.coerceAtLeast(0.015f), false)
-            drawPath(progPath, color = ringColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(progPath, color = effectiveRingColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
         } else {
             val topR = outerBaseR + amp * cos((-rotationRad * 12f).toDouble()).toFloat()
-            drawCircle(color = ringColor.copy(alpha = 0.90f), radius = strokePx * 0.56f, center = Offset(center.x, center.y - topR))
+            drawCircle(color = effectiveRingColor.copy(alpha = 0.92f), radius = strokePx * 0.56f, center = Offset(center.x, center.y - topR))
         }
 
-        // 3. 内部 12 瓣花瓣主体：有封面时裁切正向封面 + 中心对比暗角底衬；无封面时用实心主题色
         val innerPath = buildScallopPath(center, innerBaseR, amp, rotationRad, 12, 0f, 1f, true)
         if (coverImage != null) {
             clipPath(innerPath) {
@@ -350,23 +393,29 @@ private fun ExpressiveScallopCanvas(
                     dstOffset = IntOffset(dstLeft, dstTop),
                     dstSize = IntSize(dstSize, dstSize),
                 )
-                // 柔和径向对比底衬，确保亮色/花哨封面上居中播放/暂停图标清晰可读
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0.0f to Color.Black.copy(alpha = 0.52f),
-                        0.55f to Color.Black.copy(alpha = 0.34f),
-                        1.0f to Color.Black.copy(alpha = 0.22f),
-                        center = center,
+                // 播放态柔和暗角确保亮封面白图标清晰；暂停态渐变为高辨识度亮白光罩（三通道状态冗余）
+                if (clampedMorph > 0.01f) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to Color.Black.copy(alpha = 0.50f * clampedMorph),
+                            0.55f to Color.Black.copy(alpha = 0.30f * clampedMorph),
+                            1.0f to Color.Black.copy(alpha = 0.18f * clampedMorph),
+                            center = center,
+                            radius = innerBaseR + amp,
+                        ),
                         radius = innerBaseR + amp,
-                    ),
-                    radius = innerBaseR + amp,
-                    center = center,
-                )
+                        center = center,
+                    )
+                }
+                val pauseWhiteAlpha = (1f - clampedMorph) * 0.86f
+                if (pauseWhiteAlpha > 0.01f) {
+                    drawPath(innerPath, color = pausedFill.copy(alpha = pauseWhiteAlpha), style = Fill)
+                }
             }
-            // 极细微内缘提亮，让深色封面在黑底上也能一眼看出花瓣轮廓
-            drawPath(innerPath, color = Color.White.copy(alpha = 0.14f), style = Stroke(width = 1.dp.toPx()))
+            drawPath(innerPath, color = Color.White.copy(alpha = 0.18f), style = Stroke(width = 1.dp.toPx()))
         } else {
-            drawPath(innerPath, color = buttonFill, style = Fill)
+            val blendedFill = lerpColor(pausedFill, playingFill, clampedMorph)
+            drawPath(innerPath, color = blendedFill, style = Fill)
         }
     }
 }
@@ -410,8 +459,13 @@ fun WatchCurvedVolumeHud(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val animatedVol by animateFloatAsState(volumeRatio.coerceIn(0f, 1f), tween(120), label = "hud_vol_arc")
-    AnimatedVisibility(visible = visible, enter = fadeIn(tween(140)), exit = fadeOut(tween(260)), modifier = modifier.fillMaxSize()) {
+    val animatedVol by animateFloatAsState(volumeRatio.coerceIn(0f, 1f), tween(MotionTokens.HUD_VALUE_MS), label = "hud_vol_arc")
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(MotionTokens.HUD_ENTER_MS)),
+        exit = fadeOut(tween(MotionTokens.HUD_EXIT_MS)),
+        modifier = modifier.fillMaxSize(),
+    ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokePx = 4.5.dp.toPx()
             val inset = 6.dp.toPx()
@@ -424,9 +478,8 @@ fun WatchCurvedVolumeHud(
 }
 
 /**
- * 跟手弹性右滑返回容器（对标 SwipeDismissableNavHost 手感）：
- * - 跟随手指位移与缩放，松手按位移阈值决定完成返回或弹性回弹（可反悔）。
- * - 跨阈值时通过 WearHaptics.gestureThreshold 给一次轻柔确认震动。
+ * 跟手弹性右滑返回容器（位移阈值 >28% + Fling 轻甩速度 >260dp/s 双判定）：
+ * - 全程 1:1 跟随手指移动，松手按位移或速度任一达标即完成返回，否则弹性回弹可反悔。
  */
 @Composable
 fun WatchSwipeDismissContainer(
@@ -445,6 +498,7 @@ fun WatchSwipeDismissContainer(
     val edgeWidthPx = with(density) { 28.dp.toPx() }
     val systemBackStripPx = with(density) { 18.dp.toPx() }
     val topZonePx = with(density) { topPullDownZoneDp.toPx() }
+    val flingVelocityPx = with(density) { 260.dp.toPx() }
     val offsetX = remember { Animatable(0f) }
     val offsetY = remember { Animatable(0f) }
     var dismissed by remember { mutableStateOf(false) }
@@ -466,7 +520,7 @@ fun WatchSwipeDismissContainer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (isDragging) Modifier.background(Color.Black.copy(alpha = (1f - dragProgress * 0.80f).coerceIn(0f, 1f))) else Modifier)
+                .then(if (isDragging) Modifier.background(Color.Black.copy(alpha = (0.72f * (1f - dragProgress)).coerceIn(0f, 0.72f))) else Modifier)
                 .pointerInput(enabled, edgeOnly, allowPullDown, topZonePx, widthPx, heightPx) {
                     if (!enabled) return@pointerInput
                     val touchSlop = viewConfiguration.touchSlop
@@ -481,36 +535,48 @@ fun WatchSwipeDismissContainer(
                         if (!canHorizontal && !canVertical) return@awaitEachGesture
 
                         val pass = if (edgeOnly && fromLeftEdge) PointerEventPass.Initial else PointerEventPass.Main
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(down.uptimeMillis, down.position)
                         var lockMode = 0
                         var thresholdHapticFired = false
 
                         while (true) {
                             val event = awaitPointerEvent(pass = pass)
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+
                             if (!change.pressed) {
+                                val velocity = velocityTracker.calculateVelocity()
                                 if (lockMode == 1) {
-                                    if (offsetX.value > widthPx * 0.28f) {
+                                    val byDist = offsetX.value > widthPx * 0.28f
+                                    val byFling = offsetX.value > widthPx * 0.08f && velocity.x > flingVelocityPx
+                                    if (byDist || byFling) {
                                         dismissed = true
+                                        if (!thresholdHapticFired) WearHaptics.gestureThreshold(view)
                                         scope.launch {
-                                            offsetX.animateTo(widthPx, tween(MotionTokens.NAV_SWIPE_SETTLE_MS, easing = MotionTokens.StandardDecel))
+                                            offsetX.animateTo(widthPx, MotionTokens.decelTween(MotionTokens.NAV_SWIPE_SETTLE_MS))
                                             latestOnDismiss()
                                         }
                                     } else {
-                                        scope.launch { offsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)) }
+                                        scope.launch { offsetX.animateTo(0f, MotionTokens.dismissReboundSpring()) }
                                     }
                                 } else if (lockMode == 2) {
-                                    if (offsetY.value > heightPx * 0.26f) {
+                                    val byDist = offsetY.value > heightPx * 0.26f
+                                    val byFling = offsetY.value > heightPx * 0.08f && velocity.y > flingVelocityPx
+                                    if (byDist || byFling) {
                                         dismissed = true
+                                        if (!thresholdHapticFired) WearHaptics.gestureThreshold(view)
                                         scope.launch {
-                                            offsetY.animateTo(heightPx, tween(MotionTokens.NAV_SWIPE_SETTLE_MS, easing = MotionTokens.StandardDecel))
+                                            offsetY.animateTo(heightPx, MotionTokens.decelTween(MotionTokens.NAV_SWIPE_SETTLE_MS))
                                             latestOnDismiss()
                                         }
                                     } else {
-                                        scope.launch { offsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)) }
+                                        scope.launch { offsetY.animateTo(0f, MotionTokens.dismissReboundSpring()) }
                                     }
                                 }
                                 break
                             }
+
                             val dx = change.position.x - startX
                             val dy = change.position.y - startY
                             if (lockMode == 0) {
@@ -540,7 +606,7 @@ fun WatchSwipeDismissContainer(
                 modifier = Modifier.fillMaxSize().then(
                     if (isDragging) Modifier.graphicsLayer {
                         val s = 1f - dragProgress * 0.14f
-                        translationX = offsetX.value; translationY = offsetY.value; scaleX = s; scaleY = s; alpha = 1f - dragProgress * 0.25f
+                        translationX = offsetX.value; translationY = offsetY.value; scaleX = s; scaleY = s; alpha = 1f - dragProgress * 0.22f
                     } else Modifier
                 ),
                 content = content,

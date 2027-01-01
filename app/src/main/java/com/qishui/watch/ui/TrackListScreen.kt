@@ -67,6 +67,7 @@ import com.qishui.watch.ui.components.WearSelectableTrackRow
 import com.qishui.watch.ui.components.WearToastHost
 import com.qishui.watch.ui.components.WearTrackCover
 import com.qishui.watch.ui.components.WearTrackRow
+import com.qishui.watch.ui.components.rememberWearRotaryListModifier
 import com.qishui.watch.ui.util.rememberCoverBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -112,10 +113,11 @@ fun TrackListScreen(
     val scheme = MaterialTheme.colorScheme
     val playback by PlaybackManager.state.collectAsState()
     val dlState by DownloadManager.state.collectAsState()
+    val trackerState by DownloadUiTracker.state.collectAsState()
     val playlistCoverBmp = rememberCoverBitmap(playlist.cover, maxSizePx = 120)
 
     var tracks by remember(playlist.id) { mutableStateOf(cached?.tracks ?: emptyList()) }
-    var total by remember(playlist.id) { mutableIntStateOf(cached?.total ?: playlist.trackCount) }
+    var total by remember(playlist.id) { mutableIntStateOf(cached?.total ?: playlist.trackCount.toInt()) }
     var hasMore by remember(playlist.id) { mutableStateOf(cached?.hasMore ?: false) }
     var loading by remember(playlist.id) { mutableStateOf(cached == null) }
     var loadingMore by remember(playlist.id) { mutableStateOf(false) }
@@ -136,7 +138,9 @@ fun TrackListScreen(
             if (offset == 0) loading = false else loadingMore = false
             if (page.ok) {
                 val merged = if (offset == 0) page.tracks else tracks + page.tracks
-                tracks = merged; total = page.total.takeIf { it > 0 } ?: merged.size; hasMore = page.hasMore
+                tracks = merged
+                total = page.total.takeIf { it > 0 } ?: merged.size
+                hasMore = page.hasMore
                 TrackListMemoryCache.put(playlist.id, CachedPlaylistSnapshot(merged, total, page.hasMore, listState.anchorItemIndex))
                 if ((playlist.name.contains("我喜欢") || playlist.name.contains("红心")) && page.tracks.isNotEmpty()) {
                     LikedTrackStore.recordKnownLikedTracks(page.tracks)
@@ -147,17 +151,20 @@ fun TrackListScreen(
 
     LaunchedEffect(playlist.id) { if (cached == null) loadPage(0, false) }
 
-    val downloadableTracks = remember(tracks, dlState.downloadedIds) { tracks.filter { it.id !in dlState.downloadedIds } }
+    val pendingIds = trackerState.pendingIds
+    val downloadableTracks = remember(tracks, dlState.downloadedIds, pendingIds) {
+        tracks.filter { it.id !in dlState.downloadedIds && it.id !in pendingIds }
+    }
     val showDownloadEdge = selectMode && selectedIds.isNotEmpty()
     val showCoverFlow = coverFlowMode && !selectMode && tracks.isNotEmpty()
+    val rotaryMod = rememberWearRotaryListModifier(listState, isActive = !showCoverFlow)
 
     val listBody: @Composable (PaddingValues) -> Unit = { contentPadding ->
         TransformingLazyColumn(
             state = listState, contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().then(rotaryMod),
         ) {
-            // 歌单封面 + 信息头部（赋予“这张歌单”的仪式感）
             if (selectMode) {
                 item {
                     ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
@@ -279,7 +286,7 @@ fun TrackListScreen(
                 itemsIndexed(tracks, key = { idx, item -> "${item.id}_$idx" }) { index, track ->
                     val isOffline = track.id in dlState.downloadedIds
                     if (selectMode) {
-                        val isQueued = track.id == dlState.activeTrackId || track.id in dlState.queuedIds
+                        val isQueued = track.id == dlState.activeTrackId || track.id in dlState.queuedIds || track.id in pendingIds
                         val disabledTag = when { isOffline -> "已离线"; isQueued -> "队列中"; else -> null }
                         val isSelected = track.id in selectedIds
                         WearSelectableTrackRow(
@@ -351,12 +358,7 @@ fun TrackListScreen(
                                 onClick = {
                                     WearHaptics.confirm(view)
                                     val chosen = tracks.filter { it.id in selectedIds }
-                                    for (t in chosen) {
-                                        DownloadUiTracker.recordEnqueued(t)
-                                        DownloadManager.enqueueTrack(t) { msg ->
-                                            DownloadUiTracker.handleEnqueueCallback(t, msg)
-                                        }
-                                    }
+                                    for (t in chosen) DownloadUiTracker.enqueue(t)
                                     WearToastHost.show("已加入 ${chosen.size} 首下载")
                                     selectMode = false; selectedIds = emptySet()
                                 },

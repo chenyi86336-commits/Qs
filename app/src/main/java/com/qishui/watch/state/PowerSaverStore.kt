@@ -33,7 +33,7 @@ enum class PowerSaverTriggerReason(val label: String) {
 data class PowerSaverState(
     val manualEnabled: Boolean = false,
     val autoPolicy: AutoPowerSaverPolicy = AutoPowerSaverPolicy.LOW_BATTERY,
-    val lowBatteryThreshold: Int = 20, // 10 / 20 / 30
+    val lowBatteryThreshold: Int = 20,
     val systemPowerSaveActive: Boolean = false,
     val batteryPercent: Int = 100,
     val isCharging: Boolean = false,
@@ -66,13 +66,6 @@ data class PowerSaverState(
     }
 }
 
-/**
- * 统一有效省电状态中心：
- * - 实时监听 PowerManager.ACTION_POWER_SAVE_MODE_CHANGED 与 Intent.ACTION_BATTERY_CHANGED，无需重启 App。
- * - 低电量阈值带 +5% 迟滞（如 <20% 进入，>=25% 退出），防止临界点反复横跳。
- * - 充电时自动策略暂停，拔电后立即重新评估。
- * - 独立于 AppearanceSettingsStore 开关，进入/退出省电 100% 无损保留用户原有的外观偏好。
- */
 object PowerSaverStore {
     private const val PREF_NAME = "qishui_power_saver_prefs_v1"
     private const val KEY_MANUAL = "manual_power_saving_enabled"
@@ -96,7 +89,17 @@ object PowerSaverStore {
         if (appContext != null) return
         appContext = ctx
         val p = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val manual = p.getBoolean(KEY_MANUAL, false)
+
+        var manual = p.getBoolean(KEY_MANUAL, false)
+        if (!p.contains(KEY_MANUAL)) {
+            val legacyPrefs = ctx.getSharedPreferences(AppearanceSettingsStore.PREF_NAME, Context.MODE_PRIVATE)
+            if (legacyPrefs.contains(AppearanceSettingsStore.LEGACY_KEY_POWER_SAVER)) {
+                manual = legacyPrefs.getBoolean(AppearanceSettingsStore.LEGACY_KEY_POWER_SAVER, false)
+                p.edit().putBoolean(KEY_MANUAL, manual).apply()
+                legacyPrefs.edit().remove(AppearanceSettingsStore.LEGACY_KEY_POWER_SAVER).apply()
+            }
+        }
+
         val policy = AutoPowerSaverPolicy.fromId(p.getString(KEY_POLICY, AutoPowerSaverPolicy.LOW_BATTERY.id))
         val threshold = p.getInt(KEY_THRESHOLD, 20).let { if (it in THRESHOLD_OPTIONS) it else 20 }
 
@@ -170,7 +173,6 @@ object PowerSaverStore {
         val pct = newBatteryPct ?: prev.batteryPercent
         val charging = newCharging ?: prev.isCharging
 
-        // 迟滞判定：充电时暂停自动低电量锁存；拔电后 <= 阈值进入，>= 阈值+5 退出
         val nextLatched = when {
             charging -> false
             prev.lowBatteryLatched -> pct < prev.exitThreshold

@@ -1,5 +1,7 @@
 package com.qishui.watch.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -66,6 +70,12 @@ data class CoverFlowEntry(
     val coverUrl: String,
 )
 
+/**
+ * 3D 封面流组件（对标录像 B 手感升级）：
+ * - 惯性连翻（单次拨动最多跨越 3 张）+ 弹簧吸附（轻微过冲回弹后彻底静止）。
+ * - 翻动过程中标题浮层自动淡出避免文字乱闪，接近停稳时优雅淡入。
+ * - 省电模式下自动隐藏倒影并降封面分辨率，弹簧吸附手感保持一致。
+ */
 @Composable
 fun WearCoverFlowCarousel(
     items: List<CoverFlowEntry>,
@@ -78,6 +88,7 @@ fun WearCoverFlowCarousel(
     val scheme = MaterialTheme.colorScheme
     val appearance by AppearanceSettingsStore.state.collectAsState()
     val power by PowerSaverStore.state.collectAsState()
+    val overlayBlocked = LocalOverlayBlockingFocus.current
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     val focusRequester = remember { FocusRequester() }
@@ -88,7 +99,23 @@ fun WearCoverFlowCarousel(
     val effectivePowerSaver = power.isEffectivePowerSaver
     val effectiveReflection = showReflection && !effectivePowerSaver
 
-    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
+    // 停稳判定：快速翻动中淡出标题，接近停稳才淡入
+    val isSettled = !pagerState.isScrollInProgress && abs(pagerState.currentPageOffsetFraction) < 0.08f
+    val captionAlpha by animateFloatAsState(
+        targetValue = if (isSettled) 1f else 0f,
+        animationSpec = tween(MotionTokens.MICRO_MS),
+        label = "coverflow_caption_alpha",
+    )
+
+    val flingBehavior = PagerDefaults.flingBehavior(
+        state = pagerState,
+        pagerSnapDistance = PagerSnapDistance.atMost(3),
+        snapAnimationSpec = MotionTokens.coverFlowSnapSpring(),
+    )
+
+    LaunchedEffect(overlayBlocked) {
+        if (!overlayBlocked) runCatching { focusRequester.requestFocus() }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -107,7 +134,7 @@ fun WearCoverFlowCarousel(
                     } else {
                         atBoundary = false
                         WearHaptics.tick(view)
-                        scope.launch { pagerState.animateScrollToPage(target) }
+                        scope.launch { pagerState.animateScrollToPage(target, animationSpec = MotionTokens.coverFlowSnapSpring()) }
                     }
                 }
                 true
@@ -125,6 +152,7 @@ fun WearCoverFlowCarousel(
             contentPadding = PaddingValues(horizontal = sidePadding),
             pageSpacing = (-22).dp,
             beyondViewportPageCount = 2,
+            flingBehavior = flingBehavior,
             modifier = Modifier.fillMaxWidth().align(Alignment.Center).padding(top = 10.dp),
         ) { page ->
             val entry = items[page]
@@ -132,7 +160,7 @@ fun WearCoverFlowCarousel(
             val absOffset = abs(pageOffset)
             val scale = lerp(1.0f, 0.78f, absOffset.coerceIn(0f, 1f))
             val rotY = (pageOffset * 44f).coerceIn(-52f, 52f)
-            val alphaVal = lerp(1.0f, 0.55f, absOffset.coerceIn(0f, 1f))
+            val alphaVal = lerp(1.0f, 0.52f, absOffset.coerceIn(0f, 1f))
             val targetPx = if (appearance.hdCoverCacheEnabled && !effectivePowerSaver) 180 else 96
             val bmp = rememberCoverBitmap(entry.coverUrl, maxSizePx = targetPx)
             val corner = RoundedCornerShape(16.dp)
@@ -148,7 +176,7 @@ fun WearCoverFlowCarousel(
                     }
                     .clickable {
                         if (page == pagerState.currentPage) { WearHaptics.click(view); onSelectIndex(page) }
-                        else { WearHaptics.tick(view); scope.launch { pagerState.animateScrollToPage(page) } }
+                        else { WearHaptics.tick(view); scope.launch { pagerState.animateScrollToPage(page, animationSpec = MotionTokens.coverFlowSnapSpring()) } }
                     },
             ) {
                 Box(modifier = Modifier.size(cardSize).clip(corner).background(scheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
@@ -199,13 +227,15 @@ fun WearCoverFlowCarousel(
             }
         }
 
+        // 停稳淡入标题，快速翻动中保持干净无闪烁
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 11.dp, start = 26.dp, end = 26.dp)
+                .graphicsLayer { alpha = captionAlpha }
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color(0xB80E1117))
-                .clickable { WearHaptics.click(view); onSelectIndex(pagerState.currentPage) }
+                .clickable(enabled = isSettled) { WearHaptics.click(view); onSelectIndex(pagerState.currentPage) }
                 .padding(horizontal = 12.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

@@ -45,7 +45,6 @@ import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-// 自研 AGSL 流体背景：6 色团克制漂移 + 切歌方向波浪前沿（带微折射光泽）+ 边缘暗角压边
 private const val QS_DIRECTIONAL_FLUID_AGSL = """
 uniform float2 resolution;
 uniform float time;
@@ -75,10 +74,8 @@ half4 main(float2 fragCoord) {
     float2 uv = fragCoord / max(resolution, float2(1.0, 1.0));
     float2 p = uv - 0.5;
     float r = length(p);
-    // 克制缓慢漂移（约 0.19 量级）
     float t = time * 0.19;
 
-    // 方向感波浪前沿：下一首(dir>=0)从右向左扫过，上一首(dir<0)从左向右扫过
     float dir = transitionDirection >= 0.0 ? 1.0 : -1.0;
     float axis = dir > 0.0 ? (1.0 - uv.x) : uv.x;
     float waveWarp = sin(uv.y * 5.2 + t * 1.4) * 0.055;
@@ -86,7 +83,6 @@ half4 main(float2 fragCoord) {
     float signedDist = axis + waveWarp - frontPos;
     float localBlend = 1.0 - smoothstep(-0.18, 0.18, signedDist);
 
-    // 前沿微折射光泽（仅在切歌过渡中出现，结束后归零）
     float activeMask = sin(clamp(transitionProgress, 0.0, 1.0) * 3.1415926);
     float sheen = exp(-signedDist * signedDist * 42.0) * activeMask * 0.18;
 
@@ -122,7 +118,6 @@ half4 main(float2 fragCoord) {
     float3 col = mix(obsidianBase, blended, 0.30 + energy * 0.48);
     col += blended * sheen;
 
-    // 边缘暗角压边（压到约一半亮度，与圆形表盘黑边自然融合）
     float vignette = 1.0 - smoothstep(0.20, 0.56, r) * 0.54;
     col *= vignette * brightness;
 
@@ -206,7 +201,7 @@ fun FluidCoverBackground(
     val targetBrightness = if (isPlaying) brightness else (brightness * 0.80f)
     val animatedBrightness by animateFloatAsState(
         targetValue = targetBrightness,
-        animationSpec = tween(420),
+        animationSpec = tween(MotionTokens.FLUID_BRIGHTNESS_MS),
         label = "fluid_brightness",
     )
 
@@ -258,7 +253,7 @@ private fun QsAgslFluidLayer(
             transitionAnim.snapTo(0f)
             transitionAnim.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = MotionTokens.TRACK_BG_TRANSITION_MS, easing = MotionTokens.StandardDecel),
+                animationSpec = MotionTokens.decelTween(MotionTokens.TRACK_BG_TRANSITION_MS),
             )
             oldColors = newPalette
         }

@@ -4,13 +4,11 @@ import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -90,12 +88,14 @@ import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.LyricsSettingsStore
 import com.qishui.watch.state.PowerSaverStore
 import com.qishui.watch.state.WearLyricFontSize
+import com.qishui.watch.ui.components.MotionTokens
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearHaptics
 import com.qishui.watch.ui.components.WearM3ListSubHeader
 import com.qishui.watch.ui.components.WearM3RadioRow
 import com.qishui.watch.ui.components.WearM3SwitchRow
 import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
+import com.qishui.watch.ui.components.rememberWearRotaryListModifier
 import kotlin.math.abs
 import kotlin.math.sin
 import kotlinx.coroutines.delay
@@ -157,7 +157,11 @@ private fun buildLyricHighlightText(line: LyricLine, positionMs: Long, litColor:
 @Composable
 private fun LyricInterludeDots(isPlaying: Boolean, color: Color, modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "lrc_interlude_dots")
-    val phase by transition.animateFloat(0f, (Math.PI * 2.0).toFloat(), infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart), label = "lrc_dot_phase")
+    val phase by transition.animateFloat(
+        0f, (Math.PI * 2.0).toFloat(),
+        infiniteRepeatable(tween(MotionTokens.LYRIC_DOTS_CYCLE_MS, easing = LinearEasing), RepeatMode.Restart),
+        label = "lrc_dot_phase",
+    )
     Row(modifier = modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
         for (i in 0 until 3) {
             val wave = if (isPlaying) ((sin(phase - i * 0.85f) + 1f) * 0.5f) else 0.35f
@@ -285,7 +289,11 @@ fun WearRippleLyricsPage(
             ) {
                 if (showIntroDots) {
                     item(key = "lrc_intro_dots") {
-                        AnimatedVisibility(visible = showIntroDots, enter = fadeIn(tween(240)), exit = fadeOut(tween(240))) {
+                        AnimatedVisibility(
+                            visible = showIntroDots,
+                            enter = fadeIn(tween(MotionTokens.LYRIC_FADE_MS)),
+                            exit = fadeOut(tween(MotionTokens.LYRIC_FADE_MS)),
+                        ) {
                             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = boxAlign) {
                                 LyricInterludeDots(isPlaying = isPlaying && !effectivePowerSaver, color = Color.White)
                             }
@@ -302,9 +310,9 @@ fun WearRippleLyricsPage(
                     val targetAlpha = when { isActive -> 1.0f; manualActive -> 0.88f; isPast && distance == 1 -> 0.40f; distance == 1 -> 0.56f; distance == 2 -> 0.34f; else -> 0.22f }
                     val targetBlurDp = when { !effectiveBlur || isActive || manualActive || isUserDragged -> 0.dp; distance == 1 -> 0.9.dp; distance == 2 -> 2.0.dp; else -> 3.0.dp }
 
-                    val animScale by animateFloatAsState(targetScale, spring(0.74f, Spring.StiffnessLow), label = "lrc_scale_$index")
-                    val animAlpha by animateFloatAsState(targetAlpha, tween(260), label = "lrc_alpha_$index")
-                    val animBlur by animateDpAsState(targetBlurDp, tween(240), label = "lrc_blur_$index")
+                    val animScale by animateFloatAsState(targetScale, MotionTokens.lyricScaleSpring(), label = "lrc_scale_$index")
+                    val animAlpha by animateFloatAsState(targetAlpha, tween(MotionTokens.LYRIC_ALPHA_MS), label = "lrc_alpha_$index")
+                    val animBlur by animateDpAsState(targetBlurDp, tween(MotionTokens.LYRIC_FADE_MS), label = "lrc_blur_$index")
                     val blurPx = with(density) { animBlur.toPx() }
 
                     Box(
@@ -363,6 +371,7 @@ fun WearRippleLyricsPage(
 fun LyricsSettingsScreen(onBack: () -> Unit) {
     val settings by LyricsSettingsStore.state.collectAsState()
     val listState = rememberTransformingLazyColumnState()
+    val rotaryMod = rememberWearRotaryListModifier(listState)
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
     val density = LocalDensity.current
@@ -376,13 +385,28 @@ fun LyricsSettingsScreen(onBack: () -> Unit) {
                 TransformingLazyColumn(
                     state = listState, contentPadding = contentPadding,
                     verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(rotaryMod),
                 ) {
                     item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "歌词设置") } }
 
                     item {
+                        val previewFadeMod = if (settings.edgeFade) {
+                            Modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(0.0f to Color.Transparent, 0.22f to Color.Black, 0.78f to Color.Black, 1.0f to Color.Transparent),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        } else Modifier
+
                         Column(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(scheme.surfaceContainerLow).padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(scheme.surfaceContainerLow)
+                                .then(previewFadeMod)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             Text(
@@ -398,7 +422,9 @@ fun LyricsSettingsScreen(onBack: () -> Unit) {
                             )
                             val activeSample = if (settings.wordHighlight) {
                                 buildAnnotatedString {
-                                    withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.ExtraBold)) { append("此刻流光") }
+                                    withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.ExtraBold)) {
+                                        append(if (settings.sweepStyle) "此刻流光" else "逐词点亮")
+                                    }
                                     withStyle(SpanStyle(color = Color(0x62FFFFFF), fontWeight = FontWeight.SemiBold)) { append("唱这一句") }
                                 }
                             } else {

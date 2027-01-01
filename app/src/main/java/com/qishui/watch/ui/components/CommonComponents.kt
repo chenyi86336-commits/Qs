@@ -14,11 +14,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -50,6 +48,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,8 +59,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -69,6 +71,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -82,11 +86,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
+import androidx.wear.compose.foundation.rotary.RotaryScrollableDefaults
+import androidx.wear.compose.foundation.rotary.rotaryScrollable
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.FilledTonalButton
-import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ListSubHeader
 import androidx.wear.compose.material3.MaterialTheme
@@ -99,6 +108,7 @@ import androidx.wear.compose.material3.TimeTextDefaults
 import androidx.wear.compose.material3.timeTextCurvedText
 import androidx.wear.compose.material3.timeTextSeparator
 import com.qishui.watch.bridge.TrackItem
+import com.qishui.watch.state.AppearanceSettingsStore
 import com.qishui.watch.ui.util.rememberCoverBitmap
 import kotlin.math.PI
 import kotlin.math.abs
@@ -107,6 +117,40 @@ import kotlin.math.sin
 import kotlinx.coroutines.launch
 
 val LocalSharedCoverBackdrop = compositionLocalOf<Bitmap?> { null }
+val LocalOverlayBlockingFocus = compositionLocalOf { false }
+
+/**
+ * 统一列表表圈/表冠滚动与 Wear OS 三档语义震动接入器：
+ * - 自动接入 RotaryScrollableDefaults.behavior（原生 scrollTick / scrollItemFocus / scrollLimit + Watch7 触摸表圈快滚抽稀）。
+ * - 实时感知 LocalOverlayBlockingFocus，当播放浮层或微光层覆盖在上方时自动让出焦点，关闭后立即恢复。
+ */
+@Composable
+fun rememberWearRotaryListModifier(
+    listState: TransformingLazyColumnState,
+    isActive: Boolean = true,
+): Modifier {
+    val appearance by AppearanceSettingsStore.state.collectAsState()
+    val overlayBlocked = LocalOverlayBlockingFocus.current
+    val focusRequester = remember { FocusRequester() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val effectiveActive = isActive && !overlayBlocked
+
+    LaunchedEffect(lifecycleOwner, effectiveActive) {
+        if (!effectiveActive) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    val behavior = RotaryScrollableDefaults.behavior(
+        scrollableState = listState,
+        hapticFeedbackEnabled = appearance.hapticsEnabled,
+    )
+    return Modifier.rotaryScrollable(
+        behavior = behavior,
+        focusRequester = focusRequester,
+    )
+}
 
 @Composable
 fun WearCurvedTimeText(
@@ -176,9 +220,6 @@ fun WearPageSurfaceBackdrop(modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * 纯展示信息卡（无点击态、无假按钮按压反馈）：用于下载状态、版本信息、流参数、统计卡片等。
- */
 @Composable
 fun WearInfoCard(
     title: String,
@@ -218,9 +259,6 @@ fun WearInfoCard(
     }
 }
 
-/**
- * 专用双段式顶部切换胶囊栏（固定 44dp 触区、绝不随滚动压扁变形）
- */
 @Composable
 fun WearSegmentedTabRow(
     leftLabel: String,
@@ -250,7 +288,7 @@ fun WearSegmentedTabRow(
                     .clip(RoundedCornerShape(50))
                     .background(if (active) scheme.primaryContainer else Color.Transparent)
                     .clickable {
-                        if (!active) WearHaptics.tick(view)
+                        if (!active) WearHaptics.focus(view)
                         onSelect(idx)
                     },
                 contentAlignment = Alignment.Center,
@@ -268,10 +306,6 @@ fun WearSegmentedTabRow(
     }
 }
 
-/**
- * Wear OS MD3 Expressive 旗舰列表按钮：
- * - 新增 `leadingSlotSize` 参数（图标默认 22.dp，歌单封面传 36.dp，彻底修复 34dp 封面塞进 22dp 槽被裁切错位的 Bug！）
- */
 @Composable
 fun WearM3ListButton(
     label: String,
@@ -348,7 +382,7 @@ fun WearM3ListButton(
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (leadingIcon != null) {
                     Box(modifier = Modifier.size(leadingSlotSize), contentAlignment = Alignment.Center) { leadingIcon() }
-                    Spacer(modifier = Modifier.width(if (useLargeLeadPadding) 9.dp else 9.dp))
+                    Spacer(modifier = Modifier.width(9.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -377,8 +411,7 @@ fun WearM3ListButton(
 }
 
 /**
- * 精简版歌曲行：
- * - 单行最多呈现 1 个关键状态徽标（优先级：离线 > sourceBadge > VIP），杜绝 3 个标签挤在一起抢歌名空间。
+ * 曲目行（同步登记封面 Root 坐标以驱动列表 <-> 播放页封面共享元素飞入/飞出动画）
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -394,6 +427,8 @@ fun WearTrackRow(
 ) {
     val coverBmp = rememberCoverBitmap(track.cover, maxSizePx = 80)
     val scheme = MaterialTheme.colorScheme
+    var coverBounds by remember(track.id) { mutableStateOf<Rect?>(null) }
+
     val colors = if (isCurrent) {
         ButtonDefaults.filledTonalButtonColors(
             containerColor = scheme.primaryContainer,
@@ -409,7 +444,6 @@ fun WearTrackRow(
         if (isCurrent) (if (isPlaying) "播放中" else "已暂停") else "未知歌手"
     }
 
-    // 仅展示当下最关键的 1 枚精简徽标
     val primaryTag: Triple<String, Color, Color>? = when {
         !sourceBadge.isNullOrBlank() -> Triple(sourceBadge, scheme.secondaryContainer, scheme.onSecondaryContainer)
         isOffline -> Triple("离线", scheme.secondary, scheme.onSecondary)
@@ -419,12 +453,27 @@ fun WearTrackRow(
     }
 
     Button(
-        onClick = onClick,
+        onClick = {
+            SharedCoverFlightHost.captureTapOrigin(track.id, coverBounds, coverBmp)
+            onClick()
+        },
         modifier = modifier.fillMaxWidth(),
         colors = colors,
         contentPadding = PaddingValues(start = 8.dp, top = 6.dp, end = 12.dp, bottom = 6.dp),
         transformation = transformation,
-        icon = { WearTrackCover(bitmap = coverBmp, size = 36.dp, isCurrent = isCurrent, isPlaying = isPlaying) },
+        icon = {
+            WearTrackCover(
+                bitmap = coverBmp,
+                size = 36.dp,
+                isCurrent = isCurrent,
+                isPlaying = isPlaying,
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    val rect = coords.boundsInRoot()
+                    coverBounds = rect
+                    SharedCoverFlightHost.registerRowCoverBounds(track.id, rect)
+                },
+            )
+        },
         label = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
@@ -441,9 +490,7 @@ fun WearTrackRow(
         secondaryLabel = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (isCurrent) WearStatusDot(isPlaying = isPlaying)
-                if (primaryTag != null) {
-                    WearCompactBadge(primaryTag.first, primaryTag.second, primaryTag.third)
-                }
+                if (primaryTag != null) WearCompactBadge(primaryTag.first, primaryTag.second, primaryTag.third)
                 Text(text = artistText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },
@@ -562,9 +609,9 @@ fun WearTrackCover(
 @Composable
 fun WearEqualizerBars(color: Color = MaterialTheme.colorScheme.primary) {
     val transition = rememberInfiniteTransition(label = "wear_eq_bars")
-    val bar1 by transition.animateFloat(0.35f, 0.95f, infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse), label = "eq_b1")
-    val bar2 by transition.animateFloat(0.92f, 0.30f, infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse), label = "eq_b2")
-    val bar3 by transition.animateFloat(0.45f, 0.85f, infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse), label = "eq_b3")
+    val bar1 by transition.animateFloat(0.35f, 0.95f, infiniteRepeatable(tween(MotionTokens.EQ_BAR_1_MS, easing = LinearEasing), RepeatMode.Reverse), label = "eq_b1")
+    val bar2 by transition.animateFloat(0.92f, 0.30f, infiniteRepeatable(tween(MotionTokens.EQ_BAR_2_MS, easing = LinearEasing), RepeatMode.Reverse), label = "eq_b2")
+    val bar3 by transition.animateFloat(0.45f, 0.85f, infiniteRepeatable(tween(MotionTokens.EQ_BAR_3_MS, easing = LinearEasing), RepeatMode.Reverse), label = "eq_b3")
     Row(modifier = Modifier.height(14.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
         listOf(bar1, bar2, bar3).forEach { fraction ->
             Box(modifier = Modifier.width(3.dp).fillMaxHeight(fraction.coerceIn(0.25f, 1f)).clip(RoundedCornerShape(1.5.dp)).background(color))
@@ -637,7 +684,7 @@ fun WearM3RadioRow(
     RadioButton(
         selected = selected,
         onSelect = {
-            WearHaptics.tick(view)
+            WearHaptics.focus(view)
             onSelect()
         },
         modifier = modifier.fillMaxWidth(),
@@ -660,9 +707,6 @@ fun WearM3ListSubHeader(
     }
 }
 
-/**
- * 手表文本输入遮罩层（新增原生语音听写快捷入口 + 剪贴板粘贴）
- */
 @Composable
 fun WearTextInputOverlay(
     visible: Boolean,
@@ -763,9 +807,6 @@ fun WearTextInputOverlay(
     }
 }
 
-/**
- * SwipeToReveal 式左滑操作行（跨阈值触发 WearHaptics.gestureThreshold 触感反馈）
- */
 @Composable
 fun WearSwipeActionRow(
     actionLabel: String,
@@ -787,7 +828,7 @@ fun WearSwipeActionRow(
             Box(
                 modifier = Modifier.align(Alignment.CenterEnd).width(actionWidthDp).height(48.dp).clip(RoundedCornerShape(24.dp)).background(actionContainerColor).clickable {
                     WearHaptics.click(view)
-                    scope.launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
+                    scope.launch { offsetX.animateTo(0f, MotionTokens.swipeActionSpring()) }
                     onAction()
                 },
                 contentAlignment = Alignment.Center,
@@ -813,11 +854,11 @@ fun WearSwipeActionRow(
                     },
                     onDragEnd = {
                         scope.launch {
-                            if (offsetX.value < -maxRevealPx * 0.45f) offsetX.animateTo(-maxRevealPx, spring(stiffness = Spring.StiffnessMedium))
-                            else offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
+                            if (offsetX.value < -maxRevealPx * 0.45f) offsetX.animateTo(-maxRevealPx, MotionTokens.swipeActionSpring())
+                            else offsetX.animateTo(0f, MotionTokens.swipeActionSpring())
                         }
                     },
-                    onDragCancel = { scope.launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) } },
+                    onDragCancel = { scope.launch { offsetX.animateTo(0f, MotionTokens.swipeActionSpring()) } },
                 )
             },
         ) { content() }
@@ -852,7 +893,7 @@ fun AccentBadge(label: String, containerColor: Color = MaterialTheme.colorScheme
 fun MiniEqualizerBars(isPlaying: Boolean, color: Color = MaterialTheme.colorScheme.primary, width: Dp = 14.dp, height: Dp = 12.dp) {
     val phase = if (isPlaying) {
         val transition = rememberInfiniteTransition(label = "mini_eq")
-        val value by transition.animateFloat(0f, (2.0 * PI).toFloat(), infiniteRepeatable(tween(1050, easing = LinearEasing), RepeatMode.Restart), label = "mini_eq_phase")
+        val value by transition.animateFloat(0f, (2.0 * PI).toFloat(), infiniteRepeatable(tween(MotionTokens.MINI_EQ_CYCLE_MS, easing = LinearEasing), RepeatMode.Restart), label = "mini_eq_phase")
         value
     } else 0f
     Canvas(modifier = Modifier.size(width = width, height = height)) {
@@ -875,10 +916,6 @@ fun formatMillis(ms: Long): String {
 }
 
 fun formatTrackDuration(durationMs: Long): String = if (durationMs <= 0L) "" else formatMillis(durationMs)
-
-// ============================================================
-// Google Material Symbols Rounded 24×24 全站高精矢量图标库
-// ============================================================
 
 private object MaterialSymbolVectors {
     private fun vec(name: String, pathData: String): ImageVector = ImageVector.Builder(

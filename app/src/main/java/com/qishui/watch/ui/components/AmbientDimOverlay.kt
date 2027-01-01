@@ -44,12 +44,6 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-/**
- * 诚实版软件微光防烧屏层（非系统硬件 Ambient）：
- * - 仅在用户主动开启「微光防烧屏常亮」且播放/歌词页闲置 15 秒后淡入。
- * - 纯 #000000 OLED 黑底 + 低亮度大号时间 + 当前歌名 + 实时单句微光歌词（无歌词时显示歌手）。
- * - 每 60 秒循环微移像素（±5dp）降低 OLED 烧屏风险；轻点任意处即刻唤醒回正常界面。
- */
 @Composable
 fun AmbientDimOverlay(
     visible: Boolean,
@@ -91,7 +85,7 @@ fun AmbientDimOverlay(
     }
     val animOffset by animateIntOffsetAsState(
         targetValue = targetOffset,
-        animationSpec = tween(durationMillis = 900),
+        animationSpec = tween(durationMillis = MotionTokens.AMBIENT_DRIFT_MS),
         label = "ambient_burnin_drift",
     )
 
@@ -102,8 +96,8 @@ fun AmbientDimOverlay(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(420)),
-        exit = fadeOut(tween(180)),
+        enter = fadeIn(tween(MotionTokens.AMBIENT_ENTER_MS)),
+        exit = fadeOut(tween(MotionTokens.AMBIENT_EXIT_MS)),
         modifier = modifier.fillMaxSize(),
     ) {
         Box(

@@ -27,14 +27,15 @@ data class WearAppearanceSettings(
     val petalRotateEnabled: Boolean = true,
     val hdCoverCacheEnabled: Boolean = true,
     val aodDimModeEnabled: Boolean = false,
-    val powerSaverEnabled: Boolean = false,
     val motionLevel: MotionLevel = MotionLevel.MEDIUM,
     val hapticsEnabled: Boolean = true,
     val onboardingHintDismissed: Boolean = false,
 )
 
 object AppearanceSettingsStore {
-    private const val PREF_NAME = "qishui_appearance_prefs"
+    internal const val PREF_NAME = "qishui_appearance_prefs"
+    internal const val LEGACY_KEY_POWER_SAVER = "power_saver"
+
     private const val KEY_COVER_COLORS = "cover_colors"
     private const val KEY_FLUID_BG = "fluid_bg"
     private const val KEY_SHARE_BG = "share_bg"
@@ -46,7 +47,6 @@ object AppearanceSettingsStore {
     private const val KEY_PETAL_ROTATE = "petal_rotate"
     private const val KEY_HD_COVER = "hd_cover"
     private const val KEY_AOD_DIM = "aod_dim"
-    private const val KEY_POWER_SAVER = "power_saver"
     private const val KEY_MOTION_LEVEL = "motion_level"
     private const val KEY_HAPTICS = "haptics_enabled"
     private const val KEY_ONBOARDING_HINT = "onboarding_hint_dismissed"
@@ -74,7 +74,6 @@ object AppearanceSettingsStore {
             petalRotateEnabled = p.getBoolean(KEY_PETAL_ROTATE, true),
             hdCoverCacheEnabled = p.getBoolean(KEY_HD_COVER, true),
             aodDimModeEnabled = p.getBoolean(KEY_AOD_DIM, false),
-            powerSaverEnabled = p.getBoolean(KEY_POWER_SAVER, false),
             motionLevel = MotionLevel.fromId(p.getString(KEY_MOTION_LEVEL, MotionLevel.MEDIUM.id)),
             hapticsEnabled = p.getBoolean(KEY_HAPTICS, true),
             onboardingHintDismissed = p.getBoolean(KEY_ONBOARDING_HINT, false),
@@ -85,7 +84,6 @@ object AppearanceSettingsStore {
         PowerSaverStore.setManualEnabled(false)
         update {
             it.copy(
-                powerSaverEnabled = false,
                 fluidBackgroundEnabled = true,
                 coverColorsEnabled = true,
                 petalRotateEnabled = true,
@@ -100,7 +98,6 @@ object AppearanceSettingsStore {
         PowerSaverStore.setManualEnabled(false)
         update {
             it.copy(
-                powerSaverEnabled = false,
                 fluidBackgroundEnabled = true,
                 coverColorsEnabled = true,
                 petalRotateEnabled = true,
@@ -111,7 +108,6 @@ object AppearanceSettingsStore {
         }
     }
 
-    /** 无损省电预设：仅打开 PowerSaverStore 手动省电，绝不篡改用户原本的外观细项开关 */
     fun applyPresetPowerSaver() {
         PowerSaverStore.setManualEnabled(true)
     }
@@ -132,7 +128,6 @@ object AppearanceSettingsStore {
             .putBoolean(KEY_PETAL_ROTATE, next.petalRotateEnabled)
             .putBoolean(KEY_HD_COVER, next.hdCoverCacheEnabled)
             .putBoolean(KEY_AOD_DIM, next.aodDimModeEnabled)
-            .putBoolean(KEY_POWER_SAVER, next.powerSaverEnabled)
             .putString(KEY_MOTION_LEVEL, next.motionLevel.id)
             .putBoolean(KEY_HAPTICS, next.hapticsEnabled)
             .putBoolean(KEY_ONBOARDING_HINT, next.onboardingHintDismissed)

@@ -12,6 +12,7 @@ import androidx.wear.compose.material3.ColorScheme
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Typography
 import androidx.wear.compose.material3.dynamicColorScheme
+import com.qishui.watch.ui.components.MotionTokens
 
 enum class ThemePreset(
     val id: String,
@@ -65,24 +66,36 @@ private fun buildWearExpressiveScheme(seed: Color): ColorScheme {
     val primaryContainer = DynamicColorExtractor.shiftHue(primary, -4f, 0.48f, 0.30f)
     val onPrimary = Color(0xFF101622)
     val onPrimaryContainer = DynamicColorExtractor.shiftHue(primary, 0f, 0.18f, 0.96f)
-
     val secondary = DynamicColorExtractor.shiftHue(primary, 16f, 0.30f, 0.84f)
     val secondaryDim = DynamicColorExtractor.shiftHue(primary, 16f, 0.28f, 0.72f)
     val secondaryContainer = DynamicColorExtractor.shiftHue(primary, 12f, 0.30f, 0.26f)
     val onSecondary = Color(0xFF141B28)
     val onSecondaryContainer = DynamicColorExtractor.shiftHue(primary, 14f, 0.16f, 0.94f)
-
     return ColorScheme(
-        primary = primary, primaryDim = primaryDim, primaryContainer = primaryContainer,
-        onPrimary = onPrimary, onPrimaryContainer = onPrimaryContainer,
-        secondary = secondary, secondaryDim = secondaryDim, secondaryContainer = secondaryContainer,
-        onSecondary = onSecondary, onSecondaryContainer = onSecondaryContainer,
-        surfaceContainerLow = Color(0xFF14171D), surfaceContainer = Color(0xFF1E222B), surfaceContainerHigh = Color(0xFF2A2F3B),
-        onSurface = Color(0xFFE9EDF5), onSurfaceVariant = Color(0xFFA5AEBE),
-        outline = Color(0xFF7A8496), outlineVariant = Color(0xFF3E4656),
-        background = Color.Black, onBackground = Color(0xFFF2F5FC),
-        error = Color(0xFFFF8A96), errorDim = Color(0xFFE66B78), errorContainer = Color(0xFF5A1D26),
-        onError = Color(0xFF28060A), onErrorContainer = Color(0xFFFFD9DE),
+        primary = primary,
+        primaryDim = primaryDim,
+        primaryContainer = primaryContainer,
+        onPrimary = onPrimary,
+        onPrimaryContainer = onPrimaryContainer,
+        secondary = secondary,
+        secondaryDim = secondaryDim,
+        secondaryContainer = secondaryContainer,
+        onSecondary = onSecondary,
+        onSecondaryContainer = onSecondaryContainer,
+        surfaceContainerLow = Color(0xFF14171D),
+        surfaceContainer = Color(0xFF1E222B),
+        surfaceContainerHigh = Color(0xFF2A2F3B),
+        onSurface = Color(0xFFE9EDF5),
+        onSurfaceVariant = Color(0xFFA5AEBE),
+        outline = Color(0xFF7A8496),
+        outlineVariant = Color(0xFF3E4656),
+        background = Color.Black,
+        onBackground = Color(0xFFF2F5FC),
+        error = Color(0xFFFF8A96),
+        errorDim = Color(0xFFE66B78),
+        errorContainer = Color(0xFF5A1D26),
+        onError = Color(0xFF28060A),
+        onErrorContainer = Color(0xFFFFD9DE),
     )
 }
 
@@ -98,7 +111,6 @@ fun QishuiWatchTheme(
     val systemScheme = remember(context) { dynamicColorScheme(context) }
     val useDirectDefault = !coverColorsEnabled && preset == ThemePreset.LX_PERWINKLE
     val useDirectSystem = (!coverColorsEnabled || coverSeedColor == null) && preset == ThemePreset.SYSTEM_DYNAMIC && systemScheme != null
-
     val scheme = when {
         useDirectDefault -> LxWatchDefaultColors
         useDirectSystem -> systemScheme!!.copy(background = Color.Black)
@@ -110,16 +122,14 @@ fun QishuiWatchTheme(
             }
             val animSeed by animateColorAsState(
                 targetValue = targetSeed,
-                animationSpec = tween(durationMillis = 460),
+                animationSpec = tween(durationMillis = MotionTokens.THEME_COLOR_MS),
                 label = "wear_theme_seed",
             )
             remember(animSeed) { buildWearExpressiveScheme(animSeed) }
         }
     }
-
     val typography = remember(customFontFamily) {
         if (customFontFamily != null) Typography(defaultFontFamily = customFontFamily) else Typography()
     }
-
     MaterialTheme(colorScheme = scheme, typography = typography, content = content)
 }

@@ -132,6 +132,7 @@ import com.qishui.watch.ui.components.WearToastHost
 import com.qishui.watch.ui.components.WearTrackCover
 import com.qishui.watch.ui.components.WearTrackRow
 import com.qishui.watch.ui.components.formatMillis
+import com.qishui.watch.ui.components.rememberWearRotaryListModifier
 import com.qishui.watch.ui.util.rememberCoverBitmap
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
@@ -170,6 +171,7 @@ fun LxNowPlayingPage(
     val audioCfg by AudioFxController.config.collectAsState()
     val likedIds by LikedTrackStore.likedIds.collectAsState()
     val dlState by DownloadManager.state.collectAsState()
+    val trackerState by DownloadUiTracker.state.collectAsState()
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val focusRequester = remember { FocusRequester() }
 
@@ -187,7 +189,7 @@ fun LxNowPlayingPage(
     val canLike = track != null && !track.isLxTrack() && !isLocalOrCue
     val isLiked = canLike && track != null && track.id in likedIds
     val isDownloaded = track != null && track.id in dlState.downloadedIds
-    val isDownloading = track != null && (track.id == dlState.activeTrackId || track.id in dlState.queuedIds)
+    val isDownloading = track != null && (track.id == dlState.activeTrackId || track.id in dlState.queuedIds || track.id in trackerState.pendingIds)
 
     LaunchedEffect(isPageActive) {
         if (isPageActive) runCatching { focusRequester.requestFocus() }
@@ -256,8 +258,8 @@ fun LxNowPlayingPage(
                 targetState = track?.id.orEmpty() to (track?.name ?: if (state.isRoaming) "私人漫游" else "未在播放"),
                 transitionSpec = {
                     val dir = if (state.lastSkipDirection < -0.5f) -1 else 1
-                    (slideInHorizontally(tween(MotionTokens.MICRO_MS, easing = MotionTokens.StandardDecel)) { w -> dir * (w / 4) } + fadeIn(tween(160))) togetherWith
-                        (slideOutHorizontally(tween(150)) { w -> -dir * (w / 4) } + fadeOut(tween(130)))
+                    (slideInHorizontally(MotionTokens.decelTween(MotionTokens.MICRO_MS)) { w -> dir * (w / 4) } + fadeIn(tween(MotionTokens.NAV_FADE_OUT_MS))) togetherWith
+                        (slideOutHorizontally(tween(MotionTokens.TITLE_OUT_MS)) { w -> -dir * (w / 4) } + fadeOut(tween(MotionTokens.TITLE_FADE_OUT_MS)))
                 },
                 label = "now_playing_title",
                 modifier = Modifier.fillMaxWidth(),
@@ -308,7 +310,6 @@ fun LxNowPlayingPage(
                             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                         ) {
                             if (effectivePowerSaver) {
-                                // 可见可点的省电状态小标识：点进去立即可看触发原因与退出方式
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
@@ -416,11 +417,7 @@ fun LxNowPlayingPage(
                                     isDownloading -> WearToastHost.show("正在下载队列中")
                                     else -> {
                                         WearHaptics.confirm(view)
-                                        DownloadUiTracker.recordEnqueued(track)
-                                        DownloadManager.enqueueTrack(track) { msg ->
-                                            DownloadUiTracker.handleEnqueueCallback(track, msg)
-                                            WearToastHost.show(msg)
-                                        }
+                                        DownloadUiTracker.enqueue(track) { msg -> WearToastHost.show(msg) }
                                     }
                                 }
                             },
@@ -558,7 +555,7 @@ fun PlayerVolumeScreen(onBack: () -> Unit) {
         }
     }
 
-    val animatedVol by animateFloatAsState(volumeRatio, tween(140), label = "vol_arc_anim")
+    val animatedVol by animateFloatAsState(volumeRatio, tween(MotionTokens.FAST_FADE_MS), label = "vol_arc_anim")
     val scheme = MaterialTheme.colorScheme
 
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
@@ -633,7 +630,9 @@ fun PlayerOptionsScreen(
     val state by PlaybackManager.state.collectAsState()
     val audioCfg by AudioFxController.config.collectAsState()
     val dlState by DownloadManager.state.collectAsState()
+    val trackerState by DownloadUiTracker.state.collectAsState()
     val listState = rememberTransformingLazyColumnState()
+    val rotaryMod = rememberWearRotaryListModifier(listState)
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
 
@@ -642,7 +641,7 @@ fun PlayerOptionsScreen(
     val coverBmp = rememberCoverBitmap(track?.cover.orEmpty(), maxSizePx = 120)
     val isLocalOrCue = track != null && (track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX) || track.id.startsWith(CueSheetParser.CUE_URI_PREFIX))
     val isDownloaded = track != null && track.id in dlState.downloadedIds
-    val isDownloading = track != null && (track.id == dlState.activeTrackId || track.id in dlState.queuedIds)
+    val isDownloading = track != null && (track.id == dlState.activeTrackId || track.id in dlState.queuedIds || track.id in trackerState.pendingIds)
 
     val sampleRateHz = maxOf(state.realSampleRateHz.takeIf { it > 0 } ?: 44_100, AudioFxController.effectiveTargetSampleRateHz())
     val sampleRateLabel = if (sampleRateHz % 1000 == 0) "${sampleRateHz / 1000}" else "%.1f".format(sampleRateHz / 1000.0)
@@ -662,7 +661,7 @@ fun PlayerOptionsScreen(
                 TransformingLazyColumn(
                     state = listState, contentPadding = contentPadding,
                     verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(rotaryMod),
                 ) {
                     item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "更多") } }
 
@@ -710,11 +709,7 @@ fun PlayerOptionsScreen(
                                     if (isDownloaded) WearToastHost.show("已在离线音乐中")
                                     else if (!isDownloading) {
                                         WearHaptics.confirm(view)
-                                        DownloadUiTracker.recordEnqueued(track)
-                                        DownloadManager.enqueueTrack(track) { msg ->
-                                            DownloadUiTracker.handleEnqueueCallback(track, msg)
-                                            WearToastHost.show(msg)
-                                        }
+                                        DownloadUiTracker.enqueue(track) { msg -> WearToastHost.show(msg) }
                                     }
                                 },
                                 transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
@@ -797,6 +792,7 @@ fun PlaybackSeekSpeedScreen(onBack: () -> Unit) {
     val state by PlaybackManager.state.collectAsState()
     val posMs by PlaybackManager.positionMs.collectAsState()
     val listState = rememberTransformingLazyColumnState()
+    val rotaryMod = rememberWearRotaryListModifier(listState)
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
 
@@ -807,7 +803,7 @@ fun PlaybackSeekSpeedScreen(onBack: () -> Unit) {
                 TransformingLazyColumn(
                     state = listState, contentPadding = contentPadding,
                     verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(rotaryMod),
                 ) {
                     item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "进度与倍速") } }
                     item {
@@ -840,6 +836,7 @@ fun SleepTimerScreen(onBack: () -> Unit) {
     val view = LocalView.current
     val state by PlaybackManager.state.collectAsState()
     val listState = rememberTransformingLazyColumnState()
+    val rotaryMod = rememberWearRotaryListModifier(listState)
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
     var finishTrack by remember { mutableStateOf(state.sleepTimer.finishCurrentTrack) }
@@ -851,7 +848,7 @@ fun SleepTimerScreen(onBack: () -> Unit) {
                 TransformingLazyColumn(
                     state = listState, contentPadding = contentPadding,
                     verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(rotaryMod),
                 ) {
                     item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "睡眠定时") } }
                     if (state.sleepTimer.active) {
@@ -889,6 +886,7 @@ fun SourceSwitchScreen(onSelectedAndPop: () -> Unit, onBack: () -> Unit) {
     val state by PlaybackManager.state.collectAsState()
     val lxState by LxSourceManager.state.collectAsState()
     val listState = rememberTransformingLazyColumnState()
+    val rotaryMod = rememberWearRotaryListModifier(listState)
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
 
@@ -912,7 +910,7 @@ fun SourceSwitchScreen(onSelectedAndPop: () -> Unit, onBack: () -> Unit) {
                 TransformingLazyColumn(
                     state = listState, contentPadding = contentPadding,
                     verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(rotaryMod),
                 ) {
                     item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "换源") } }
                     if (origin != null) {
