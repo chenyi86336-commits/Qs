@@ -192,7 +192,6 @@ class MainActivity : ComponentActivity() {
             val appearance by AppearanceSettingsStore.state.collectAsState()
             val fontState by CustomFontStore.state.collectAsState()
 
-            // AOD 熄屏微光常亮控制
             DisposableEffect(appearance.aodDimModeEnabled) {
                 if (appearance.aodDimModeEnabled) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -423,33 +422,56 @@ private fun QishuiWatchApp(
                     when (transitionKind) {
                         NavTransitionKind.PUSH -> {
                             if (use3dFlip) {
-                                (scaleIn(0.84f, TransformOrigin(0.5f, 0.5f), tween(280, easing = ExpressiveDecelEasing)) +
+                                (scaleIn(
+                                    animationSpec = tween(280, easing = ExpressiveDecelEasing),
+                                    initialScale = 0.84f,
+                                    transformOrigin = TransformOrigin(0.5f, 0.5f),
+                                ) +
                                     slideInHorizontally(tween(280, easing = ExpressiveDecelEasing)) { it / 3 } +
                                     fadeIn(tween(200))) togetherWith
-                                    (scaleOut(0.86f, TransformOrigin(0.5f, 0.5f), tween(220, easing = ExpressiveDecelEasing)) +
+                                    (scaleOut(
+                                        animationSpec = tween(220, easing = ExpressiveDecelEasing),
+                                        targetScale = 0.86f,
+                                        transformOrigin = TransformOrigin(0.5f, 0.5f),
+                                    ) +
                                         slideOutHorizontally(tween(220, easing = ExpressiveDecelEasing)) { -it / 4 } +
                                         fadeOut(tween(160)))
                             } else {
-                                (scaleIn(0.90f, animationSpec = tween(250, easing = ExpressiveDecelEasing)) +
+                                (scaleIn(
+                                    animationSpec = tween(250, easing = ExpressiveDecelEasing),
+                                    initialScale = 0.90f,
+                                ) +
                                     slideInHorizontally(tween(250, easing = ExpressiveDecelEasing)) { it / 6 } +
                                     fadeIn(tween(200))) togetherWith
-                                    (scaleOut(0.92f, animationSpec = tween(210, easing = ExpressiveDecelEasing)) +
+                                    (scaleOut(
+                                        animationSpec = tween(210, easing = ExpressiveDecelEasing),
+                                        targetScale = 0.92f,
+                                    ) +
                                         slideOutHorizontally(tween(210, easing = ExpressiveDecelEasing)) { -it / 9 } +
                                         fadeOut(tween(160)))
                             }
                         }
 
                         NavTransitionKind.POP -> {
-                            (scaleIn(0.92f, animationSpec = tween(230, easing = ExpressiveDecelEasing)) +
+                            (scaleIn(
+                                animationSpec = tween(230, easing = ExpressiveDecelEasing),
+                                initialScale = 0.92f,
+                            ) +
                                 slideInHorizontally(tween(230, easing = ExpressiveDecelEasing)) { -it / 7 } +
                                 fadeIn(tween(190))) togetherWith
-                                (scaleOut(0.92f, animationSpec = tween(200, easing = ExpressiveDecelEasing)) +
+                                (scaleOut(
+                                    animationSpec = tween(200, easing = ExpressiveDecelEasing),
+                                    targetScale = 0.92f,
+                                ) +
                                     slideOutHorizontally(tween(200, easing = ExpressiveDecelEasing)) { it / 4 } +
                                     fadeOut(tween(150)))
                         }
 
                         NavTransitionKind.SWIPE_POP -> {
-                            (scaleIn(0.95f, animationSpec = tween(190, easing = ExpressiveDecelEasing)) + fadeIn(tween(160))) togetherWith fadeOut(tween(70))
+                            (scaleIn(
+                                animationSpec = tween(190, easing = ExpressiveDecelEasing),
+                                initialScale = 0.95f,
+                            ) + fadeIn(tween(160))) togetherWith fadeOut(tween(70))
                         }
 
                         NavTransitionKind.FADE -> fadeIn(tween(200)) togetherWith fadeOut(tween(140))

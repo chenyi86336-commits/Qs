@@ -745,12 +745,36 @@ object PlaybackManager {
         CueSheetParser.decodeCueTrackId(track.id)?.let { bounds ->
             val ext = bounds.audioUri.substringAfterLast('.', "flac").lowercase().take(5)
             val durSec = if (bounds.endMs > bounds.startMs) (bounds.endMs - bounds.startMs) / 1000.0 else 0.0
-            return PreparedAudio(true, track.id, bounds.audioUri, ext, "lossless", 0L, durSec, false, true, true, "", true, "CUE 无损") to 0
+            return PreparedAudio(
+                ok = true,
+                trackId = track.id,
+                playUri = bounds.audioUri,
+                format = ext,
+                quality = "lossless",
+                durationSec = durSec,
+                isPreview = false,
+                isLossless = true,
+                isDirect = true,
+                fromCache = true,
+                sourceLabel = "CUE 无损",
+            ) to 0
         }
         if (track.id.startsWith(LOCAL_URI_PREFIX)) {
             val rawUri = track.id.removePrefix(LOCAL_URI_PREFIX)
             val ext = rawUri.substringAfterLast('.', "mp3").lowercase().take(5)
-            return PreparedAudio(true, track.id, rawUri, ext, "local", 0L, if (track.durationMs > 0L) track.durationMs / 1000.0 else 0.0, false, ext == "flac" || ext == "wav", true, "", true, "本地") to 0
+            return PreparedAudio(
+                ok = true,
+                trackId = track.id,
+                playUri = rawUri,
+                format = ext,
+                quality = "local",
+                durationSec = if (track.durationMs > 0L) track.durationMs / 1000.0 else 0.0,
+                isPreview = false,
+                isLossless = ext == "flac" || ext == "wav",
+                isDirect = true,
+                fromCache = true,
+                sourceLabel = "本地音乐",
+            ) to 0
         }
         if (track.id in DownloadManager.state.value.downloadedIds && !forceLxCandidate) {
             val offline = NativeBridge.prepareTrackAudio(track.id)
