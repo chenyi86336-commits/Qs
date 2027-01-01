@@ -79,6 +79,7 @@ import com.qishui.watch.ui.components.WearSelectableTrackRow
 import com.qishui.watch.ui.components.WearTextInputOverlay
 import com.qishui.watch.ui.components.WearToastHost
 import com.qishui.watch.ui.components.WearTrackRow
+import com.qishui.watch.ui.components.rememberWearRotaryListModifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,8 +97,6 @@ private val SEARCH_ROW_2 = listOf(
     SearchEngineTab("kg", "酷狗"),
     SearchEngineTab("mg", "咪咕"),
 )
-
-// 曲风与场景探索标签（不再写死固定歌手名单）
 private val DISCOVER_MOODS = listOf(
     "华语流行" to "粤语经典",
     "欧美热单" to "轻音乐",
@@ -119,6 +118,7 @@ fun SearchScreen(
     val lxState by LxSourceManager.state.collectAsState()
     val playback by PlaybackManager.state.collectAsState()
     val dlState by DownloadManager.state.collectAsState()
+    val trackerState by DownloadUiTracker.state.collectAsState()
     val history by SearchHistoryStore.history.collectAsState()
     val stats by ListeningStatsStore.state.collectAsState()
 
@@ -132,8 +132,10 @@ fun SearchScreen(
     var selectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
+    val rotaryMod = rememberWearRotaryListModifier(listState, isActive = !showInputOverlay)
     val hasLxSources = lxState.enabledSources().isNotEmpty()
     val activePlatforms = lxState.activePlatformCodes()
+    val pendingIds = trackerState.pendingIds
 
     fun doSearch(keyword: String = query, targetEngine: String = engineKey) {
         val kw = keyword.trim()
@@ -165,10 +167,7 @@ fun SearchScreen(
     val voiceSearchLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
             val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
-            if (!spoken.isNullOrBlank()) {
-                WearHaptics.confirm(view)
-                doSearch(spoken, engineKey)
-            }
+            if (!spoken.isNullOrBlank()) { WearHaptics.confirm(view); doSearch(spoken, engineKey) }
         }
     }
 
@@ -190,7 +189,7 @@ fun SearchScreen(
         TransformingLazyColumn(
             state = listState, contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().then(rotaryMod),
         ) {
             item {
                 ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
@@ -205,7 +204,7 @@ fun SearchScreen(
 
             if (selectMode) {
                 item {
-                    val downloadable = results.filter { it.id !in dlState.downloadedIds }
+                    val downloadable = results.filter { it.id !in dlState.downloadedIds && it.id !in pendingIds }
                     val allChecked = downloadable.isNotEmpty() && selectedIds.size >= downloadable.size
                     WearSegmentedTabRow(
                         leftLabel = if (allChecked) "取消全选" else "全选未下",
@@ -219,7 +218,6 @@ fun SearchScreen(
                     )
                 }
             } else {
-                // 顶部：搜索输入胶囊 + 直达语音听写键（或清空/多选键）
                 item {
                     Row(modifier = Modifier.fillMaxWidth().height(46.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         WearM3ListButton(
@@ -244,50 +242,33 @@ fun SearchScreen(
                                 ) { VectorChecklistIcon(color = scheme.primary, size = 18.dp) }
                             }
                         } else {
-                            FilledTonalIconButton(
-                                onClick = ::startVoiceSearch,
-                                modifier = Modifier.size(44.dp),
-                            ) { VectorMicIcon(color = scheme.primary, size = 19.dp) }
+                            FilledTonalIconButton(onClick = ::startVoiceSearch, modifier = Modifier.size(44.dp)) {
+                                VectorMicIcon(color = scheme.primary, size = 19.dp)
+                            }
                         }
                     }
                 }
 
-                // 一步全览 7 平台选择器（2 行紧凑胶囊，一眼看全、一步直选，彻底告别循环 7 次点过头！）
                 item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf(SEARCH_ROW_1, SEARCH_ROW_2).forEach { rowTabs ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                            ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
                                 for (tab in rowTabs) {
                                     val selected = engineKey == tab.key
                                     Box(
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .height(34.dp)
-                                            .clip(RoundedCornerShape(50))
+                                            .weight(1f).height(34.dp).clip(RoundedCornerShape(50))
                                             .background(if (selected) scheme.primaryContainer else scheme.surfaceContainerLow)
                                             .clickable {
                                                 if (!selected) {
-                                                    WearHaptics.tick(view)
-                                                    engineKey = tab.key
-                                                    LibraryStateStore.searchEngineKey = tab.key
+                                                    WearHaptics.focus(view)
+                                                    engineKey = tab.key; LibraryStateStore.searchEngineKey = tab.key
                                                     if (query.isNotBlank()) doSearch(query, tab.key)
                                                 }
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Text(
-                                            text = tab.label,
-                                            color = if (selected) scheme.primary else scheme.onSurfaceVariant,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            maxLines = 1,
-                                        )
+                                        Text(text = tab.label, color = if (selected) scheme.primary else scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
                                     }
                                 }
                             }
@@ -309,15 +290,10 @@ fun SearchScreen(
             if (searching) {
                 item { Box(modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(modifier = Modifier.size(24.dp)) } }
             } else if (!searched) {
-                // 分区 1：搜索历史（带撤销清空）
                 if (history.isNotEmpty()) {
                     item { WearM3ListSubHeader("搜索历史", transformation = SurfaceTransformation(spec)) }
                     items(history.take(4), key = { "hist_$it" }) { kw ->
-                        WearM3ListButton(
-                            label = kw, onClick = { doSearch(kw, engineKey) },
-                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorHistoryIcon(scheme.onSurfaceVariant, 17.dp) },
-                        )
+                        WearM3ListButton(kw, { doSearch(kw, engineKey) }, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorHistoryIcon(scheme.onSurfaceVariant, 17.dp) })
                     }
                     item {
                         WearM3ListButton(
@@ -325,9 +301,7 @@ fun SearchScreen(
                             onClick = {
                                 val snapshot = history.toList()
                                 SearchHistoryStore.clear()
-                                WearToastHost.showWithUndo("已清空搜索历史") {
-                                    for (old in snapshot.reversed()) SearchHistoryStore.record(old)
-                                }
+                                WearToastHost.showWithUndo("已清空搜索历史") { for (old in snapshot.reversed()) SearchHistoryStore.record(old) }
                             },
                             transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                             leadingIcon = { VectorTrashIcon(scheme.onSurfaceVariant, 16.dp) },
@@ -335,14 +309,11 @@ fun SearchScreen(
                     }
                 }
 
-                // 分区 2：最近常听（来自真实收听统计，不再写死假热门）
                 if (stats.topTracks.isNotEmpty()) {
                     item { WearM3ListSubHeader("最近常听", transformation = SurfaceTransformation(spec)) }
                     items(stats.topTracks.take(3), key = { "fav_${it.title}" }) { item ->
                         WearM3ListButton(
-                            label = item.title,
-                            secondaryLabel = item.subtitle,
-                            highlighted = true,
+                            label = item.title, secondaryLabel = item.subtitle, highlighted = true,
                             onClick = { doSearch("${item.title} ${item.subtitle}".trim(), engineKey) },
                             transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                             leadingIcon = { VectorMusicNoteIcon(scheme.primary, 17.dp) },
@@ -350,22 +321,13 @@ fun SearchScreen(
                     }
                 }
 
-                // 分区 3：曲风探索（双列圆润标签卡片，与历史列表明显区分）
                 item { WearM3ListSubHeader("探索曲风", transformation = SurfaceTransformation(spec)) }
                 for ((leftMood, rightMood) in DISCOVER_MOODS) {
                     item(key = "mood_${leftMood}_$rightMood") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(leftMood, rightMood).forEach { mood ->
                                 Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(40.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(scheme.surfaceContainer)
-                                        .clickable { WearHaptics.click(view); doSearch(mood, engineKey) },
+                                    modifier = Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(16.dp)).background(scheme.surfaceContainer).clickable { WearHaptics.click(view); doSearch(mood, engineKey) },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(text = mood, color = scheme.onSurface, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
@@ -376,19 +338,11 @@ fun SearchScreen(
                 }
             } else if (errorMsg.isNotBlank() && results.isEmpty()) {
                 item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(text = errorMsg, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
                         WearM3ListButton(
-                            label = if (engineKey == "lx_all") "重新输入" else "切到聚合重试",
-                            highlighted = true,
-                            onClick = {
-                                if (engineKey == "lx_all") showInputOverlay = true
-                                else doSearch(query, "lx_all")
-                            },
+                            label = if (engineKey == "lx_all") "重新输入" else "切到聚合重试", highlighted = true,
+                            onClick = { if (engineKey == "lx_all") showInputOverlay = true else doSearch(query, "lx_all") },
                         )
                     }
                 }
@@ -396,7 +350,7 @@ fun SearchScreen(
                 itemsIndexed(results, key = { idx, t -> "s_${t.sourcePlatform}_${t.id}_$idx" }) { index, track ->
                     val isOffline = track.id in dlState.downloadedIds
                     if (selectMode) {
-                        val isQueued = track.id == dlState.activeTrackId || track.id in dlState.queuedIds
+                        val isQueued = track.id == dlState.activeTrackId || track.id in dlState.queuedIds || track.id in pendingIds
                         val disabledTag = when { isOffline -> "已离线"; isQueued -> "队列中"; else -> null }
                         val isSelected = track.id in selectedIds
                         WearSelectableTrackRow(
@@ -432,12 +386,7 @@ fun SearchScreen(
                             onClick = {
                                 WearHaptics.confirm(view)
                                 val chosen = results.filter { it.id in selectedIds }
-                                for (t in chosen) {
-                                    DownloadUiTracker.recordEnqueued(t)
-                                    DownloadManager.enqueueTrack(t) { msg ->
-                                        DownloadUiTracker.handleEnqueueCallback(t, msg)
-                                    }
-                                }
+                                for (t in chosen) DownloadUiTracker.enqueue(t)
                                 WearToastHost.show("已加入 ${chosen.size} 首下载")
                                 selectMode = false; selectedIds = emptySet()
                             },

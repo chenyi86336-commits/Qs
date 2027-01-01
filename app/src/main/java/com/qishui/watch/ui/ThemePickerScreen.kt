@@ -40,26 +40,14 @@ import com.qishui.watch.ui.components.WearM3RadioRow
 import com.qishui.watch.ui.components.WearM3SwitchRow
 import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
 import com.qishui.watch.ui.components.WearToastHost
+import com.qishui.watch.ui.components.rememberWearRotaryListModifier
 import com.qishui.watch.ui.theme.ThemePreset
 
 @Composable
 private fun DualColorSwatch(primary: Color, secondary: Color) {
     Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.CenterStart) {
-        Box(
-            modifier = Modifier
-                .size(14.dp)
-                .offset(x = 9.dp)
-                .clip(CircleShape)
-                .background(secondary)
-                .border(1.dp, Color.Black.copy(alpha = 0.55f), CircleShape),
-        )
-        Box(
-            modifier = Modifier
-                .size(15.dp)
-                .clip(CircleShape)
-                .background(primary)
-                .border(1.dp, Color.Black.copy(alpha = 0.65f), CircleShape),
-        )
+        Box(modifier = Modifier.size(14.dp).offset(x = 9.dp).clip(CircleShape).background(secondary).border(1.dp, Color.Black.copy(alpha = 0.55f), CircleShape))
+        Box(modifier = Modifier.size(15.dp).clip(CircleShape).background(primary).border(1.dp, Color.Black.copy(alpha = 0.65f), CircleShape))
     }
 }
 
@@ -74,6 +62,7 @@ fun ThemePickerScreen(
     val appearance by AppearanceSettingsStore.state.collectAsState()
     val power by PowerSaverStore.state.collectAsState()
     val listState = rememberTransformingLazyColumnState()
+    val rotaryMod = rememberWearRotaryListModifier(listState)
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
 
@@ -88,61 +77,24 @@ fun ThemePickerScreen(
                 TransformingLazyColumn(
                     state = listState, contentPadding = contentPadding,
                     verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(rotaryMod),
                 ) {
                     item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "外观与动效") } }
 
                     item { WearM3ListSubHeader("一键视觉预设", transformation = SurfaceTransformation(spec)) }
-                    item {
-                        WearM3RadioRow(
-                            label = "均衡 (推荐)",
-                            secondaryLabel = "流体背景 + 花瓣旋转 · 省电顺滑",
-                            selected = isBalancedPreset,
-                            onSelect = { AppearanceSettingsStore.applyPresetBalanced(); WearToastHost.show("已切至均衡预设") },
-                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
-                        )
-                    }
-                    item {
-                        WearM3RadioRow(
-                            label = "沉浸视觉",
-                            secondaryLabel = "全开律动条与立体翻转 · 耗电较高",
-                            selected = isImmersivePreset,
-                            onSelect = { AppearanceSettingsStore.applyPresetImmersive(); WearToastHost.show("已切至沉浸预设") },
-                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
-                        )
-                    }
-                    item {
-                        WearM3RadioRow(
-                            label = "省电静谧",
-                            secondaryLabel = "无损停动画与流体 · 退出自动还原",
-                            selected = isPowerPreset,
-                            onSelect = { AppearanceSettingsStore.applyPresetPowerSaver(); WearToastHost.show("已开启省电模式") },
-                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
-                        )
-                    }
-                    item {
-                        WearM3ListButton(
-                            label = "省电自动策略详情",
-                            secondaryLabel = power.shortSummary(),
-                            showChevron = true,
-                            onClick = onOpenPowerSaver,
-                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorBatterySaverIcon(scheme.primary, 18.dp) },
-                        )
-                    }
+                    item { WearM3RadioRow("均衡 (推荐)", isBalancedPreset, { AppearanceSettingsStore.applyPresetBalanced(); WearToastHost.show("已切至均衡预设") }, secondaryLabel = "流体背景 + 花瓣旋转 · 省电顺滑", transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3RadioRow("沉浸视觉", isImmersivePreset, { AppearanceSettingsStore.applyPresetImmersive(); WearToastHost.show("已切至沉浸预设") }, secondaryLabel = "全开律动条与立体翻转 · 耗电较高", transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3RadioRow("省电静谧", isPowerPreset, { AppearanceSettingsStore.applyPresetPowerSaver(); WearToastHost.show("已开启省电模式") }, secondaryLabel = "无损停动画与流体 · 退出自动还原", transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3ListButton("省电自动策略详情", onOpenPowerSaver, secondaryLabel = power.shortSummary(), showChevron = true, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorBatterySaverIcon(scheme.primary, 18.dp) }) }
 
                     item { WearM3ListSubHeader("主题配色", transformation = SurfaceTransformation(spec)) }
                     for (preset in ThemePreset.entries) {
                         item(key = "preset_${preset.id}") {
                             val selected = selectedPreset == preset
                             WearM3ListButton(
-                                label = preset.title,
-                                secondaryLabel = preset.subtitle,
-                                highlighted = selected,
-                                leadingSlotSize = 26.dp,
-                                onClick = { WearHaptics.tick(view); onSelectPreset(preset); WearToastHost.show("主题: ${preset.title}") },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
+                                label = preset.title, secondaryLabel = preset.subtitle, highlighted = selected, leadingSlotSize = 26.dp,
+                                onClick = { WearHaptics.focus(view); onSelectPreset(preset); WearToastHost.show("主题: ${preset.title}") },
+                                transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                                 leadingIcon = { DualColorSwatch(preset.previewPrimary, preset.previewSecondary) },
                                 trailingContent = if (selected) { { VectorCheckIcon(color = scheme.primary, size = 17.dp) } } else null,
                             )
@@ -152,11 +104,7 @@ fun ThemePickerScreen(
                     item { WearM3ListSubHeader("页面转场动效", transformation = SurfaceTransformation(spec)) }
                     for (lv in MotionLevel.entries) {
                         item(key = "ml_${lv.id}") {
-                            WearM3RadioRow(
-                                label = lv.label, secondaryLabel = lv.desc, selected = appearance.motionLevel == lv,
-                                onSelect = { AppearanceSettingsStore.update { it.copy(motionLevel = lv, flip3dAnimationEnabled = lv == MotionLevel.HIGH) } },
-                                transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
-                            )
+                            WearM3RadioRow(lv.label, appearance.motionLevel == lv, { AppearanceSettingsStore.update { it.copy(motionLevel = lv, flip3dAnimationEnabled = lv == MotionLevel.HIGH) } }, secondaryLabel = lv.desc, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec))
                         }
                     }
 
@@ -171,24 +119,8 @@ fun ThemePickerScreen(
                     item { WearM3SwitchRow("全站共享背景", appearance.shareBackground, { v -> AppearanceSettingsStore.update { it.copy(shareBackground = v) } }, secondaryLabel = "列表页底层透出暗调模糊封面", transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
 
                     item { WearM3ListSubHeader("屏幕与顶栏", transformation = SurfaceTransformation(spec)) }
-                    item {
-                        WearM3SwitchRow(
-                            label = "微光防烧屏常亮",
-                            secondaryLabel = "软件微光(非系统AOD) · 15秒闲置暗屏 · 较耗电",
-                            checked = appearance.aodDimModeEnabled,
-                            onCheckedChange = { v -> AppearanceSettingsStore.update { it.copy(aodDimModeEnabled = v) } },
-                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
-                        )
-                    }
-                    item {
-                        WearM3SwitchRow(
-                            label = "顶栏电量显示",
-                            secondaryLabel = "在顶部弯曲时间旁显示电量 %",
-                            checked = appearance.showBatteryPercent,
-                            onCheckedChange = { v -> AppearanceSettingsStore.update { it.copy(showBatteryPercent = v) } },
-                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
-                        )
-                    }
+                    item { WearM3SwitchRow("微光防烧屏常亮", appearance.aodDimModeEnabled, { v -> AppearanceSettingsStore.update { it.copy(aodDimModeEnabled = v) } }, secondaryLabel = "软件微光(非系统AOD) · 15秒闲置暗屏 · 较耗电", transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
+                    item { WearM3SwitchRow("顶栏电量显示", appearance.showBatteryPercent, { v -> AppearanceSettingsStore.update { it.copy(showBatteryPercent = v) } }, secondaryLabel = "在顶部弯曲时间旁显示电量 %", transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec)) }
                 }
             }
         }

@@ -46,17 +46,17 @@ import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
 import com.qishui.watch.ui.components.WearSwipeActionRow
 import com.qishui.watch.ui.components.WearToastHost
 import com.qishui.watch.ui.components.WearTrackRow
+import com.qishui.watch.ui.components.rememberWearRotaryListModifier
 
 @Composable
-fun QueueScreen(
-    onBack: () -> Unit,
-) {
+fun QueueScreen(onBack: () -> Unit) {
     val view = LocalView.current
     val state by PlaybackManager.state.collectAsState()
     val dlState by DownloadManager.state.collectAsState()
     val listState = rememberTransformingLazyColumnState(
         initialAnchorItemIndex = (state.currentIndex + 1).coerceAtLeast(0),
     )
+    val rotaryMod = rememberWearRotaryListModifier(listState)
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
     var confirmClear by remember { mutableStateOf(false) }
@@ -71,77 +71,38 @@ fun QueueScreen(
                     contentPadding = contentPadding,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(rotaryMod),
                 ) {
                     item {
-                        ListHeader(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        ) {
+                        ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
                             Text(text = "播放队列 (${state.queue.size})")
                         }
                     }
 
                     if (state.queue.isNotEmpty()) {
-                        // 顶部控制行：当前播放模式一眼可见并可一键切换（补齐 2A 底栏调整）+ 清空队列二次确认
                         item {
                             if (confirmClear) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
+                                Row(modifier = Modifier.fillMaxWidth().height(46.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                                     WearM3ListButton(
-                                        label = "确认清空",
-                                        destructive = true,
-                                        onClick = {
-                                            WearHaptics.confirm(view)
-                                            confirmClear = false
-                                            PlaybackManager.stopAndReset()
-                                            WearToastHost.show("已清空队列")
-                                        },
+                                        label = "确认清空", destructive = true,
+                                        onClick = { WearHaptics.confirm(view); confirmClear = false; PlaybackManager.stopAndReset(); WearToastHost.show("已清空队列") },
                                         modifier = Modifier.weight(1f).height(44.dp),
                                     )
-                                    WearM3ListButton(
-                                        label = "取消",
-                                        onClick = { confirmClear = false },
-                                        modifier = Modifier.weight(0.75f).height(44.dp),
-                                    )
+                                    WearM3ListButton("取消", { confirmClear = false }, modifier = Modifier.weight(0.75f).height(44.dp))
                                 }
                             } else {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
+                                Row(modifier = Modifier.fillMaxWidth().height(46.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                     WearM3ListButton(
-                                        label = state.playMode.label,
-                                        highlighted = state.playMode != PlayMode.LIST_LOOP,
-                                        onClick = {
-                                            WearHaptics.tick(view)
-                                            PlaybackManager.cyclePlayMode()
-                                            WearToastHost.show(PlaybackManager.state.value.playMode.label)
-                                        },
+                                        label = state.playMode.label, highlighted = state.playMode != PlayMode.LIST_LOOP,
+                                        onClick = { WearHaptics.focus(view); PlaybackManager.cyclePlayMode(); WearToastHost.show(PlaybackManager.state.value.playMode.label) },
                                         modifier = Modifier.weight(1f).height(44.dp),
-                                        leadingIcon = {
-                                            VectorLoopIcon(
-                                                color = scheme.primary,
-                                                isSingle = state.playMode == PlayMode.SINGLE_LOOP,
-                                                isShuffle = state.playMode == PlayMode.SHUFFLE,
-                                                size = 18.dp,
-                                            )
-                                        },
+                                        leadingIcon = { VectorLoopIcon(scheme.primary, state.playMode == PlayMode.SINGLE_LOOP, state.playMode == PlayMode.SHUFFLE, 18.dp) },
                                     )
                                     FilledTonalIconButton(
                                         onClick = { WearHaptics.click(view); confirmClear = true },
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = scheme.surfaceContainer,
-                                            contentColor = scheme.onSurfaceVariant,
-                                        ),
+                                        colors = IconButtonDefaults.filledTonalIconButtonColors(scheme.surfaceContainer, scheme.onSurfaceVariant),
                                         modifier = Modifier.size(44.dp),
-                                    ) {
-                                        VectorTrashIcon(color = scheme.onSurfaceVariant, size = 18.dp)
-                                    }
+                                    ) { VectorTrashIcon(scheme.onSurfaceVariant, 18.dp) }
                                 }
                             }
                         }
@@ -149,18 +110,9 @@ fun QueueScreen(
 
                     if (state.queue.isEmpty()) {
                         item {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 VectorQueueIcon(color = scheme.onSurfaceVariant.copy(alpha = 0.6f), size = 24.dp)
-                                Text(
-                                    text = "播放队列为空\n去歌单或搜索点一首歌开始听",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                )
+                                Text(text = "播放队列为空\n去歌单或搜索点一首歌开始听", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
                             }
                         }
                     } else {
@@ -171,9 +123,7 @@ fun QueueScreen(
                                 actionContainerColor = scheme.errorContainer,
                                 actionContentColor = scheme.onErrorContainer,
                                 onAction = {
-                                    val removedIdx = index
-                                    val removedTrack = track
-                                    val wasCurrent = isCurrent
+                                    val removedIdx = index; val removedTrack = track; val wasCurrent = isCurrent
                                     PlaybackManager.removeQueueItem(removedIdx)
                                     WearToastHost.showWithUndo("已移除《${removedTrack.name}》", "撤销") {
                                         PlaybackManager.restoreQueueItem(removedIdx, removedTrack, wasCurrent)
@@ -183,13 +133,8 @@ fun QueueScreen(
                             ) {
                                 WearTrackRow(
                                     track = track,
-                                    onClick = {
-                                        WearHaptics.click(view)
-                                        PlaybackManager.playIndexInQueue(index)
-                                        onBack()
-                                    },
-                                    isCurrent = isCurrent,
-                                    isPlaying = isCurrent && state.isPlaying,
+                                    onClick = { WearHaptics.click(view); PlaybackManager.playIndexInQueue(index); onBack() },
+                                    isCurrent = isCurrent, isPlaying = isCurrent && state.isPlaying,
                                     isOffline = track.id in dlState.downloadedIds,
                                     sourceBadge = if (track.isLxTrack()) LxPlatform.labelOf(track.sourcePlatform) else null,
                                     transformation = SurfaceTransformation(spec),

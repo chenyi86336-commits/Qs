@@ -41,12 +41,14 @@ import com.qishui.watch.ui.components.WearM3RadioRow
 import com.qishui.watch.ui.components.WearM3SwitchRow
 import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
 import com.qishui.watch.ui.components.WearToastHost
+import com.qishui.watch.ui.components.rememberWearRotaryListModifier
 
 @Composable
 fun PowerSaverScreen(onBack: () -> Unit) {
     val view = LocalView.current
     val power by PowerSaverStore.state.collectAsState()
     val listState = rememberTransformingLazyColumnState()
+    val rotaryMod = rememberWearRotaryListModifier(listState)
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
 
@@ -68,105 +70,68 @@ fun PowerSaverScreen(onBack: () -> Unit) {
             WearPageSurfaceBackdrop()
             ScreenScaffold(scrollState = listState) { contentPadding ->
                 TransformingLazyColumn(
-                    state = listState,
-                    contentPadding = contentPadding,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize(),
+                    state = listState, contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxSize().then(rotaryMod),
                 ) {
-                    item {
-                        ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
-                            Text(text = "省电模式")
-                        }
-                    }
+                    item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "省电模式") } }
 
-                    // 1. 当前实时省电状态与退出指引（纯展示卡）
                     item {
                         WearInfoCard(
-                            title = statusTitle,
-                            subtitle = statusSub,
-                            highlighted = power.isEffectivePowerSaver,
-                            leading = {
-                                VectorBatterySaverIcon(
-                                    color = if (power.isEffectivePowerSaver) scheme.primary else scheme.onSurfaceVariant,
-                                    size = 20.dp,
-                                )
-                            },
+                            title = statusTitle, subtitle = statusSub, highlighted = power.isEffectivePowerSaver,
+                            leading = { VectorBatterySaverIcon(if (power.isEffectivePowerSaver) scheme.primary else scheme.onSurfaceVariant, 20.dp) },
                         )
                     }
 
-                    // 2. 手动省电总开关（独立于外观设置，退出无损还原）
                     item {
                         WearM3SwitchRow(
-                            label = "手动省电模式",
-                            secondaryLabel = "随时开启或关闭，不修改你的外观开关",
+                            label = "手动省电模式", secondaryLabel = "随时开启或关闭，不修改你的外观开关",
                             checked = power.manualEnabled,
-                            onCheckedChange = { enabled ->
-                                PowerSaverStore.setManualEnabled(enabled)
-                                WearToastHost.show(if (enabled) "已开启省电模式" else "已关闭手动省电")
-                            },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
+                            onCheckedChange = { enabled -> PowerSaverStore.setManualEnabled(enabled); WearToastHost.show(if (enabled) "已开启省电模式" else "已关闭手动省电") },
+                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                         )
                     }
 
-                    // 3. 自动策略三选一
                     item { WearM3ListSubHeader("自动触发策略（充电时暂停）", transformation = SurfaceTransformation(spec)) }
                     for (policy in AutoPowerSaverPolicy.entries) {
                         item(key = "ps_pol_${policy.id}") {
                             WearM3RadioRow(
-                                label = policy.label,
-                                secondaryLabel = policy.desc,
-                                selected = power.autoPolicy == policy,
+                                label = policy.label, secondaryLabel = policy.desc, selected = power.autoPolicy == policy,
                                 onSelect = {
                                     PowerSaverStore.setAutoPolicy(policy)
                                     val shortName = policy.label.substringBefore(" (")
                                     WearToastHost.show("策略: $shortName")
                                 },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
+                                transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                             )
                         }
                     }
 
-                    // 4. 低电量阈值三档（10% / 20% / 30%，带 +5% 防抖迟滞）
                     if (power.autoPolicy == AutoPowerSaverPolicy.LOW_BATTERY) {
-                        item { WearM3ListSubHeader("低电量阈值（+${5}% 迟滞防抖）", transformation = SurfaceTransformation(spec)) }
+                        item { WearM3ListSubHeader("低电量阈值（+5% 迟滞防抖）", transformation = SurfaceTransformation(spec)) }
                         item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
+                            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 for (th in PowerSaverStore.THRESHOLD_OPTIONS) {
                                     val selected = power.lowBatteryThreshold == th
                                     Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(40.dp)
-                                            .clip(RoundedCornerShape(50))
+                                        modifier = Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(50))
                                             .background(if (selected) scheme.primaryContainer else scheme.surfaceContainerLow)
                                             .clickable {
                                                 if (!selected) {
-                                                    WearHaptics.tick(view)
+                                                    WearHaptics.focus(view)
                                                     PowerSaverStore.setLowBatteryThreshold(th)
                                                     WearToastHost.show("低于 ${th}% 自动省电，充至 ${th + 5}% 恢复")
                                                 }
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Text(
-                                            text = "${th}%",
-                                            color = if (selected) scheme.primary else scheme.onSurfaceVariant,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        )
+                                        Text(text = "${th}%", color = if (selected) scheme.primary else scheme.onSurfaceVariant, fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
                                     }
                                 }
                             }
                         }
                     }
 
-                    // 5. 诚实透明降耗明细
                     item { WearM3ListSubHeader("省电开启后会降低", transformation = SurfaceTransformation(spec)) }
                     item {
                         WearInfoCard(

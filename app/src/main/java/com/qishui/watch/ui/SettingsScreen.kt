@@ -60,6 +60,7 @@ import com.qishui.watch.ui.components.WearM3ListSubHeader
 import com.qishui.watch.ui.components.WearM3SwitchRow
 import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
 import com.qishui.watch.ui.components.WearToastHost
+import com.qishui.watch.ui.components.rememberWearRotaryListModifier
 import com.qishui.watch.ui.theme.ThemePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -99,6 +100,7 @@ fun SettingsScreen(
 ) {
     val view = LocalView.current
     val listState = rememberTransformingLazyColumnState()
+    val rotaryMod = rememberWearRotaryListModifier(listState)
     val spec = rememberTransformationSpec()
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
@@ -134,10 +136,9 @@ fun SettingsScreen(
                 TransformingLazyColumn(
                     state = listState, contentPadding = contentPadding,
                     verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(rotaryMod),
                 ) {
                     item { ListHeader(modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { Text(text = "设置") } }
-
                     item { WearM3ListSubHeader("账号与音源", transformation = SurfaceTransformation(spec)) }
 
                     if (isLoggedIn) {
@@ -170,7 +171,7 @@ fun SettingsScreen(
                     item {
                         WearM3ListButton(
                             label = "换源策略", secondaryLabel = lxState.routePolicy.shortLabel,
-                            onClick = { WearHaptics.tick(view); LxSourceManager.cycleRoutePolicy(); WearToastHost.show("策略: ${LxSourceManager.state.value.routePolicy.shortLabel}") },
+                            onClick = { WearHaptics.focus(view); LxSourceManager.cycleRoutePolicy(); WearToastHost.show("策略: ${LxSourceManager.state.value.routePolicy.shortLabel}") },
                             transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                             leadingIcon = { VectorSwapIcon(scheme.primary, 19.dp) },
                         )
@@ -182,7 +183,7 @@ fun SettingsScreen(
                         WearM3ListButton(
                             label = "在线音质", secondaryLabel = "${currentQualityOpt.label} · ${currentQualityOpt.desc}",
                             onClick = {
-                                WearHaptics.tick(view)
+                                WearHaptics.focus(view)
                                 val idx = QUALITY_OPTIONS.indexOfFirst { it.key == qualityKey }.coerceAtLeast(0)
                                 val nextOpt = QUALITY_OPTIONS[(idx + 1) % QUALITY_OPTIONS.size]
                                 scope.launch {
@@ -198,7 +199,7 @@ fun SettingsScreen(
                     item {
                         WearM3ListButton(
                             label = "声学音效", secondaryLabel = playbackState.eqPreset.label,
-                            onClick = { WearHaptics.tick(view); PlaybackManager.cycleEqPreset(); WearToastHost.show("音效: ${PlaybackManager.state.value.eqPreset.label}") },
+                            onClick = { WearHaptics.focus(view); PlaybackManager.cycleEqPreset(); WearToastHost.show("音效: ${PlaybackManager.state.value.eqPreset.label}") },
                             transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                             leadingIcon = { VectorTuneIcon(scheme.primary, 19.dp) },
                         )
@@ -207,12 +208,8 @@ fun SettingsScreen(
                     item { WearM3ListSubHeader("外观、省电与手感", transformation = SurfaceTransformation(spec)) }
                     item {
                         WearM3ListButton(
-                            label = "省电模式与自动策略",
-                            secondaryLabel = power.shortSummary(),
-                            highlighted = power.isEffectivePowerSaver,
-                            showChevron = true,
-                            onClick = onOpenPowerSaver,
-                            transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
+                            label = "省电模式与自动策略", secondaryLabel = power.shortSummary(), highlighted = power.isEffectivePowerSaver, showChevron = true,
+                            onClick = onOpenPowerSaver, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec),
                             leadingIcon = { VectorBatterySaverIcon(scheme.primary, 19.dp) },
                         )
                     }
@@ -233,8 +230,7 @@ fun SettingsScreen(
                     item { WearM3ListButton("离线管理", onOpenDownloads, secondaryLabel = "${dlState.tracks.size} 首 · ${dlState.formattedTotalSize()}", showChevron = true, transformation = SurfaceTransformation(spec), modifier = Modifier.transformedHeight(this, spec), leadingIcon = { VectorDownloadIcon(scheme.primary, 19.dp) }) }
                     item {
                         WearM3ListButton(
-                            label = if (clearingCache) "清理中..." else "清理音频缓存",
-                            secondaryLabel = cacheStats?.formattedSize() ?: "...",
+                            label = if (clearingCache) "清理中..." else "清理音频缓存", secondaryLabel = cacheStats?.formattedSize() ?: "...",
                             onClick = {
                                 if (!clearingCache) {
                                     WearHaptics.click(view)
@@ -251,7 +247,7 @@ fun SettingsScreen(
                         )
                     }
 
-                    item { WearInfoCard(title = "汽水手表 v0.9.6", subtitle = "32-bit 精简架构 · 签名 $signShort") }
+                    item { WearInfoCard(title = "汽水手表 v0.9.6.1", subtitle = "32-bit 精简架构 · 签名 $signShort") }
 
                     if (isLoggedIn) {
                         item {
