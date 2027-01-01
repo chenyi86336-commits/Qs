@@ -37,10 +37,11 @@ import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.state.LikedTrackStore
 import com.qishui.watch.ui.components.VectorDownloadIcon
-import com.qishui.watch.ui.components.VectorMusicNoteIcon
+import com.qishui.watch.ui.components.VectorLyricsIcon
 import com.qishui.watch.ui.components.VectorPaletteIcon
 import com.qishui.watch.ui.components.VectorPersonIcon
 import com.qishui.watch.ui.components.VectorPluginIcon
+import com.qishui.watch.ui.components.VectorSwapIcon
 import com.qishui.watch.ui.components.VectorTrashIcon
 import com.qishui.watch.ui.components.VectorTuneIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
@@ -54,20 +55,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class QualityOption(val key: String, val label: String)
-private data class SignerOption(val key: String, val label: String)
 
 private val QUALITY_OPTIONS = listOf(
-    QualityOption("high", "极高 HQ（推荐）"),
+    QualityOption("high", "极高 HQ"),
     QualityOption("standard", "标准省流"),
     QualityOption("lossless", "无损 FLAC"),
     QualityOption("auto", "自动最高"),
-)
-
-private val SIGNER_OPTIONS = listOf(
-    SignerOption("dual", "双节点 2.5s 熔断"),
-    SignerOption("primary", "默认主节点"),
-    SignerOption("community", "社区备用节点"),
-    SignerOption("off", "关闭签名"),
 )
 
 @Composable
@@ -104,7 +97,6 @@ fun SettingsScreen(
     var cacheStats by remember { mutableStateOf<CacheStats?>(null) }
     var clearingCache by remember { mutableStateOf(false) }
     var refreshingVip by remember { mutableStateOf(false) }
-    var vipRefreshMsg by remember { mutableStateOf("") }
     var floatPcmEnabled by remember { mutableStateOf(AudioFxController.isFloatPcmEnabled(context)) }
 
     LaunchedEffect(Unit) {
@@ -112,7 +104,6 @@ fun SettingsScreen(
     }
 
     val currentQualityLabel = QUALITY_OPTIONS.firstOrNull { it.key == qualityKey }?.label ?: "极高 HQ"
-    val currentSignerLabel = SIGNER_OPTIONS.firstOrNull { it.key == signerModeKey }?.label ?: "双节点"
     val activeLxName = lxState.enabledSources().firstOrNull()?.name
 
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
@@ -140,12 +131,11 @@ fun SettingsScreen(
 
                     if (isLoggedIn) {
                         item {
-                            val nick = account?.nickname?.ifBlank { "已登录汽水" } ?: "已登录汽水"
+                            val nick = account?.nickname?.ifBlank { "汽水账号" } ?: "汽水账号"
                             val sub = when {
-                                refreshingVip -> "正在刷新权益..."
-                                vipRefreshMsg.isNotBlank() -> vipRefreshMsg
-                                account?.isVip == true -> "VIP · 点此刷新状态"
-                                else -> "普通账号 · 点此刷新"
+                                refreshingVip -> "刷新中..."
+                                account?.isVip == true -> "VIP"
+                                else -> "已登录"
                             }
                             WearM3ListButton(
                                 label = nick,
@@ -157,61 +147,55 @@ fun SettingsScreen(
                                             refreshingVip = true
                                             val acct = withContext(Dispatchers.IO) { NativeBridge.getAccountInfo() }
                                             refreshingVip = false
-                                            if (acct.ok && acct.loggedIn) {
-                                                onAccountRefreshed(acct)
-                                                vipRefreshMsg = "权益已刷新"
-                                            } else {
-                                                vipRefreshMsg = "刷新失败"
-                                            }
+                                            if (acct.ok && acct.loggedIn) onAccountRefreshed(acct)
                                         }
                                     }
                                 },
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorPersonIcon(color = scheme.primary, size = 17.dp) },
+                                leadingIcon = { VectorPersonIcon(color = scheme.primary, size = 18.dp) },
                             )
                         }
                     } else {
                         item {
                             WearM3ListButton(
-                                label = "扫码登录汽水音乐",
-                                secondaryLabel = "同步歌单与私人漫游",
+                                label = "登录汽水",
                                 highlighted = true,
                                 onClick = onOpenQrLogin,
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorPersonIcon(color = scheme.primary, size = 17.dp) },
+                                leadingIcon = { VectorPersonIcon(color = scheme.primary, size = 18.dp) },
                             )
                         }
                     }
 
                     item {
                         WearM3ListButton(
-                            label = "自定义音源 (落雪)",
-                            secondaryLabel = activeLxName ?: "未导入 · 点击管理",
+                            label = "音源管理",
+                            secondaryLabel = activeLxName ?: "未导入",
                             onClick = onOpenLxSources,
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorPluginIcon(color = scheme.onSurface, size = 17.dp) },
+                            leadingIcon = { VectorPluginIcon(color = scheme.onSurface, size = 18.dp) },
                         )
                     }
 
                     item {
                         WearM3ListButton(
-                            label = "音源路由策略",
-                            secondaryLabel = lxState.routePolicy.label,
+                            label = "换源策略",
+                            secondaryLabel = lxState.routePolicy.shortLabel,
                             onClick = { LxSourceManager.cycleRoutePolicy() },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.onSurface, size = 17.dp) },
+                            leadingIcon = { VectorSwapIcon(color = scheme.onSurface, size = 18.dp) },
                         )
                     }
 
-                    item { WearM3ListSubHeader(title = "播放与声学", transformation = SurfaceTransformation(spec)) }
+                    item { WearM3ListSubHeader(title = "播放", transformation = SurfaceTransformation(spec)) }
 
                     item {
                         WearM3ListButton(
-                            label = "默认播放音质",
+                            label = "音质",
                             secondaryLabel = currentQualityLabel,
                             onClick = {
                                 val idx = QUALITY_OPTIONS.indexOfFirst { it.key == qualityKey }.coerceAtLeast(0)
@@ -224,25 +208,24 @@ fun SettingsScreen(
                             },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.onSurface, size = 17.dp) },
+                            leadingIcon = { VectorTuneIcon(color = scheme.onSurface, size = 18.dp) },
                         )
                     }
 
                     item {
                         WearM3ListButton(
-                            label = "声学音色 / 直通",
-                            secondaryLabel = playbackState.eqPreset.label,
+                            label = "音效",
+                            secondaryLabel = playbackState.eqPreset.shortLabel,
                             onClick = { PlaybackManager.cycleEqPreset() },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.secondary, size = 17.dp) },
+                            leadingIcon = { VectorTuneIcon(color = scheme.secondary, size = 18.dp) },
                         )
                     }
 
                     item {
                         WearM3SwitchRow(
-                            label = "32-bit 浮点直通 (实验)",
-                            secondaryLabel = if (floatPcmEnabled) "已开 · 更高动态范围" else "关闭 · 标准 PCM",
+                            label = "32-bit 浮点直通",
                             checked = floatPcmEnabled,
                             onCheckedChange = { next ->
                                 floatPcmEnabled = next
@@ -253,70 +236,46 @@ fun SettingsScreen(
                         )
                     }
 
-                    item {
-                        WearM3ListButton(
-                            label = "汽水 VIP 签名节点",
-                            secondaryLabel = currentSignerLabel,
-                            onClick = {
-                                val idx = SIGNER_OPTIONS.indexOfFirst { it.key == signerModeKey }.coerceAtLeast(0)
-                                val next = SIGNER_OPTIONS[(idx + 1) % SIGNER_OPTIONS.size].key
-                                scope.launch {
-                                    withContext(Dispatchers.IO) { NativeBridge.setPreferences(qualityKey, next) }
-                                    onPreferencesChanged(qualityKey, next)
-                                }
-                            },
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.onSurfaceVariant, size = 17.dp) },
-                        )
-                    }
-
-                    item { WearM3ListSubHeader(title = "外观与歌词", transformation = SurfaceTransformation(spec)) }
+                    item { WearM3ListSubHeader(title = "界面", transformation = SurfaceTransformation(spec)) }
 
                     item {
-                        val appearanceSub = buildString {
-                            append(if (appearance.fluidBackgroundEnabled) "流体背景开" else "模糊封面")
-                            if (appearance.coverColorsEnabled) append(" · 动态取色")
-                        }
                         WearM3ListButton(
-                            label = "外观与动态背景",
-                            secondaryLabel = appearanceSub,
+                            label = "外观与背景",
+                            secondaryLabel = if (appearance.fluidBackgroundEnabled) "动态流体" else "模糊封面",
                             onClick = onOpenThemePicker,
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorPaletteIcon(color = scheme.primary, size = 17.dp) },
+                            leadingIcon = { VectorPaletteIcon(color = scheme.primary, size = 18.dp) },
                         )
                     }
 
                     item {
                         WearM3ListButton(
-                            label = "歌词显示设置",
-                            secondaryLabel = "字号 · 逐字高亮 · 对齐",
+                            label = "歌词设置",
                             onClick = onOpenLyricsSettings,
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorMusicNoteIcon(color = scheme.onSurface, size = 17.dp) },
+                            leadingIcon = { VectorLyricsIcon(color = scheme.onSurface, size = 18.dp) },
                         )
                     }
 
-                    item { WearM3ListSubHeader(title = "存储与关于", transformation = SurfaceTransformation(spec)) }
+                    item { WearM3ListSubHeader(title = "存储", transformation = SurfaceTransformation(spec)) }
 
                     item {
                         WearM3ListButton(
-                            label = "离线下载库",
+                            label = "离线管理",
                             secondaryLabel = "${dlState.tracks.size} 首 · ${dlState.formattedTotalSize()}",
                             onClick = onOpenDownloads,
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorDownloadIcon(color = scheme.onSurface, size = 17.dp) },
+                            leadingIcon = { VectorDownloadIcon(color = scheme.onSurface, size = 18.dp) },
                         )
                     }
 
                     item {
-                        val statsLabel = cacheStats?.let { "${it.formattedSize()} (${it.fileCount} 文件)" } ?: "计算中..."
                         WearM3ListButton(
-                            label = if (clearingCache) "清理中..." else "清理临时缓存",
-                            secondaryLabel = "$statsLabel · 不删离线库",
+                            label = if (clearingCache) "清理中..." else "清理缓存",
+                            secondaryLabel = cacheStats?.formattedSize() ?: "...",
                             onClick = {
                                 if (!clearingCache) {
                                     scope.launch {
@@ -328,14 +287,14 @@ fun SettingsScreen(
                             },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTrashIcon(color = scheme.onSurfaceVariant, size = 16.dp) },
+                            leadingIcon = { VectorTrashIcon(color = scheme.onSurfaceVariant, size = 17.dp) },
                         )
                     }
 
                     item {
                         WearM3ListButton(
-                            label = "v0.9.3-md3-expressive (32-bit)",
-                            secondaryLabel = "OkHttp直连 · 签名 $signShort",
+                            label = "版本 v0.9.4",
+                            secondaryLabel = "32-bit · $signShort",
                             onClick = {},
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
@@ -345,7 +304,7 @@ fun SettingsScreen(
                     if (isLoggedIn) {
                         item {
                             WearM3ListButton(
-                                label = if (confirmLogout) "再次点击确认退出" else "退出汽水账号",
+                                label = if (confirmLogout) "再次点击退出" else "退出账号",
                                 destructive = true,
                                 onClick = {
                                     if (!confirmLogout) {

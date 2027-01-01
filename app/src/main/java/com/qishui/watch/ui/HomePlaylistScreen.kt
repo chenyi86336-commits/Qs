@@ -44,14 +44,13 @@ import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LibraryStateStore
 import com.qishui.watch.ui.components.MiniEqualizerBars
 import com.qishui.watch.ui.components.VectorDownloadIcon
-import com.qishui.watch.ui.components.VectorFolderIcon
 import com.qishui.watch.ui.components.VectorPersonIcon
 import com.qishui.watch.ui.components.VectorPlaylistIcon
 import com.qishui.watch.ui.components.VectorPluginIcon
 import com.qishui.watch.ui.components.VectorQueueIcon
 import com.qishui.watch.ui.components.VectorRadioIcon
 import com.qishui.watch.ui.components.VectorSearchIcon
-import com.qishui.watch.ui.components.VectorTuneIcon
+import com.qishui.watch.ui.components.VectorSettingsIcon
 import com.qishui.watch.ui.components.VectorWaveformIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearCompactBadge
@@ -105,16 +104,15 @@ fun WearBrowseHomeScreen(
                     modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
                 ) {
-                    Text(text = "浏览")
+                    Text(text = "音乐")
                 }
             }
 
-            // Spotify Wear OS 同款：有曲目在播时置顶「正在播放」快速入口，一键直回播控屏
             if (currentTrack != null) {
                 item {
                     WearM3ListButton(
                         label = currentTrack.name,
-                        secondaryLabel = if (playback.isPlaying) "正在播放 · ${currentTrack.artist}" else "已暂停 · ${currentTrack.artist}",
+                        secondaryLabel = currentTrack.artist.ifBlank { if (playback.isPlaying) "播放中" else "已暂停" },
                         highlighted = true,
                         onClick = onOpenNowPlaying,
                         transformation = SurfaceTransformation(spec),
@@ -134,51 +132,41 @@ fun WearBrowseHomeScreen(
             if (!isLoggedIn) {
                 item {
                     WearM3ListButton(
-                        label = "扫码登录汽水音乐",
-                        secondaryLabel = "同步歌单 · 漫游 · 红心",
+                        label = "登录汽水",
                         highlighted = currentTrack == null,
                         onClick = onOpenQrLogin,
                         transformation = SurfaceTransformation(spec),
                         modifier = Modifier.transformedHeight(this, spec),
-                        leadingIcon = { VectorPersonIcon(color = scheme.primary, size = 18.dp) },
+                        leadingIcon = { VectorPersonIcon(color = scheme.primary, size = 19.dp) },
                     )
                 }
             }
 
             item {
                 WearM3ListButton(
-                    label = "发现与搜索",
+                    label = "搜索",
                     onClick = onOpenDiscoverSearch,
                     transformation = SurfaceTransformation(spec),
                     modifier = Modifier.transformedHeight(this, spec),
-                    leadingIcon = { VectorSearchIcon(color = scheme.onSurface, size = 18.dp) },
+                    leadingIcon = { VectorSearchIcon(color = scheme.onSurface, size = 19.dp) },
                 )
             }
 
             item {
-                val sub = when {
-                    !isLoggedIn -> "需登录汽水账号"
-                    playlistCount > 0 -> "$playlistCount 个歌单${if (account?.isVip == true) " · VIP" else ""}"
-                    else -> account?.nickname?.ifBlank { "汽水歌单与电台" } ?: "汽水歌单与电台"
-                }
                 WearM3ListButton(
-                    label = "汽水歌单",
-                    secondaryLabel = sub,
+                    label = "歌单",
+                    secondaryLabel = if (isLoggedIn && playlistCount > 0) "$playlistCount 个" else null,
                     onClick = { if (isLoggedIn) onOpenPlaylists() else onOpenQrLogin() },
                     transformation = SurfaceTransformation(spec),
                     modifier = Modifier.transformedHeight(this, spec),
-                    leadingIcon = { VectorPlaylistIcon(color = scheme.onSurface, size = 18.dp) },
+                    leadingIcon = { VectorPlaylistIcon(color = scheme.onSurface, size = 19.dp) },
                 )
             }
 
             item {
                 WearM3ListButton(
                     label = "私人漫游",
-                    secondaryLabel = if (playback.isRoaming && playback.isPlaying) {
-                        "正在漫游 · ${playback.roamingScene.text}"
-                    } else {
-                        roamingScene.text
-                    },
+                    secondaryLabel = if (playback.isRoaming) playback.roamingScene.text else roamingScene.text.takeIf { it != "默认推荐" },
                     highlighted = playback.isRoaming,
                     onClick = { if (isLoggedIn) onStartRoaming() else onOpenQrLogin() },
                     transformation = SurfaceTransformation(spec),
@@ -186,22 +174,21 @@ fun WearBrowseHomeScreen(
                     leadingIcon = {
                         VectorRadioIcon(
                             color = if (playback.isRoaming) scheme.primary else scheme.onSurface,
-                            size = 18.dp,
+                            size = 19.dp,
                         )
                     },
                 )
             }
 
-            if (isLoggedIn) {
-                item {
-                    WearM3ListButton(
-                        label = "切换漫游场景",
-                        onClick = onOpenRoamingScenes,
-                        transformation = SurfaceTransformation(spec),
-                        modifier = Modifier.transformedHeight(this, spec),
-                        leadingIcon = { VectorTuneIcon(color = scheme.onSurfaceVariant, size = 17.dp) },
-                    )
-                }
+            item {
+                WearM3ListButton(
+                    label = "离线音乐",
+                    secondaryLabel = dlState.tracks.size.takeIf { it > 0 }?.let { "$it 首" },
+                    onClick = onOpenDownloads,
+                    transformation = SurfaceTransformation(spec),
+                    modifier = Modifier.transformedHeight(this, spec),
+                    leadingIcon = { VectorDownloadIcon(color = scheme.onSurface, size = 19.dp) },
+                )
             }
 
             item {
@@ -210,18 +197,7 @@ fun WearBrowseHomeScreen(
                     onClick = onOpenLocalAudio,
                     transformation = SurfaceTransformation(spec),
                     modifier = Modifier.transformedHeight(this, spec),
-                    leadingIcon = { VectorWaveformIcon(color = scheme.onSurface, size = 18.dp) },
-                )
-            }
-
-            item {
-                WearM3ListButton(
-                    label = "离线下载",
-                    secondaryLabel = dlState.tracks.size.takeIf { it > 0 }?.let { "$it 首" },
-                    onClick = onOpenDownloads,
-                    transformation = SurfaceTransformation(spec),
-                    modifier = Modifier.transformedHeight(this, spec),
-                    leadingIcon = { VectorDownloadIcon(color = scheme.onSurface, size = 18.dp) },
+                    leadingIcon = { VectorWaveformIcon(color = scheme.onSurface, size = 19.dp) },
                 )
             }
 
@@ -232,28 +208,18 @@ fun WearBrowseHomeScreen(
                     onClick = onOpenQueue,
                     transformation = SurfaceTransformation(spec),
                     modifier = Modifier.transformedHeight(this, spec),
-                    leadingIcon = { VectorQueueIcon(color = scheme.onSurface, size = 18.dp) },
+                    leadingIcon = { VectorQueueIcon(color = scheme.onSurface, size = 19.dp) },
                 )
             }
 
             item {
                 WearM3ListButton(
-                    label = "自定义音源",
-                    secondaryLabel = activeSource?.name ?: "尚未导入音源",
+                    label = "音源",
+                    secondaryLabel = activeSource?.name,
                     onClick = onOpenLxSources,
                     transformation = SurfaceTransformation(spec),
                     modifier = Modifier.transformedHeight(this, spec),
-                    leadingIcon = { VectorPluginIcon(color = scheme.onSurface, size = 18.dp) },
-                )
-            }
-
-            item {
-                WearM3ListButton(
-                    label = "文件",
-                    onClick = onOpenLocalFilePicker,
-                    transformation = SurfaceTransformation(spec),
-                    modifier = Modifier.transformedHeight(this, spec),
-                    leadingIcon = { VectorFolderIcon(color = scheme.onSurface, size = 18.dp) },
+                    leadingIcon = { VectorPluginIcon(color = scheme.onSurface, size = 19.dp) },
                 )
             }
 
@@ -263,7 +229,7 @@ fun WearBrowseHomeScreen(
                     onClick = onOpenSettings,
                     transformation = SurfaceTransformation(spec),
                     modifier = Modifier.transformedHeight(this, spec),
-                    leadingIcon = { VectorTuneIcon(color = scheme.onSurface, size = 18.dp) },
+                    leadingIcon = { VectorSettingsIcon(color = scheme.onSurface, size = 19.dp) },
                 )
             }
         }
@@ -316,7 +282,7 @@ fun QishuiPlaylistsScreen(
                     LibraryStateStore.discoverRadios = res.playlists
                     LibraryStateStore.discoverLoaded = true
                 } else {
-                    errorMsg = res.error.ifBlank { "拉取发现电台失败" }
+                    errorMsg = res.error.ifBlank { "拉取电台失败" }
                 }
             }
         }
@@ -361,7 +327,7 @@ fun QishuiPlaylistsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Text(
-                                    text = account?.nickname?.ifBlank { "汽水歌单" } ?: "汽水歌单",
+                                    text = account?.nickname?.ifBlank { "歌单" } ?: "歌单",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -413,7 +379,7 @@ fun QishuiPlaylistsScreen(
                     } else if (showingList.isEmpty()) {
                         item {
                             Text(
-                                text = "暂无歌单，点底部刷新",
+                                text = "暂无歌单",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -423,16 +389,9 @@ fun QishuiPlaylistsScreen(
                     } else {
                         items(showingList, key = { "${activeTab}_${it.id}" }) { pl ->
                             val bmp = rememberCoverBitmap(pl.cover, maxSizePx = 80)
-                            val sub = buildString {
-                                if (pl.trackCount > 0) append("${pl.trackCount} 首")
-                                if (pl.creator.isNotBlank()) {
-                                    if (isNotEmpty()) append(" · ")
-                                    append(pl.creator)
-                                }
-                            }.ifBlank { "汽水歌单" }
                             WearM3ListButton(
                                 label = pl.name,
-                                secondaryLabel = sub,
+                                secondaryLabel = pl.trackCount.takeIf { it > 0 }?.let { "$it 首" },
                                 onClick = { onOpenPlaylist(pl) },
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),

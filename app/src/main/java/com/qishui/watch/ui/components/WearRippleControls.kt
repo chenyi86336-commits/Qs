@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,12 +70,6 @@ import kotlin.math.max
 import kotlin.math.sin
 import kotlinx.coroutines.launch
 
-/**
- * 数学参数化 12 瓣 Wear OS MD3 Expressive 波浪形（Scallop / Cookie）：
- * - morph = 0f（暂停态）：标准正圆（amplitude = 0）
- * - morph = 1f（播放态）：12 瓣柔和有机圆润花瓣形（与参考图 1:1 一致）
- * - 外圈进度轨道与内按钮共用完全相同的波浪相位与波幅，数学保证四周恒定均匀留白，绝不顶边变形！
- */
 private fun buildScallopPath(
     center: Offset,
     baseRadius: Float,
@@ -94,7 +89,6 @@ private fun buildScallopPath(
     for (step in startStep..endStep) {
         val t = (step.toFloat() / totalSteps.toFloat()).coerceIn(sFrac, eFrac)
         val theta = (-PI / 2.0) + t * 2.0 * PI
-        // 在 12 点钟位置（t = 0）对齐波峰，与参考图顶部进度起始点精准呼应
         val waveAngle = t * 2.0 * PI * petals
         val r = baseRadius + amplitude * cos(waveAngle).toFloat()
         val x = center.x + r * cos(theta).toFloat()
@@ -109,12 +103,6 @@ private fun buildScallopPath(
     return path
 }
 
-/**
- * 1:1 复刻参考图 Wear OS MD3 Expressive 播控三键组（自适应圆屏直径，不裁剪、零描边、绝不变形）：
- * - 左右切歌：饱满宽横向胶囊按钮（实心暗石板灰 + 柔和细线图标，按下微弹缩放）
- * - 居中主控：暂停态正圆 + 圆形细轨道，播放态平滑形变为 12 瓣波浪曲奇 + 同款 12 瓣波浪进度轨道！
- * - 仅中心波浪进度环局部订阅 PlaybackManager.positionMs，零整屏重组！
- */
 @Composable
 fun LxExpressiveMediaControls(
     isPlaying: Boolean,
@@ -169,7 +157,6 @@ fun LxExpressiveMediaControls(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
     ) {
-        // 严格按圆屏实际宽度自适应（192dp~235dp 全尺寸手表饱满不贴边）
         val compact = maxWidth < 205.dp
         val sideW = if (compact) 50.dp else 56.dp
         val sideH = if (compact) 42.dp else 46.dp
@@ -180,7 +167,6 @@ fun LxExpressiveMediaControls(
             horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left: Wide Pill Previous Button (No border, pure MD3 tonal fill)
             Box(
                 modifier = Modifier
                     .size(width = sideW, height = sideH)
@@ -203,11 +189,10 @@ fun LxExpressiveMediaControls(
             ) {
                 VectorPrevOutlineIcon(
                     color = if (canSkipPrev) iconColor else iconColor.copy(alpha = 0.30f),
-                    size = 18.dp,
+                    size = 21.dp,
                 )
             }
 
-            // Middle: 12-Petal Expressive Scallop Play/Pause + Matching Concentric Scallop Progress Ring
             Box(
                 modifier = Modifier
                     .size(centerSize)
@@ -232,7 +217,6 @@ fun LxExpressiveMediaControls(
                     else -> scheme.primary
                 }
 
-                // 仅此叶节点订阅 positionMs，保持 60fps 零卡顿
                 ExpressiveScallopCanvas(
                     morph = morph,
                     isLoading = isLoading,
@@ -256,7 +240,6 @@ fun LxExpressiveMediaControls(
                 }
             }
 
-            // Right: Wide Pill Next Button
             Box(
                 modifier = Modifier
                     .size(width = sideW, height = sideH)
@@ -279,7 +262,7 @@ fun LxExpressiveMediaControls(
             ) {
                 VectorNextOutlineIcon(
                     color = if (canSkipNext) iconColor else iconColor.copy(alpha = 0.30f),
-                    size = 18.dp,
+                    size = 21.dp,
                 )
             }
         }
@@ -321,29 +304,17 @@ private fun ExpressiveScallopCanvas(
         val center = Offset(size.width / 2f, size.height / 2f)
         val strokePx = 3.0.dp.toPx()
 
-        // 外环基圆半径 0.445 * minSide，内按钮基圆半径 0.352 * minSide
-        // 同心波幅均等：0.024 * minSide * morph，保证每一瓣峰谷之间恒定留白 ~5.2dp，永不顶破外环！
         val outerBaseR = minSide * 0.445f
         val innerBaseR = minSide * 0.352f
         val amp = minSide * 0.024f * morph.coerceIn(0f, 1f)
 
-        // 1. 外圈 12 瓣（或正圆）底轨
-        val trackPath = buildScallopPath(
-            center = center,
-            baseRadius = outerBaseR,
-            amplitude = amp,
-            petals = 12,
-            startFraction = 0f,
-            endFraction = 1f,
-            closePath = true,
-        )
+        val trackPath = buildScallopPath(center, outerBaseR, amp, 12, 0f, 1f, true)
         drawPath(
             path = trackPath,
             color = trackColor,
             style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
 
-        // 2. 外圈进度高亮弧（参考图效果：起播时 12 点钟有柔和起始圆点，随播放沿波浪轨迹顺时针生长）
         if (isLoading) {
             val segEnd = spinFrac + 0.24f
             if (segEnd <= 1f) {
@@ -356,22 +327,13 @@ private fun ExpressiveScallopCanvas(
                 drawPath(p2, color = ringColor, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         } else if (smoothProgress > 0.004f) {
-            val progPath = buildScallopPath(
-                center = center,
-                baseRadius = outerBaseR,
-                amplitude = amp,
-                petals = 12,
-                startFraction = 0f,
-                endFraction = smoothProgress.coerceAtLeast(0.015f),
-                closePath = false,
-            )
+            val progPath = buildScallopPath(center, outerBaseR, amp, 12, 0f, smoothProgress.coerceAtLeast(0.015f), false)
             drawPath(
                 path = progPath,
                 color = ringColor,
                 style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
         } else {
-            // 参考图 12 点钟精致起点高光点
             drawCircle(
                 color = ringColor.copy(alpha = 0.90f),
                 radius = strokePx * 0.56f,
@@ -379,27 +341,11 @@ private fun ExpressiveScallopCanvas(
             )
         }
 
-        // 3. 内部实心 12 瓣（或正圆）主控键
-        val innerPath = buildScallopPath(
-            center = center,
-            baseRadius = innerBaseR,
-            amplitude = amp,
-            petals = 12,
-            startFraction = 0f,
-            endFraction = 1f,
-            closePath = true,
-        )
-        drawPath(
-            path = innerPath,
-            color = buttonFill,
-            style = Fill,
-        )
+        val innerPath = buildScallopPath(center, innerBaseR, amp, 12, 0f, 1f, true)
+        drawPath(path = innerPath, color = buttonFill, style = Fill)
     }
 }
 
-/**
- * 1:1 复刻 Spotify / Ripple 圆屏表冠旋转左侧贴边音量指示弧（旋转表冠时自动浮现，1.4s 无操作淡出）
- */
 @Composable
 fun WatchCurvedVolumeHud(
     visible: Boolean,
@@ -423,7 +369,6 @@ fun WatchCurvedVolumeHud(
             val strokePx = 4.5.dp.toPx()
             val inset = 6.dp.toPx()
             val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
-            // 左缘弧线：从左下 (144°) 顺时针向上扫过 9 点钟 (180°) 至左上 (216°)
             drawArc(
                 color = Color(0xFF2B303A),
                 startAngle = 144f,
@@ -449,9 +394,16 @@ fun WatchCurvedVolumeHud(
     }
 }
 
+/**
+ * 防双弹栈 Wear OS 右滑返回容器：
+ * - 当 edgeOnly = false 时，自动避开最左侧 18dp 系统级返回手势区（交由 Wear OS 原生 BackHandler 处理），
+ *   屏幕其余区域向右滑则触发跟手平滑退场；配合 MainActivity 的 380ms 路由级防抖，彻底杜绝一次右滑连退两页跳回主页！
+ * - 支持 enabled 开关（例如仅在顶层 Pager 第 0 页允许右滑退出应用）。
+ */
 @Composable
 fun WatchSwipeDismissContainer(
     edgeOnly: Boolean,
+    enabled: Boolean = true,
     allowPullDown: Boolean = false,
     topPullDownZoneDp: Dp = 0.dp,
     onDismiss: () -> Unit,
@@ -461,16 +413,20 @@ fun WatchSwipeDismissContainer(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
     val edgeWidthPx = with(density) { 28.dp.toPx() }
+    val systemBackStripPx = with(density) { 18.dp.toPx() }
     val topZonePx = with(density) { topPullDownZoneDp.toPx() }
     val offsetX = remember { Animatable(0f) }
     val offsetY = remember { Animatable(0f) }
     var dismissed by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        dismissed = false
-        offsetX.snapTo(0f)
-        offsetY.snapTo(0f)
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            dismissed = false
+            offsetX.snapTo(0f)
+            offsetY.snapTo(0f)
+        }
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -493,7 +449,8 @@ fun WatchSwipeDismissContainer(
                         Modifier
                     }
                 )
-                .pointerInput(edgeOnly, allowPullDown, topZonePx, widthPx, heightPx) {
+                .pointerInput(enabled, edgeOnly, allowPullDown, topZonePx, widthPx, heightPx) {
+                    if (!enabled) return@pointerInput
                     val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -501,7 +458,12 @@ fun WatchSwipeDismissContainer(
                         val startX = down.position.x
                         val startY = down.position.y
                         val fromLeftEdge = startX <= edgeWidthPx
-                        val canHorizontal = !edgeOnly || fromLeftEdge
+                        // 避开系统左侧 18dp 边缘返回手势热区，防止 Wear OS 原生返回 + 自定义右滑同时触发双弹栈
+                        val canHorizontal = if (edgeOnly) {
+                            fromLeftEdge
+                        } else {
+                            startX > systemBackStripPx
+                        }
                         val canVertical = allowPullDown || (topZonePx > 0f && startY <= topZonePx)
                         if (!canHorizontal && !canVertical) return@awaitEachGesture
 
@@ -517,8 +479,8 @@ fun WatchSwipeDismissContainer(
                                         dismissed = true
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         scope.launch {
-                                            offsetX.animateTo(widthPx, tween(150))
-                                            onDismiss()
+                                            offsetX.animateTo(widthPx, tween(140))
+                                            latestOnDismiss()
                                         }
                                     } else {
                                         scope.launch {
@@ -530,8 +492,8 @@ fun WatchSwipeDismissContainer(
                                         dismissed = true
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         scope.launch {
-                                            offsetY.animateTo(heightPx, tween(150))
-                                            onDismiss()
+                                            offsetY.animateTo(heightPx, tween(140))
+                                            latestOnDismiss()
                                         }
                                     } else {
                                         scope.launch {
@@ -545,7 +507,7 @@ fun WatchSwipeDismissContainer(
                             val dx = change.position.x - startX
                             val dy = change.position.y - startY
                             if (lockMode == 0) {
-                                if (canHorizontal && dx > touchSlop && dx > abs(dy) * 1.25f) {
+                                if (canHorizontal && dx > touchSlop && dx > abs(dy) * 1.30f) {
                                     lockMode = 1
                                 } else if (canVertical && dy > touchSlop * 1.35f && dy > abs(dx) * 1.35f) {
                                     lockMode = 2

@@ -42,7 +42,7 @@ import com.qishui.watch.ui.components.VectorLinkIcon
 import com.qishui.watch.ui.components.VectorMemoryIcon
 import com.qishui.watch.ui.components.VectorPluginIcon
 import com.qishui.watch.ui.components.VectorQrIcon
-import com.qishui.watch.ui.components.VectorTuneIcon
+import com.qishui.watch.ui.components.VectorSwapIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListButton
 import com.qishui.watch.ui.components.WearM3ListSubHeader
@@ -78,7 +78,7 @@ fun LxSourceScreen(
         if (raw.isEmpty() || importingUrl) return
         scope.launch {
             importingUrl = true
-            urlResultMsg = "正在拉取并校验音源..."
+            urlResultMsg = "拉取校验中..."
             val res = withContext(Dispatchers.IO) { LxSourceManager.importFromUrl(raw) }
             importingUrl = false
             urlResultMsg = res.message
@@ -102,11 +102,10 @@ fun LxSourceScreen(
                             modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
                         ) {
-                            Text(text = "自定义音源")
+                            Text(text = "音源管理")
                         }
                     }
 
-                    // 1:1 复刻 WearUserApiScreen 顶部导入行：本地导入 + 链接导入(含一键粘贴) + 扫码推源
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
@@ -118,19 +117,19 @@ fun LxSourceScreen(
                                 onClick = onOpenLocalFileBrowser,
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.weight(1f),
-                                leadingIcon = { VectorFolderIcon(color = scheme.onSurface, size = 17.dp) },
+                                leadingIcon = { VectorFolderIcon(color = scheme.onSurface, size = 18.dp) },
                             )
                             FilledTonalIconButton(
                                 onClick = { showUrlDialog = true },
                                 modifier = Modifier.size(46.dp),
                             ) {
-                                VectorLinkIcon(color = scheme.primary, size = 17.dp)
+                                VectorLinkIcon(color = scheme.primary, size = 18.dp)
                             }
                             FilledTonalIconButton(
                                 onClick = onOpenQrImport,
                                 modifier = Modifier.size(46.dp),
                             ) {
-                                VectorQrIcon(color = scheme.onSurface, size = 17.dp)
+                                VectorQrIcon(color = scheme.onSurface, size = 18.dp)
                             }
                         }
                     }
@@ -157,12 +156,12 @@ fun LxSourceScreen(
 
                     item {
                         WearM3ListButton(
-                            label = "换源策略: ${lxState.routePolicy.shortLabel}",
-                            secondaryLabel = lxState.routePolicy.label,
+                            label = "换源策略",
+                            secondaryLabel = lxState.routePolicy.shortLabel,
                             onClick = { LxSourceManager.cycleRoutePolicy() },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorTuneIcon(color = scheme.onSurfaceVariant, size = 16.dp) },
+                            leadingIcon = { VectorSwapIcon(color = scheme.onSurfaceVariant, size = 18.dp) },
                         )
                     }
 
@@ -175,42 +174,16 @@ fun LxSourceScreen(
                             ) {
                                 VectorPluginIcon(color = scheme.primaryDim, size = 26.dp)
                                 Text(
-                                    text = "尚未导入音源",
+                                    text = "未导入音源",
                                     style = MaterialTheme.typography.titleSmall,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Text(
-                                    text = "点上方「本地导入」选 .js，或点 🔗 粘贴链接拉取音源",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
                                 )
                             }
                         }
                     } else {
-                        item {
-                            val activeFirst = enabledSources.firstOrNull()
-                            val statusText = when {
-                                activeFirst == null -> "已停用全部自定义音源"
-                                activeFirst.lastError.isNotBlank() -> "异常: ${activeFirst.lastError.take(28)}"
-                                lxState.engineLoaded -> "已就绪 · 首选 ${activeFirst.name}"
-                                else -> "待命 · 启用 ${enabledSources.size} 个（左滑删除）"
-                            }
-                            Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (activeFirst != null && activeFirst.lastError.isBlank()) scheme.primary else scheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                            )
-                        }
-
                         itemsIndexed(lxState.sources, key = { _, src -> "src_${src.id}" }) { index, src ->
                             val metaSub = buildList {
                                 if (src.version.isNotBlank()) add("v${src.version.removePrefix("v")}")
-                                if (src.author.isNotBlank()) add(src.author)
                                 val count = src.supportedPlatformCodes().size
                                 if (count > 0) add("$count 平台")
                                 if (index == 0 && src.enabled) add("首选")
@@ -225,7 +198,7 @@ fun LxSourceScreen(
                             ) {
                                 WearM3RadioRow(
                                     label = src.name,
-                                    secondaryLabel = metaSub.ifBlank { src.platformBadgesSummary() },
+                                    secondaryLabel = metaSub.ifBlank { null },
                                     selected = src.enabled,
                                     onSelect = {
                                         if (!src.enabled) {
@@ -245,23 +218,21 @@ fun LxSourceScreen(
                         if (lxState.engineLoaded) {
                             item {
                                 WearM3ListButton(
-                                    label = "释放 JS 引擎内存",
-                                    secondaryLabel = "空闲 90 秒自动释放",
+                                    label = "释放引擎内存",
                                     onClick = { LxSourceManager.releaseAllRuntimes(isIdle = false) },
                                     transformation = SurfaceTransformation(spec),
                                     modifier = Modifier.transformedHeight(this, spec),
-                                    leadingIcon = { VectorMemoryIcon(color = scheme.onSurface, size = 16.dp) },
+                                    leadingIcon = { VectorMemoryIcon(color = scheme.onSurface, size = 18.dp) },
                                 )
                             }
                         }
                     }
 
                     if (lxState.recentLogs.isNotEmpty()) {
-                        item { WearM3ListSubHeader(title = "诊断日志", transformation = SurfaceTransformation(spec)) }
+                        item { WearM3ListSubHeader(title = "日志", transformation = SurfaceTransformation(spec)) }
                         item {
                             WearM3ListButton(
-                                label = if (showLogs) "收起运行日志" else "查看运行日志 (${lxState.recentLogs.size})",
-                                secondaryLabel = if (showLogs) null else lxState.recentLogs.firstOrNull(),
+                                label = if (showLogs) "收起日志" else "运行日志 (${lxState.recentLogs.size})",
                                 onClick = { showLogs = !showLogs },
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
@@ -291,7 +262,7 @@ fun LxSourceScreen(
 
             WearTextInputOverlay(
                 visible = showUrlDialog,
-                title = "从链接导入音源",
+                title = "链接导入",
                 placeholder = "https://.../source.js",
                 confirmLabel = "导入",
                 showPasteButton = true,

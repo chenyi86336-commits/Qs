@@ -12,8 +12,8 @@ android {
         applicationId = "com.qishui.watch"
         minSdk = 30
         targetSdk = 34
-        versionCode = 17
-        versionName = "0.9.3-md3-expressive"
+        versionCode = 18
+        versionName = "0.9.4-craft-polish"
 
         // 强制仅打包 32 位 armeabi-v7a，杜绝 64 位库混入
         ndk {

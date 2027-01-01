@@ -2,6 +2,7 @@ package com.qishui.watch.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,7 +26,10 @@ import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.CircularProgressIndicator
+import androidx.wear.compose.material3.EdgeButton
+import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
@@ -40,12 +44,13 @@ import com.qishui.watch.bridge.TrackItem
 import com.qishui.watch.player.PlaybackManager
 import com.qishui.watch.state.DownloadManager
 import com.qishui.watch.state.LikedTrackStore
-import com.qishui.watch.ui.components.VectorDownloadIcon
+import com.qishui.watch.ui.components.VectorChecklistIcon
 import com.qishui.watch.ui.components.VectorPlayIcon
 import com.qishui.watch.ui.components.VectorRefreshIcon
 import com.qishui.watch.ui.components.WatchSwipeDismissContainer
 import com.qishui.watch.ui.components.WearM3ListButton
 import com.qishui.watch.ui.components.WearPageSurfaceBackdrop
+import com.qishui.watch.ui.components.WearSelectableTrackRow
 import com.qishui.watch.ui.components.WearTrackRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -105,6 +110,9 @@ fun TrackListScreen(
     var errorMsg by remember(playlist.id) { mutableStateOf("") }
     var toastMsg by remember(playlist.id) { mutableStateOf("") }
 
+    var selectMode by remember(playlist.id) { mutableStateOf(false) }
+    var selectedIds by remember(playlist.id) { mutableStateOf<Set<String>>(emptySet()) }
+
     DisposableEffect(playlist.id) {
         onDispose {
             TrackListMemoryCache.updateAnchor(playlist.id, listState.anchorItemIndex)
@@ -113,7 +121,7 @@ fun TrackListScreen(
 
     LaunchedEffect(toastMsg) {
         if (toastMsg.isNotBlank()) {
-            delay(1600L)
+            delay(1700L)
             toastMsg = ""
         }
     }
@@ -146,134 +154,226 @@ fun TrackListScreen(
                     }
                 }
             } else {
-                errorMsg = page.error.ifBlank { "拉取歌单曲目失败" }
+                errorMsg = page.error.ifBlank { "拉取曲目失败" }
             }
         }
     }
 
     LaunchedEffect(playlist.id) {
-        if (cached == null) {
-            loadPage(0, false)
+        if (cached == null) loadPage(0, false)
+    }
+
+    val downloadableTracks = remember(tracks, dlState.downloadedIds) {
+        tracks.filter { it.id !in dlState.downloadedIds }
+    }
+    val showDownloadEdge = selectMode && selectedIds.isNotEmpty()
+
+    val listBody: @Composable (PaddingValues) -> Unit = { contentPadding ->
+        TransformingLazyColumn(
+            state = listState,
+            contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item {
+                ListHeader(
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                ) {
+                    val header = when {
+                        selectMode && selectedIds.isNotEmpty() -> "已选 ${selectedIds.size} 首"
+                        selectMode -> "选择下载曲目"
+                        toastMsg.isNotBlank() -> toastMsg
+                        else -> playlist.name
+                    }
+                    Text(text = header, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            if (selectMode) {
+                item {
+                    val allSelected = downloadableTracks.isNotEmpty() && selectedIds.size >= downloadableTracks.size
+                    Row(
+                        modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        WearM3ListButton(
+                            label = if (allSelected) "取消全选" else "全选未下",
+                            highlighted = allSelected,
+                            enabled = downloadableTracks.isNotEmpty(),
+                            onClick = {
+                                selectedIds = if (allSelected) emptySet() else downloadableTracks.map { it.id }.toSet()
+                            },
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.weight(1f),
+                        )
+                        WearM3ListButton(
+                            label = "退出",
+                            onClick = {
+                                selectMode = false
+                                selectedIds = emptySet()
+                            },
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.weight(0.75f),
+                        )
+                    }
+                }
+            } else {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WearM3ListButton(
+                            label = if (total > 0) "播放 ($total)" else "播放全部",
+                            highlighted = true,
+                            enabled = tracks.isNotEmpty(),
+                            onClick = {
+                                if (tracks.isNotEmpty()) {
+                                    TrackListMemoryCache.updateAnchor(playlist.id, listState.anchorItemIndex)
+                                    onPlayTrack(tracks, 0)
+                                }
+                            },
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.weight(1f),
+                            leadingIcon = { VectorPlayIcon(color = scheme.primary, size = 18.dp) },
+                        )
+                        FilledTonalIconButton(
+                            onClick = {
+                                if (tracks.isNotEmpty()) {
+                                    selectMode = true
+                                    selectedIds = emptySet()
+                                }
+                            },
+                            enabled = tracks.isNotEmpty(),
+                            modifier = Modifier.size(46.dp),
+                        ) {
+                            VectorChecklistIcon(color = scheme.primary, size = 19.dp)
+                        }
+                        FilledTonalIconButton(
+                            onClick = { loadPage(0, true) },
+                            modifier = Modifier.size(46.dp),
+                        ) {
+                            VectorRefreshIcon(color = scheme.onSurface, size = 18.dp)
+                        }
+                    }
+                }
+            }
+
+            if (loading && tracks.isEmpty()) {
+                item {
+                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    }
+                }
+            } else if (errorMsg.isNotBlank() && tracks.isEmpty()) {
+                item {
+                    Text(
+                        text = errorMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    )
+                }
+            } else {
+                itemsIndexed(tracks, key = { idx, item -> "${item.id}_$idx" }) { index, track ->
+                    val isOffline = track.id in dlState.downloadedIds
+                    if (selectMode) {
+                        val isQueued = track.id == dlState.activeTrackId || track.id in dlState.queuedIds
+                        val disabledTag = when {
+                            isOffline -> "已离线"
+                            isQueued -> "队列中"
+                            else -> null
+                        }
+                        val isSelected = track.id in selectedIds
+                        WearSelectableTrackRow(
+                            track = track,
+                            selected = isSelected,
+                            disabledTag = disabledTag,
+                            onToggle = {
+                                selectedIds = if (isSelected) selectedIds - track.id else selectedIds + track.id
+                            },
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                        )
+                    } else {
+                        val isCurrent = playback.currentTrack?.id == track.id
+                        WearTrackRow(
+                            track = track,
+                            onClick = {
+                                TrackListMemoryCache.updateAnchor(playlist.id, listState.anchorItemIndex)
+                                onPlayTrack(tracks, index)
+                            },
+                            isCurrent = isCurrent,
+                            isPlaying = isCurrent && playback.isPlaying,
+                            isOffline = isOffline,
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                        )
+                    }
+                }
+
+                if (hasMore) {
+                    item {
+                        WearM3ListButton(
+                            label = if (loadingMore) "加载中..." else "加载更多 (${tracks.size}/$total)",
+                            enabled = !loadingMore,
+                            onClick = { loadPage(tracks.size, false) },
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                        )
+                    }
+                }
+            }
         }
     }
 
-    WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
+    WatchSwipeDismissContainer(
+        edgeOnly = false,
+        onDismiss = {
+            if (selectMode) {
+                selectMode = false
+                selectedIds = emptySet()
+            } else {
+                onBack()
+            }
+        },
+    ) {
         Box(modifier = Modifier.fillMaxSize()) {
             WearPageSurfaceBackdrop()
 
-            ScreenScaffold(scrollState = listState) { contentPadding ->
-                TransformingLazyColumn(
-                    state = listState,
-                    contentPadding = contentPadding,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    item {
-                        ListHeader(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
+            if (showDownloadEdge) {
+                ScreenScaffold(
+                    scrollState = listState,
+                    edgeButton = {
+                        EdgeButton(
+                            onClick = {
+                                val chosen = tracks.filter { it.id in selectedIds }
+                                for (t in chosen) {
+                                    DownloadManager.enqueueTrack(t) {}
+                                }
+                                toastMsg = "已加入 ${chosen.size} 首下载"
+                                selectMode = false
+                                selectedIds = emptySet()
+                            },
+                            buttonSize = EdgeButtonSize.Small,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = scheme.primary,
+                                contentColor = scheme.onPrimary,
+                            ),
                         ) {
-                            Text(
-                                text = toastMsg.ifBlank { playlist.name },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Text(text = "下载 (${selectedIds.size})")
                         }
-                    }
-
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            WearM3ListButton(
-                                label = if (total > 0) "播放 ($total)" else "播放全部",
-                                highlighted = true,
-                                enabled = tracks.isNotEmpty(),
-                                onClick = {
-                                    if (tracks.isNotEmpty()) {
-                                        TrackListMemoryCache.updateAnchor(playlist.id, listState.anchorItemIndex)
-                                        onPlayTrack(tracks, 0)
-                                    }
-                                },
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.weight(1f),
-                                leadingIcon = { VectorPlayIcon(color = scheme.primary, size = 15.dp) },
-                            )
-                            FilledTonalIconButton(
-                                onClick = {
-                                    val batch = tracks.take(12)
-                                    if (batch.isNotEmpty()) {
-                                        var added = 0
-                                        for (t in batch) {
-                                            if (t.id !in dlState.downloadedIds) {
-                                                DownloadManager.enqueueTrack(t) {}
-                                                added += 1
-                                            }
-                                        }
-                                        toastMsg = if (added > 0) "已加入 $added 首下载" else "前12首均已离线"
-                                    }
-                                },
-                                modifier = Modifier.size(46.dp),
-                            ) {
-                                VectorDownloadIcon(color = scheme.onSurface, size = 16.dp)
-                            }
-                            FilledTonalIconButton(
-                                onClick = { loadPage(0, true) },
-                                modifier = Modifier.size(46.dp),
-                            ) {
-                                VectorRefreshIcon(color = scheme.onSurface, size = 16.dp)
-                            }
-                        }
-                    }
-
-                    if (loading && tracks.isEmpty()) {
-                        item {
-                            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                            }
-                        }
-                    } else if (errorMsg.isNotBlank() && tracks.isEmpty()) {
-                        item {
-                            Text(
-                                text = errorMsg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.error,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            )
-                        }
-                    } else {
-                        itemsIndexed(tracks, key = { idx, item -> "${item.id}_$idx" }) { index, track ->
-                            val isCurrent = playback.currentTrack?.id == track.id
-                            WearTrackRow(
-                                track = track,
-                                onClick = {
-                                    TrackListMemoryCache.updateAnchor(playlist.id, listState.anchorItemIndex)
-                                    onPlayTrack(tracks, index)
-                                },
-                                isCurrent = isCurrent,
-                                isPlaying = isCurrent && playback.isPlaying,
-                                isOffline = track.id in dlState.downloadedIds,
-                                transformation = SurfaceTransformation(spec),
-                                modifier = Modifier.transformedHeight(this, spec),
-                            )
-                        }
-
-                        if (hasMore) {
-                            item {
-                                WearM3ListButton(
-                                    label = if (loadingMore) "加载中..." else "加载更多 (${tracks.size}/$total)",
-                                    enabled = !loadingMore,
-                                    onClick = { loadPage(tracks.size, false) },
-                                    transformation = SurfaceTransformation(spec),
-                                    modifier = Modifier.transformedHeight(this, spec),
-                                )
-                            }
-                        }
-                    }
+                    },
+                ) { contentPadding ->
+                    listBody(contentPadding)
+                }
+            } else {
+                ScreenScaffold(scrollState = listState) { contentPadding ->
+                    listBody(contentPadding)
                 }
             }
         }

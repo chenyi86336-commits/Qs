@@ -100,8 +100,8 @@ import com.qishui.watch.ui.components.VectorDecoderIcon
 import com.qishui.watch.ui.components.VectorDownloadIcon
 import com.qishui.watch.ui.components.VectorHeartIcon
 import com.qishui.watch.ui.components.VectorLoopIcon
+import com.qishui.watch.ui.components.VectorLyricsIcon
 import com.qishui.watch.ui.components.VectorMoreDotsIcon
-import com.qishui.watch.ui.components.VectorMusicNoteIcon
 import com.qishui.watch.ui.components.VectorPlusIcon
 import com.qishui.watch.ui.components.VectorQueueIcon
 import com.qishui.watch.ui.components.VectorRadioIcon
@@ -140,13 +140,6 @@ private val QUICK_QUALITY_CHOICES = listOf(
 private val PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 private val SLEEP_PRESET_MINUTES = listOf(15, 30, 45, 60)
 
-/**
- * 1:1 复刻参考图 Wear OS MD3 Expressive + Spotify 圆屏手表播控主屏：
- * - 上段：粗体歌名（带左右平滑渐隐跑马灯）+ 柔和歌手名（点击切看实时进度，上滑进歌曲详情）
- * - 中段：12 瓣波浪形变播放键 + 同款同心波浪进度环 + 宽胶囊切歌键（零描边、绝不变形）
- * - 下段：3 枚饱满椭圆胶囊键（左：音量 / 中：播放模式 / 右：更多），底部干净无遮挡
- * - 表冠交互：旋转表冠实时调音量并沿左缘圆屏浮现弧形音量条（1.4s 自动隐退）
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LxNowPlayingPage(
@@ -177,25 +170,20 @@ fun LxNowPlayingPage(
     val emptyPlayer = track == null && !state.isRoaming
 
     LaunchedEffect(isPageActive) {
-        if (isPageActive) {
-            runCatching { focusRequester.requestFocus() }
-        }
+        if (isPageActive) runCatching { focusRequester.requestFocus() }
     }
-
     LaunchedEffect(transientToast) {
         if (transientToast.isNotBlank()) {
             delay(1500L)
             transientToast = ""
         }
     }
-
     LaunchedEffect(showTimeSubtitle) {
         if (showTimeSubtitle) {
             delay(3200L)
             showTimeSubtitle = false
         }
     }
-
     LaunchedEffect(volumeHudTick) {
         if (volumeHudTick > 0) {
             volumeHudVisible = true
@@ -239,9 +227,7 @@ fun LxNowPlayingPage(
                         onDragStart = { verticalDragAccum = 0f },
                         onVerticalDrag = { _, dragAmount -> verticalDragAccum += dragAmount },
                         onDragEnd = {
-                            if (verticalDragAccum < -72f && track != null) {
-                                onOpenSongDetail()
-                            }
+                            if (verticalDragAccum < -72f && track != null) onOpenSongDetail()
                             verticalDragAccum = 0f
                         },
                     )
@@ -252,7 +238,6 @@ fun LxNowPlayingPage(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // 1. 顶部粗体歌名 + 歌手（1:1 对齐参考图字重与边缘渐隐）
             AnimatedContent(
                 targetState = track?.id.orEmpty() to (track?.name ?: if (state.isRoaming) "私人漫游" else "未在播放"),
                 transitionSpec = {
@@ -337,10 +322,10 @@ fun LxNowPlayingPage(
                             } else {
                                 val subText = when {
                                     transientToast.isNotBlank() -> transientToast
-                                    state.roamingFetching && track == null -> "正在加载漫游..."
-                                    state.isPreparing -> "正在解析音源..."
-                                    state.isBuffering -> "正在缓冲..."
-                                    emptyPlayer -> "右滑浏览歌单或搜歌"
+                                    state.roamingFetching && track == null -> "加载漫游..."
+                                    state.isPreparing -> "解析中..."
+                                    state.isBuffering -> "缓冲中..."
+                                    emptyPlayer -> "右滑浏览音乐"
                                     else -> track?.artist?.ifBlank { "未知歌手" } ?: state.roamingScene.text
                                 }
                                 Text(
@@ -358,7 +343,6 @@ fun LxNowPlayingPage(
                 }
             }
 
-            // 2. 中部 1:1 复刻 Wear OS MD3 Expressive 三键组（12 瓣波浪形变主控 + 宽胶囊切歌）
             LxExpressiveMediaControls(
                 isPlaying = state.isPlaying,
                 isLoading = state.isPreparing || state.isBuffering || (state.roamingFetching && track == null),
@@ -377,7 +361,6 @@ fun LxNowPlayingPage(
                 onNext = { PlaybackManager.skipNext(autoAdvance = false) },
             )
 
-            // 3. 底部三枚饱满横向椭圆胶囊键（1:1 对齐参考图，无白边）
             val bottomBg = scheme.surfaceContainer.copy(alpha = 0.90f)
             val bottomBgPressed = scheme.surfaceContainerHigh
             val modeHighlighted = !emptyPlayer && (state.isRoaming || state.playMode != PlayMode.LIST_LOOP)
@@ -393,7 +376,7 @@ fun LxNowPlayingPage(
                     pressedColor = bottomBgPressed,
                     modifier = Modifier.size(width = bottomPillW, height = bottomPillH),
                 ) {
-                    VectorVolumeIcon(color = scheme.primary, loud = true, size = 18.dp)
+                    VectorVolumeIcon(color = scheme.primary, loud = true, size = 19.dp)
                 }
 
                 TactileGlassButton(
@@ -413,13 +396,13 @@ fun LxNowPlayingPage(
                     modifier = Modifier.size(width = bottomPillW, height = bottomPillH),
                 ) {
                     when {
-                        emptyPlayer -> VectorQueueIcon(color = scheme.onSecondaryContainer, size = 18.dp)
-                        state.isRoaming -> VectorRadioIcon(color = scheme.onSecondaryContainer, size = 18.dp)
+                        emptyPlayer -> VectorQueueIcon(color = scheme.onSecondaryContainer, size = 19.dp)
+                        state.isRoaming -> VectorRadioIcon(color = scheme.onSecondaryContainer, size = 19.dp)
                         else -> VectorLoopIcon(
                             color = if (modeHighlighted) scheme.onSecondaryContainer else scheme.primary,
                             isSingle = state.playMode == PlayMode.SINGLE_LOOP,
                             isShuffle = state.playMode == PlayMode.SHUFFLE,
-                            size = 18.dp,
+                            size = 19.dp,
                         )
                     }
                 }
@@ -431,12 +414,11 @@ fun LxNowPlayingPage(
                     pressedColor = bottomBgPressed,
                     modifier = Modifier.size(width = bottomPillW, height = bottomPillH),
                 ) {
-                    VectorMoreDotsIcon(color = scheme.primary, size = 18.dp)
+                    VectorMoreDotsIcon(color = scheme.primary, size = 20.dp)
                 }
             }
         }
 
-        // 旋转表冠时沿圆屏左缘浮现的弧形音量条 HUD
         WatchCurvedVolumeHud(
             visible = volumeHudVisible,
             volumeRatio = volumeHudRatio,
@@ -457,14 +439,6 @@ private fun LiveTimeSubtitle(durationMs: Long, color: Color) {
     )
 }
 
-/**
- * 1:1 像素级复刻参考图（Screenshot_20261231_215946_ripple.png）音量与音频输出设备页：
- * - 纯黑 #000000 OLED 底
- * - 左侧贴边粗弧形音量条（从左下 142° 顺时针向上扫至左上 218°），支持表冠实时微调
- * - 上：62×44dp 深灰胶囊音量加键
- * - 中：148×52dp 柔和雾蓝主色大胶囊「+ 选择设备」（或当前已连蓝牙设备名，点按直达系统蓝牙输出设置）
- * - 下：62×44dp 深灰胶囊音量减键
- */
 @Composable
 fun PlayerVolumeScreen(
     onBack: () -> Unit,
@@ -493,7 +467,7 @@ fun PlayerVolumeScreen(
         }
         if (bt != null) {
             isBluetooth = true
-            deviceLabel = bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "蓝牙音频设备"
+            deviceLabel = bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "蓝牙设备"
         } else {
             isBluetooth = false
             deviceLabel = "选择设备"
@@ -519,9 +493,7 @@ fun PlayerVolumeScreen(
                 break
             }
         }
-        if (!launched) {
-            refreshAudioStatus()
-        }
+        if (!launched) refreshAudioStatus()
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -559,7 +531,6 @@ fun PlayerVolumeScreen(
                 .focusRequester(focusRequester)
                 .focusable(),
         ) {
-            // 1:1 复刻参考图左侧贴边粗弧形音量条
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val strokePx = 5.dp.toPx()
                 val inset = 6.dp.toPx()
@@ -601,7 +572,7 @@ fun PlayerVolumeScreen(
                     pressedColor = Color(0xFF2E3442),
                     modifier = Modifier.size(width = 62.dp, height = 44.dp),
                 ) {
-                    VectorVolumeIcon(color = scheme.primary, loud = true, size = 20.dp)
+                    VectorVolumeIcon(color = scheme.primary, loud = true, size = 21.dp)
                 }
 
                 TactileGlassButton(
@@ -617,9 +588,9 @@ fun PlayerVolumeScreen(
                         modifier = Modifier.padding(horizontal = 14.dp),
                     ) {
                         if (isBluetooth) {
-                            VectorWatchDeviceIcon(color = scheme.onPrimary, isBluetooth = true, size = 18.dp)
+                            VectorWatchDeviceIcon(color = scheme.onPrimary, isBluetooth = true, size = 19.dp)
                         } else {
-                            VectorPlusIcon(color = scheme.onPrimary, size = 17.dp)
+                            VectorPlusIcon(color = scheme.onPrimary, size = 19.dp)
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
@@ -640,7 +611,7 @@ fun PlayerVolumeScreen(
                     pressedColor = Color(0xFF2E3442),
                     modifier = Modifier.size(width = 62.dp, height = 44.dp),
                 ) {
-                    VectorVolumeIcon(color = scheme.primary, loud = false, size = 20.dp)
+                    VectorVolumeIcon(color = scheme.primary, loud = false, size = 21.dp)
                 }
             }
         }
@@ -658,18 +629,22 @@ fun PlayerOptionsScreen(
     onOpenSourceSwitch: () -> Unit,
     onOpenQueue: () -> Unit,
     onOpenLyricsSettings: () -> Unit,
+    onOpenRoamingScenes: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by PlaybackManager.state.collectAsState()
+    val likedIds by LikedTrackStore.likedIds.collectAsState()
+    val dlState by DownloadManager.state.collectAsState()
     val listState = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
     val scheme = MaterialTheme.colorScheme
 
     val track = state.currentTrack
     val info = state.audioInfo
-    val isFloatPcm = remember(context) { AudioFxController.isFloatPcmEnabled(context) }
+    val isLiked = track != null && !track.isLxTrack() && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX) && track.id in likedIds
+    val isDownloaded = track != null && track.id in dlState.downloadedIds
+    val isDownloading = track != null && (track.id == dlState.activeTrackId || track.id in dlState.queuedIds)
 
     var feedback by remember { mutableStateOf("") }
     LaunchedEffect(feedback) {
@@ -686,9 +661,9 @@ fun PlayerOptionsScreen(
     val currentQualityLabel = QUICK_QUALITY_CHOICES.firstOrNull { it.key == qualityKey }?.label ?: "极高 HQ"
 
     val sleepSub = when {
-        state.sleepTimer.waitingTrackEnd -> "播完本曲后停止"
-        state.sleepTimer.active -> "剩余约 ${state.sleepTimer.remainingMinutes} 分钟"
-        else -> "未开启"
+        state.sleepTimer.waitingTrackEnd -> "播完本曲停止"
+        state.sleepTimer.active -> "剩 ${state.sleepTimer.remainingMinutes} 分钟"
+        else -> null
     }
 
     WatchSwipeDismissContainer(edgeOnly = false, onDismiss = onBack) {
@@ -709,31 +684,84 @@ fun PlayerOptionsScreen(
                             transformation = SurfaceTransformation(spec),
                         ) {
                             Text(
-                                text = feedback.ifBlank { "更多选项" },
+                                text = feedback.ifBlank { "更多" },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
 
-                    if (track != null) {
+                    // 直出高频核心操作：喜欢 + 下载（不再埋藏在深层页面）
+                    if (track != null && !track.isLxTrack() && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX)) {
                         item {
                             WearM3ListButton(
-                                label = "歌曲详情与操作",
-                                secondaryLabel = "红心 · 下载 · 换源",
-                                highlighted = true,
-                                onClick = onOpenSongDetail,
+                                label = if (isLiked) "已喜欢" else "喜欢",
+                                highlighted = isLiked,
+                                onClick = { LikedTrackStore.toggleLike(track) { feedback = it } },
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorMusicNoteIcon(color = scheme.primary, size = 18.dp) },
+                                leadingIcon = {
+                                    VectorHeartIcon(
+                                        color = if (isLiked) Color(0xFFFF6B7A) else scheme.onSurface,
+                                        filled = isLiked,
+                                        size = 18.dp,
+                                    )
+                                },
+                            )
+                        }
+                    }
+
+                    if (track != null && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX)) {
+                        item {
+                            WearM3ListButton(
+                                label = when {
+                                    isDownloading -> "下载中..."
+                                    isDownloaded -> "已离线"
+                                    else -> "离线下载"
+                                },
+                                highlighted = isDownloaded,
+                                onClick = {
+                                    if (isDownloaded) feedback = "已在离线音乐中"
+                                    else if (!isDownloading) DownloadManager.enqueueTrack(track) { feedback = it }
+                                },
+                                transformation = SurfaceTransformation(spec),
+                                modifier = Modifier.transformedHeight(this, spec),
+                                leadingIcon = {
+                                    when {
+                                        isDownloading -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        isDownloaded -> VectorCheckIcon(color = scheme.primary, size = 18.dp)
+                                        else -> VectorDownloadIcon(color = scheme.primary, size = 18.dp)
+                                    }
+                                },
+                            )
+                        }
+
+                        item {
+                            WearM3ListButton(
+                                label = "换源",
+                                onClick = onOpenSourceSwitch,
+                                transformation = SurfaceTransformation(spec),
+                                modifier = Modifier.transformedHeight(this, spec),
+                                leadingIcon = { VectorSwapIcon(color = scheme.onSurface, size = 18.dp) },
                             )
                         }
                     }
 
                     item {
                         WearM3ListButton(
+                            label = "播放队列",
+                            secondaryLabel = "${state.queue.size} 首",
+                            onClick = onOpenQueue,
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                            leadingIcon = { VectorQueueIcon(color = scheme.onSurface, size = 18.dp) },
+                        )
+                    }
+
+                    item {
+                        WearM3ListButton(
                             label = "进度与倍速",
-                            secondaryLabel = "快进退 · 当前 ${state.playbackSpeed}x",
+                            secondaryLabel = "${state.playbackSpeed}x",
                             onClick = onOpenSeekSpeed,
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
@@ -753,44 +781,22 @@ fun PlayerOptionsScreen(
                         )
                     }
 
-                    if (track != null && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX)) {
+                    if (state.isRoaming) {
                         item {
                             WearM3ListButton(
-                                label = "可视化换源",
-                                secondaryLabel = "查看跨平台候选列表",
-                                onClick = onOpenSourceSwitch,
+                                label = "漫游场景",
+                                secondaryLabel = state.roamingScene.text,
+                                onClick = onOpenRoamingScenes,
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorSwapIcon(color = scheme.primary, size = 18.dp) },
+                                leadingIcon = { VectorRadioIcon(color = scheme.primary, size = 18.dp) },
                             )
                         }
                     }
 
                     item {
                         WearM3ListButton(
-                            label = "播放队列",
-                            secondaryLabel = "${state.queue.size} 首",
-                            onClick = onOpenQueue,
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorQueueIcon(color = scheme.onSurface, size = 18.dp) },
-                        )
-                    }
-
-                    item {
-                        WearM3ListButton(
-                            label = "歌词显示设置",
-                            secondaryLabel = "字号 · 逐字高亮 · 对齐",
-                            onClick = onOpenLyricsSettings,
-                            transformation = SurfaceTransformation(spec),
-                            modifier = Modifier.transformedHeight(this, spec),
-                            leadingIcon = { VectorMusicNoteIcon(color = scheme.onSurface, size = 18.dp) },
-                        )
-                    }
-
-                    item {
-                        WearM3ListButton(
-                            label = "偏好音质",
+                            label = "音质",
                             secondaryLabel = currentQualityLabel,
                             onClick = {
                                 val idx = QUICK_QUALITY_CHOICES.indexOfFirst { it.key == qualityKey }.coerceAtLeast(0)
@@ -799,7 +805,7 @@ fun PlayerOptionsScreen(
                                     withContext(Dispatchers.IO) { NativeBridge.setPreferences(next, signerModeKey) }
                                     PlaybackManager.preferredQualityKey = next
                                     onQualityChanged(next)
-                                    feedback = "音质已切换"
+                                    feedback = "已切换音质"
                                 }
                             },
                             transformation = SurfaceTransformation(spec),
@@ -810,11 +816,11 @@ fun PlayerOptionsScreen(
 
                     item {
                         WearM3ListButton(
-                            label = "声学音色 / 直通",
-                            secondaryLabel = state.eqPreset.label,
+                            label = "音效",
+                            secondaryLabel = state.eqPreset.shortLabel,
                             onClick = {
                                 PlaybackManager.cycleEqPreset()
-                                feedback = PlaybackManager.state.value.eqPreset.label
+                                feedback = PlaybackManager.state.value.eqPreset.shortLabel
                             },
                             transformation = SurfaceTransformation(spec),
                             modifier = Modifier.transformedHeight(this, spec),
@@ -822,28 +828,35 @@ fun PlayerOptionsScreen(
                         )
                     }
 
+                    item {
+                        WearM3ListButton(
+                            label = "歌词设置",
+                            onClick = onOpenLyricsSettings,
+                            transformation = SurfaceTransformation(spec),
+                            modifier = Modifier.transformedHeight(this, spec),
+                            leadingIcon = { VectorLyricsIcon(color = scheme.onSurface, size = 18.dp) },
+                        )
+                    }
+
                     if (track != null) {
                         item {
                             WearM3ListButton(
-                                label = "清缓存并重新直连",
-                                onClick = { PlaybackManager.clearCurrentCacheAndReplay { msg -> feedback = msg } },
+                                label = "重新拉流",
+                                onClick = { PlaybackManager.clearCurrentCacheAndReplay { feedback = it } },
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorRefreshIcon(color = scheme.onSurface, size = 17.dp) },
+                                leadingIcon = { VectorRefreshIcon(color = scheme.onSurface, size = 18.dp) },
                             )
                         }
-                        item { WearM3ListSubHeader(title = "当前流信息", transformation = SurfaceTransformation(spec)) }
                         item {
-                            val srcText = info?.sourceLabel?.ifBlank { "汽水官方" } ?: "准备中"
-                            val decText = state.audioDecoderLabel.ifBlank { info?.format?.uppercase()?.ifBlank { "PCM" } ?: "PCM" }
-                            val pcmMode = if (isFloatPcm) "32-bit 浮点" else "纯净 PCM"
+                            val srcText = info?.sourceLabel?.ifBlank { "汽水" } ?: "就绪"
                             WearM3ListButton(
-                                label = "$srcText · ${sampleRateLabel}kHz / ${displayKbps}kbps",
-                                secondaryLabel = "$decText · $pcmMode",
-                                onClick = {},
+                                label = "$srcText · ${sampleRateLabel}kHz",
+                                secondaryLabel = "${displayKbps}kbps · ${info?.format?.uppercase()?.ifBlank { "PCM" } ?: "PCM"}",
+                                onClick = onOpenSongDetail,
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorDecoderIcon(color = scheme.onSurfaceVariant, size = 16.dp) },
+                                leadingIcon = { VectorDecoderIcon(color = scheme.onSurfaceVariant, size = 17.dp) },
                             )
                         }
                     }
@@ -914,7 +927,7 @@ fun PlaybackSeekSpeedScreen(
                         }
                     }
 
-                    item { WearM3ListSubHeader(title = "播放倍速", transformation = SurfaceTransformation(spec)) }
+                    item { WearM3ListSubHeader(title = "倍速", transformation = SurfaceTransformation(spec)) }
 
                     for (spd in PLAYBACK_SPEEDS) {
                         item(key = "spd_$spd") {
@@ -968,7 +981,7 @@ fun SleepTimerScreen(
                         item {
                             WearM3ListButton(
                                 label = "取消定时",
-                                secondaryLabel = if (state.sleepTimer.waitingTrackEnd) "播完本曲后停止" else "剩余约 ${state.sleepTimer.remainingMinutes} 分钟",
+                                secondaryLabel = if (state.sleepTimer.waitingTrackEnd) "播完本曲停止" else "剩 ${state.sleepTimer.remainingMinutes} 分钟",
                                 destructive = true,
                                 onClick = { PlaybackManager.cancelSleepTimer() },
                                 transformation = SurfaceTransformation(spec),
@@ -979,7 +992,7 @@ fun SleepTimerScreen(
 
                     item {
                         WearM3SwitchRow(
-                            label = "播完当前歌曲再停",
+                            label = "播完本曲再停",
                             checked = finishTrack,
                             onCheckedChange = { finishTrack = it },
                             transformation = SurfaceTransformation(spec),
@@ -987,19 +1000,19 @@ fun SleepTimerScreen(
                         )
                     }
 
-                    item { WearM3ListSubHeader(title = "选择倒计时", transformation = SurfaceTransformation(spec)) }
+                    item { WearM3ListSubHeader(title = "倒计时", transformation = SurfaceTransformation(spec)) }
 
                     for (min in SLEEP_PRESET_MINUTES) {
                         item(key = "sleep_$min") {
                             WearM3ListButton(
-                                label = "$min 分钟后停止",
+                                label = "$min 分钟",
                                 onClick = {
                                     PlaybackManager.startSleepTimer(min, finishTrack)
                                     onBack()
                                 },
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorTimerIcon(color = scheme.primary, size = 17.dp) },
+                                leadingIcon = { VectorTimerIcon(color = scheme.primary, size = 18.dp) },
                             )
                         }
                     }
@@ -1064,7 +1077,7 @@ fun SongDetailScreen(
                     if (track == null) {
                         item {
                             Text(
-                                text = "当前没有正在播放的歌曲",
+                                text = "当前未播放歌曲",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -1103,16 +1116,16 @@ fun SongDetailScreen(
                         if (!track.isLxTrack() && !track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX)) {
                             item {
                                 WearM3ListButton(
-                                    label = if (isLiked) "已加入汽水红心" else "红心喜欢",
+                                    label = if (isLiked) "已喜欢" else "喜欢",
                                     highlighted = isLiked,
                                     onClick = { LikedTrackStore.toggleLike(track) { toast = it } },
                                     transformation = SurfaceTransformation(spec),
                                     modifier = Modifier.transformedHeight(this, spec),
                                     leadingIcon = {
                                         VectorHeartIcon(
-                                            color = if (isLiked) Color(0xFFFF5B79) else scheme.onSurface,
+                                            color = if (isLiked) Color(0xFFFF6B7A) else scheme.onSurface,
                                             filled = isLiked,
-                                            size = 17.dp,
+                                            size = 18.dp,
                                         )
                                     },
                                 )
@@ -1122,25 +1135,14 @@ fun SongDetailScreen(
                         if (!track.id.startsWith(PlaybackManager.LOCAL_URI_PREFIX)) {
                             item {
                                 WearM3ListButton(
-                                    label = "可视化换源",
-                                    secondaryLabel = "跨平台选择更稳版本",
-                                    onClick = onOpenSourceSwitch,
-                                    transformation = SurfaceTransformation(spec),
-                                    modifier = Modifier.transformedHeight(this, spec),
-                                    leadingIcon = { VectorSwapIcon(color = scheme.primary, size = 17.dp) },
-                                )
-                            }
-
-                            item {
-                                WearM3ListButton(
                                     label = when {
-                                        isDownloading -> "正在离线下载..."
-                                        isDownloaded -> "已保存离线"
-                                        else -> "下载到本地离线"
+                                        isDownloading -> "下载中..."
+                                        isDownloaded -> "已离线"
+                                        else -> "离线下载"
                                     },
                                     highlighted = isDownloaded,
                                     onClick = {
-                                        if (isDownloaded) toast = "已在离线下载库中"
+                                        if (isDownloaded) toast = "已在离线音乐中"
                                         else if (!isDownloading) DownloadManager.enqueueTrack(track) { toast = it }
                                     },
                                     transformation = SurfaceTransformation(spec),
@@ -1148,24 +1150,34 @@ fun SongDetailScreen(
                                     leadingIcon = {
                                         when {
                                             isDownloading -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                            isDownloaded -> VectorCheckIcon(color = scheme.primary, size = 17.dp)
-                                            else -> VectorDownloadIcon(color = scheme.onSurface, size = 17.dp)
+                                            isDownloaded -> VectorCheckIcon(color = scheme.primary, size = 18.dp)
+                                            else -> VectorDownloadIcon(color = scheme.onSurface, size = 18.dp)
                                         }
                                     },
+                                )
+                            }
+
+                            item {
+                                WearM3ListButton(
+                                    label = "换源",
+                                    onClick = onOpenSourceSwitch,
+                                    transformation = SurfaceTransformation(spec),
+                                    modifier = Modifier.transformedHeight(this, spec),
+                                    leadingIcon = { VectorSwapIcon(color = scheme.primary, size = 18.dp) },
                                 )
                             }
                         }
 
                         item {
                             WearM3ListButton(
-                                label = "加入下一首播放",
+                                label = "下一首播放",
                                 onClick = {
                                     PlaybackManager.addPlayNext(track)
-                                    toast = "已添加到下一首"
+                                    toast = "已加入下一首"
                                 },
                                 transformation = SurfaceTransformation(spec),
                                 modifier = Modifier.transformedHeight(this, spec),
-                                leadingIcon = { VectorQueueIcon(color = scheme.onSurface, size = 17.dp) },
+                                leadingIcon = { VectorQueueIcon(color = scheme.onSurface, size = 18.dp) },
                             )
                         }
                     }
@@ -1243,36 +1255,21 @@ fun SourceSwitchScreen(
                     when {
                         loading -> {
                             item {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
+                                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                                    Text(
-                                        text = "正在跨平台检索候选...",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = scheme.onSurfaceVariant,
-                                    )
                                 }
                             }
                         }
 
                         alternatives.isEmpty() -> {
                             item {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    VectorSwapIcon(color = scheme.primaryDim, size = 22.dp)
-                                    Text(
-                                        text = "未找到其他平台的匹配候选",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = scheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                }
+                                Text(
+                                    text = "未找到其他平台候选",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                )
                             }
                         }
 

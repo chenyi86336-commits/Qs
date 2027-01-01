@@ -53,14 +53,13 @@ fun ThemePickerScreen(
                             modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
                         ) {
-                            Text(text = "外观与动态背景")
+                            Text(text = "外观与背景")
                         }
                     }
 
                     item {
                         WearM3SwitchRow(
                             label = "封面动态取色",
-                            secondaryLabel = "随专辑封面实时变化主题色",
                             checked = appearance.coverColorsEnabled,
                             onCheckedChange = { v -> AppearanceSettingsStore.update { it.copy(coverColorsEnabled = v) } },
                             transformation = SurfaceTransformation(spec),
@@ -71,7 +70,6 @@ fun ThemePickerScreen(
                     item {
                         WearM3SwitchRow(
                             label = "动态流体背景",
-                            secondaryLabel = "播控与歌词页 24Hz 省电流体",
                             checked = appearance.fluidBackgroundEnabled,
                             onCheckedChange = { v -> AppearanceSettingsStore.update { it.copy(fluidBackgroundEnabled = v) } },
                             transformation = SurfaceTransformation(spec),
@@ -81,8 +79,7 @@ fun ThemePickerScreen(
 
                     item {
                         WearM3SwitchRow(
-                            label = "全站共享封面背景",
-                            secondaryLabel = "关闭时列表保持纯黑 OLED",
+                            label = "全站共享背景",
                             checked = appearance.shareBackground,
                             onCheckedChange = { v -> AppearanceSettingsStore.update { it.copy(shareBackground = v) } },
                             transformation = SurfaceTransformation(spec),
@@ -92,7 +89,7 @@ fun ThemePickerScreen(
 
                     item {
                         WearM3SwitchRow(
-                            label = "顶部显示电量百分比",
+                            label = "顶栏电量",
                             checked = appearance.showBatteryPercent,
                             onCheckedChange = { v -> AppearanceSettingsStore.update { it.copy(showBatteryPercent = v) } },
                             transformation = SurfaceTransformation(spec),
@@ -100,13 +97,12 @@ fun ThemePickerScreen(
                         )
                     }
 
-                    item { WearM3ListSubHeader(title = "基础配色预设", transformation = SurfaceTransformation(spec)) }
+                    item { WearM3ListSubHeader(title = "预设配色", transformation = SurfaceTransformation(spec)) }
 
                     for (preset in ThemePreset.entries) {
                         item(key = "preset_${preset.id}") {
                             WearM3RadioRow(
                                 label = preset.title,
-                                secondaryLabel = preset.subtitle,
                                 selected = selectedPreset == preset,
                                 onSelect = { onSelectPreset(preset) },
                                 transformation = SurfaceTransformation(spec),
